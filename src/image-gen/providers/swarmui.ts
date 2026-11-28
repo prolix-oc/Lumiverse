@@ -754,6 +754,7 @@ export class SwarmUIImageProvider implements ImageProvider {
     // These bitmaps are previews until the discard barrier accepts a result.
     const images = new Map<number, { dataUrl?: string; error?: unknown }>()
     const settlement = { complete: false, discarded: new Set<number>(), failed: false }
+    let fullPreviewReady = false
 
     try {
       for await (const event of this.wsEvents(ws, request.signal, trace, settlement)) {
@@ -761,7 +762,7 @@ export class SwarmUIImageProvider implements ImageProvider {
           yield {
             step: event.step,
             totalSteps: event.totalSteps,
-            preview: event.preview,
+            ...(fullPreviewReady ? {} : { preview: event.preview }),
           }
         } else if (event.type === "image") {
           trace?.event("image-consumed")
@@ -784,7 +785,8 @@ export class SwarmUIImageProvider implements ImageProvider {
           if (candidate.dataUrl && !settlement.failed
             && (!settlement.complete || !settlement.discarded.has(event.index))
             && (ws.readyState === WebSocket.OPEN || settlement.complete)) {
-            trace?.event("image-preview-ready")
+            fullPreviewReady = true
+            trace?.event("image-preview-ready", { previewCharacters: candidate.dataUrl.length })
             yield { preview: candidate.dataUrl }
           }
         } else if (event.type === "error") {

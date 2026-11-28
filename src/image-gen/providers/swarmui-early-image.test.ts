@@ -309,3 +309,19 @@ test("cancellation while opening the socket closes it without dispatching a gene
     globalThis.WebSocket = oldSocket; globalThis.fetch = oldFetch;
   }
 });
+
+
+test("late sampling previews cannot replace the full-quality candidate", async () => {
+  await withFixture(async f => {
+    f.socket.frame({ image: "View/a.png", batch_index: "0" });
+    await until(() => f.updates.length === 1);
+    f.socket.frame({ gen_progress: { overall_percent: .99, current_percent: 1, preview: "pixelated-late-preview" } });
+    f.socket.frame({ gen_progress: { overall_percent: 1, current_percent: 1 } });
+    await until(() => f.updates.some(u => u.step === 100));
+    expect(f.updates.filter(u => u.preview).map(u => u.preview)).toEqual([imageA]);
+    expect(f.updates.at(-1)?.step).toBe(100);
+    expect(f.traces.find(e => e.action === "image-preview-ready")?.details).toEqual({ previewCharacters: imageA.length });
+    f.socket.frame({ discard_indices: [] });
+    expect((await f.result).value?.imageDataUrl).toBe(imageA);
+  });
+});
