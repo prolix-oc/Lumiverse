@@ -764,9 +764,16 @@
   transform-style: preserve-3d;
 }
 
-.cardImageOverlay {
+.cardImageOverlay,
+.groupOverlay {
   position: absolute;
-  inset: 0;
+  /* Bleed past the image's clip so fractional pixels during tilt cannot
+     expose a bright seam between the gradient and the card border. */
+  inset: -1px;
+  pointer-events: none;
+}
+
+.cardImageOverlay {
   background: linear-gradient(to top, var(--lumiverse-bg-deep) 0%, transparent 60%);
 }
 
@@ -974,11 +981,8 @@
 
 /* Overlay sits outside the grid so it isn't a grid item */
 .groupOverlay {
-  position: absolute;
-  inset: 0;
   z-index: 2;
   background: linear-gradient(to top, var(--lumiverse-bg-deep) 0%, transparent 55%);
-  pointer-events: none;
 }
 
 .groupMeta {
