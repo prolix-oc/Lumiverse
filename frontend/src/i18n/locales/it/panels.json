@@ -2335,6 +2335,12 @@
     "responseHealingHint": "Ripara automaticamente JSON malformato nelle risposte (non in streaming)",
     "contextCompression": "Compressione contesto",
     "contextCompressionHint": "Compressione middle-out quando il contesto supera il limite",
+    "replayEncryptedReasoning": "Reinvia il ragionamento crittografato",
+    "replayEncryptedReasoningHint": "Reinvia le tracce di ragionamento salvate ai modelli compatibili nei turni successivi. Rispetta la conservazione nella cronologia. Il ragionamento richiesto dalle chiamate agli strumenti attive viene sempre conservato.",
+    "autoContinue": "Continua automaticamente al limite di output",
+    "autoContinueHint": "Prosegue la stessa risposta se il modello restituisce un token di continuazione. Ogni continuazione viene addebitata separatamente. Fino a 16 continuazioni per risposta.",
+    "continuationMaxTokens": "Budget di output delle continuazioni",
+    "continuationMaxTokensHint": "Token totali di ragionamento e risposta per tutte le richieste di continuazione. Predefinito: 262.144. Un limite iniziale di risposta più alto ha la precedenza.",
     "attributionPrefix": "Lumiverse su",
     "attributionLink": "App OpenRouter"
   },

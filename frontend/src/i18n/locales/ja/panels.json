@@ -2328,6 +2328,12 @@
     "responseHealingHint": "応答内の不正な JSON を自動修正 (非ストリーミング)",
     "contextCompression": "コンテキスト圧縮",
     "contextCompressionHint": "コンテキストが制限を超えた場合のミドルアウト圧縮",
+    "replayEncryptedReasoning": "暗号化された推論を再送信",
+    "replayEncryptedReasoningHint": "保存された推論トレースを、対応モデルへの後続のターンで再送信します。推論の履歴保持設定に従います。実行中のツール呼び出しに必要な推論は常に保持されます。",
+    "autoContinue": "出力上限で自動的に続行",
+    "autoContinueHint": "モデルが継続トークンを返す場合、同じ応答を続けます。続行のリクエストは個別に課金されます。応答ごとに最大16回続行します。",
+    "continuationMaxTokens": "続行時の出力トークン予算",
+    "continuationMaxTokensHint": "すべての続行リクエストにおける推論と応答の合計トークン数。既定値は262,144です。最初の応答上限がこれより高い場合は、その値が優先されます。",
     "attributionPrefix": "ルミバースオン",
     "attributionLink": "OpenRouter アプリ"
   },

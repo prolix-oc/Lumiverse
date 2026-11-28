@@ -40,6 +40,12 @@ export class ReasoningDetailsAccumulator {
       this.seen = true;
       const rec = d as Record<string, unknown>;
       const idx = typeof rec.index === "number" ? rec.index : this.order++;
+      // Gemini checkpoints are complete opaque snapshots, even when a later
+      // checkpoint reuses the same index. Concatenating their data corrupts it.
+      if (rec.id === "gemini-continuation" && typeof rec.data === "string") {
+        this.byIndex.set(idx, { ...rec });
+        continue;
+      }
       let existing = this.byIndex.get(idx);
       if (!existing) {
         existing = {};

@@ -2328,6 +2328,12 @@
     "responseHealingHint": "自動修復響應中的畸形 JSON（非流式）",
     "contextCompression": "上下文壓縮",
     "contextCompressionHint": "上下文超限時使用中位壓縮",
+    "replayEncryptedReasoning": "重送加密推理",
+    "replayEncryptedReasoningHint": "在後續回合中將儲存的推理軌跡重新傳送給支援的模型。遵循推理歷史保留設定。始終保留目前工具呼叫所需的推理。",
+    "autoContinue": "達到輸出上限時自動繼續",
+    "autoContinueHint": "當模型傳回續傳權杖時，繼續產生同一則回覆。每次續傳請求分別計費。每則回覆最多續傳 16 次。",
+    "continuationMaxTokens": "續傳輸出預算",
+    "continuationMaxTokensHint": "所有續傳請求中推理與回覆的總權杖數。預設為 262,144。如果初始回覆上限更高，則以初始上限為準。",
     "attributionPrefix": "Lumiverse 運行於",
     "attributionLink": "OpenRouter Apps"
   },

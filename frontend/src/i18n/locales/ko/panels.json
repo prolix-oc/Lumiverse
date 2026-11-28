@@ -2640,6 +2640,12 @@
     "responseHealingHint": "응답 내 잘못된 형식의 JSON 자동 수정 (비스트리밍)",
     "contextCompression": "컨텍스트 압축",
     "contextCompressionHint": "컨텍스트가 한도를 초과할 때 미들아웃 방식으로 압축합니다",
+    "replayEncryptedReasoning": "암호화된 추론 재전송",
+    "replayEncryptedReasoningHint": "지원되는 모델에 이후 대화에서 저장된 추론 기록을 다시 보냅니다. 추론 기록 보관 설정을 따릅니다. 진행 중인 도구 호출에 필요한 추론은 항상 보존됩니다.",
+    "autoContinue": "출력 한도에서 자동으로 계속",
+    "autoContinueHint": "모델이 연속 토큰을 반환하면 같은 응답을 계속 생성합니다. 각 연속 요청은 별도로 청구됩니다. 응답당 최대 16회 계속합니다.",
+    "continuationMaxTokens": "연속 생성 출력 예산",
+    "continuationMaxTokensHint": "모든 연속 요청의 추론 및 응답 토큰 총합입니다. 기본값은 262,144입니다. 초기 응답 한도가 더 높으면 해당 값이 우선합니다.",
     "attributionPrefix": "Lumiverse:",
     "attributionLink": "OpenRouter Apps"
   },

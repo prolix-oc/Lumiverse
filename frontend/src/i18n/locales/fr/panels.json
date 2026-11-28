@@ -2328,6 +2328,12 @@
     "responseHealingHint": "Correction automatique du JSON mal formé dans les réponses (hors streaming)",
     "contextCompression": "Compression du contexte",
     "contextCompressionHint": "Compression intermédiaire lorsque le contexte dépasse la limite",
+    "replayEncryptedReasoning": "Renvoyer le raisonnement chiffré",
+    "replayEncryptedReasoningHint": "Renvoyer les traces de raisonnement enregistrées aux modèles compatibles lors des échanges suivants. Respecte la conservation de l’historique. Le raisonnement requis pour les appels d’outils actifs est toujours conservé.",
+    "autoContinue": "Continuer automatiquement à la limite de sortie",
+    "autoContinueHint": "Poursuivre la même réponse si le modèle fournit un jeton de continuation. Chaque continuation est facturée séparément. Jusqu’à 16 continuations par réponse.",
+    "continuationMaxTokens": "Budget de sortie des continuations",
+    "continuationMaxTokensHint": "Total des jetons de raisonnement et de réponse pour toutes les requêtes de continuation. Par défaut : 262 144. Une limite de réponse initiale plus élevée est prioritaire.",
     "attributionPrefix": "Lumiverse sur",
     "attributionLink": "Applications OpenRouter"
   },
