@@ -118,7 +118,10 @@ test("applyDataUrlInclusion does not mutate the source result", () => {
 });
 
 
-test.each([false, true])("Swarm trace opt-in %s preserves persistence and terminal ordering", async (includeTrace) => {
+test.each([[false, false], [true, false], [false, true], [true, true]])("Swarm capture %s / console %s preserve persistence and terminal ordering", async (includeTrace, consoleTrace) => {
+  const previousTraceLog = process.env.LUMIVERSE_SWARM_TRACE_LOG;
+  if (consoleTrace) process.env.LUMIVERSE_SWARM_TRACE_LOG = "1";
+  else delete process.env.LUMIVERSE_SWARM_TRACE_LOG;
   const messages: any[] = [];
   const logs: any[] = [];
   const originalInfo = console.info;
@@ -137,6 +140,7 @@ test.each([false, true])("Swarm trace opt-in %s preserves persistence and termin
     name: "swarmui",
     capabilities: { ...makeProvider().capabilities, websocketPreviewStreaming: { previews: true, status: true } },
     async *generateStream(_key, _url, request) {
+      expect(Boolean(request.onProviderTrace)).toBe(includeTrace || consoleTrace);
       request.onProviderTrace?.({ action: "image-frame", atMs: Date.now(), elapsedMs: 10 });
       yield { step: 92, totalSteps: 100, preview: "data:image/png;base64,PRIVATE" };
       request.onProviderTrace?.({ action: "batch-complete-frame", atMs: Date.now(), elapsedMs: 20 });
@@ -158,7 +162,7 @@ test.each([false, true])("Swarm trace opt-in %s preserves persistence and termin
     const running = api.handleGenerateStream("request-1", { includeTrace });
     await enteredPersist;
     expect(messages.filter(m => m.event?.type !== "trace").map(m => m.event?.type)).toEqual(["status", "preview"]);
-    expect(logs.map(e => e.action)).toEqual(["host-resolved", "image-frame", "batch-complete-frame", "host-provider-returned", "host-persist-start"]);
+    expect(logs.map(e => e.action)).toEqual(consoleTrace ? ["host-resolved", "image-frame", "batch-complete-frame", "host-provider-returned", "host-persist-start"] : []);
     releasePersist();
     await running;
     expect(messages.filter(m => m.event?.type !== "trace").map(m => m.event?.type)).toEqual(["status", "preview", "done"]);
@@ -172,14 +176,16 @@ test.each([false, true])("Swarm trace opt-in %s preserves persistence and termin
       expect(JSON.stringify(traces)).not.toContain("private-");
     }
     expect(messages.at(-1)?.event.result.imageId).toBe("image-1");
-    expect(logs.slice(-2).map(e => e.action)).toEqual(["host-persist-complete", "host-done-posted"]);
-    expect(logs.at(-1)?.imageId).toBe("image-1");
-    expect(new Set(logs.map(e => e.traceId)).size).toBe(1);
+    expect(logs.slice(-2).map(e => e.action)).toEqual(consoleTrace ? ["host-persist-complete", "host-done-posted"] : []);
+    expect(logs.at(-1)?.imageId).toBe(consoleTrace ? "image-1" : undefined);
+    expect(new Set(logs.map(e => e.traceId)).size).toBe(consoleTrace ? 1 : 0);
     expect(JSON.stringify(logs).includes("PRIVATE")).toBe(false);
     expect(JSON.stringify(logs).includes("private-")).toBe(false);
   } finally {
     releasePersist();
     console.info = originalInfo;
+    if (previousTraceLog === undefined) delete process.env.LUMIVERSE_SWARM_TRACE_LOG;
+    else process.env.LUMIVERSE_SWARM_TRACE_LOG = previousTraceLog;
   }
 });
 

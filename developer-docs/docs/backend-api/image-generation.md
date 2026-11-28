@@ -421,3 +421,17 @@ names. Traces are currently Swarm-only; other providers yield their normal
 status, preview, and done events. `done` remains terminal, so the server-only
 `host-done-posted` log is not emitted into the stream. Failures still end with
 the existing stream error. Abort and iterator cleanup retain their semantics.
+
+
+### Host console tracing
+
+Console timing logs are off by default, including when an extension requests
+`includeTrace: true`. Extensions can retain those events in their own bounded
+diagnostic capture without adding host console output.
+
+For temporary operator troubleshooting, set `LUMIVERSE_SWARM_TRACE_LOG=1` in
+the backend environment and restart the server. This enables host console
+milestones independently of extension capture; remove the setting and restart
+to disable them. Only the exact value `1` enables this option. With neither
+capture nor console tracing requested, no Swarm timing observer is installed.
+Existing log files are retained; this option controls future output only.

@@ -428,12 +428,17 @@ export class WorkerHostImageGenApi {
     try {
       const generation = await this.resolveGeneration(input, abortController.signal);
       const { provider } = generation;
-      if (provider.name === "swarmui") {
+      // Console diagnostics are operator-controlled, independent of extension
+      // capture. Do not instrument ordinary streams unless either was opted in.
+      const consoleTrace = process.env.LUMIVERSE_SWARM_TRACE_LOG === "1";
+      if (provider.name === "swarmui" && (input?.includeTrace === true || consoleTrace)) {
         const traceId = uuidv4();
         const write = (event: Record<string, unknown>) => {
           // Best effort, bounded numeric diagnostics. No prompts, credentials,
           // image paths, user IDs or image bytes enter this log.
-          try { console.info("[image-gen:swarm-timing]", JSON.stringify({ traceId, ...event })); } catch { /* diagnostics only */ }
+          if (consoleTrace) {
+            try { console.info("[image-gen:swarm-timing]", JSON.stringify({ traceId, ...event })); } catch { /* diagnostics only */ }
+          }
           if (input?.includeTrace === true && event.action !== "host-done-posted") {
             const { action, atMs, hostElapsedMs, providerElapsedMs, ...rawDetails } = event;
             const details: Record<string, string | number | boolean> = {};
