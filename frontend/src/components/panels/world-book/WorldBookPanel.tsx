@@ -635,7 +635,7 @@ export default function WorldBookPanel() {
       {
         key: 'import-book',
         label: t('worldBookPanel.importBook'),
-        icon: <Download size={14} />,
+        icon: <Upload size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           setShowImport(true)
@@ -650,7 +650,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-lumiverse',
         label: t('worldBookPanel.exportLumiverse'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('lumiverse')
@@ -659,7 +659,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-character-book',
         label: t('worldBookPanel.exportCharacterBook'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('character_book')
@@ -668,7 +668,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-sillytavern',
         label: t('worldBookPanel.exportSillyTavern'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('sillytavern')
@@ -1025,7 +1025,7 @@ export default function WorldBookPanel() {
                 icon={<Maximize2 size={14} />}
               />
               <Button size="icon-sm" variant="ghost" onClick={handleCreateBook} title={t('worldBookPanel.newBook')} icon={<Plus size={14} />} />
-              <Button size="icon-sm" variant="ghost" onClick={handleOpenBookActionMenu} title={t('moreActions')} icon={<MoreVertical size={14} />} />
+              <Button size="icon-sm" variant="ghost" onClick={handleOpenBookActionMenu} title={t('moreActions')} aria-label={t('moreActions')} icon={<MoreVertical size={14} />} />
             </div>
           ) : (
             <>
@@ -1042,10 +1042,10 @@ export default function WorldBookPanel() {
                 </span>
               )}
               <Button size="icon-sm" variant="ghost" onClick={handleCreateBook} title={t('worldBookPanel.newBook')} icon={<Plus size={14} />} />
-              <Button size="icon-sm" variant="ghost" onClick={() => setShowImport(true)} title={t('worldBookPanel.importBook')} icon={<Download size={14} />} />
+              <Button size="icon-sm" variant="ghost" onClick={() => setShowImport(true)} title={t('worldBookPanel.importBook')} aria-label={t('worldBookPanel.importBook')} icon={<Upload size={14} />} />
               {selectedBookId && (
                 <div className={styles.exportWrapper} ref={exportBtnRef}>
-                  <Button size="icon-sm" variant="ghost" onClick={openExportPopover} title={t('worldBookPanel.exportBook')} icon={<Upload size={14} />} />
+                  <Button size="icon-sm" variant="ghost" onClick={openExportPopover} title={t('worldBookPanel.exportBook')} aria-label={t('worldBookPanel.exportBook')} icon={<Download size={14} />} />
                   {exportPopoverOpen && exportPopoverPos && createPortal(
                     <div
                       ref={exportPopoverRef}

@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, FileUp, Link, UserPlus, Tags, FolderPlus, Check, X } from 'lucide-react'
+import { Plus, Upload, Link, UserPlus, Tags, FolderPlus, Check, X } from 'lucide-react'
 import styles from './ImportMenu.module.css'
 
 interface ImportMenuProps {
@@ -165,7 +165,7 @@ export default function ImportMenu({
             onClick={() => fileInputRef.current?.click()}
             disabled={tagLibraryImporting}
           >
-            <FileUp size={14} />
+            <Upload size={14} />
             <span>{t('characterBrowser.importFile')}</span>
           </button>
           <button
