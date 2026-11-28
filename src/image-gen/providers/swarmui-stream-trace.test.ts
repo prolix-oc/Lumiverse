@@ -160,7 +160,7 @@ test("two Swarm streams remain independent: image frame precedes discard barrier
     a.frame({ discard_indices: [] });
     expect((await results[0]).imageDataUrl).toBe("data:image/png;base64,AQID");
     expect(downloads.length).toBe(2);
-    expect(progress).toEqual([[92,85],[53]]);
+    expect(progress).toEqual([[85],[53]]);
     expect(traces[0].map(e => e.action).filter(a => ["image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete"].includes(a))).toEqual([
       "image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete",
     ]);
@@ -171,6 +171,69 @@ test("two Swarm streams remain independent: image frame precedes discard barrier
   } finally {
     for (const ws of MockSocket.instances) ws.close();
     await Promise.allSettled(streams.map(s => s.return(undefined as never)));
+    globalThis.WebSocket = originalSocket;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+
+test("Swarm preview estimates cannot advance progress, including preview-only streams", async () => {
+  const originalSocket = globalThis.WebSocket;
+  const originalFetch = globalThis.fetch;
+  const traces: ImageGenProviderTraceEvent[][] = [[], []];
+  const updates: Array<Array<{ step?: number; totalSteps?: number; preview?: string }>> = [[], []];
+  const downloads: string[] = [];
+  MockSocket.instances = [];
+  globalThis.WebSocket = MockSocket as unknown as typeof WebSocket;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/API/GetNewSession")) return Response.json({ session_id: "fixture" });
+    downloads.push(url);
+    return new Response(new Uint8Array([1]), { headers: { "Content-Type": "image/png" } });
+  }) as typeof fetch;
+  const provider = new SwarmUIImageProvider();
+  const streams = traces.map((events) => provider.generateStream("", "http://progress-fixture.invalid", {
+    prompt: "fixture", model: "fixture", parameters: {}, onProviderTrace(e) { events.push(e); },
+  }));
+  const consume = async (index: number) => {
+    while (true) {
+      const next = await streams[index].next();
+      if (next.done) return next.value;
+      updates[index].push(next.value);
+    }
+  };
+  const results = streams.map((_, i) => consume(i));
+  try {
+    await until(() => MockSocket.instances.length === 2 && MockSocket.instances.every(ws => ws.sends.length === 1));
+    const [ordinary, previewOnly] = MockSocket.instances;
+    ordinary.frame({ gen_progress: { overall_percent: 0, current_percent: 0 } });
+    ordinary.frame({ gen_progress: { overall_percent: .8355556, current_percent: .53333336 } });
+    ordinary.frame({ gen_progress: { overall_percent: .8952381, current_percent: .53333336, preview: "preview-a" } });
+    ordinary.frame({ gen_progress: { overall_percent: .8366667, current_percent: .55 } });
+    ordinary.frame({ gen_progress: { overall_percent: .95, current_percent: .6, preview: "preview-b" } });
+    ordinary.frame({ gen_progress: { overall_percent: .85, current_percent: .75, preview: "" } });
+    ordinary.frame({ gen_progress: { overall_percent: 1, current_percent: 1 } });
+    previewOnly.frame({ gen_progress: { overall_percent: .92, current_percent: .5, preview: "preview-only" } });
+    previewOnly.frame({ gen_progress: { preview: "without-percentage" } });
+    await until(() => updates[0].length === 7 && updates[1].length === 2);
+    expect(updates[0].filter(u => u.step !== undefined).map(u => [u.step, u.totalSteps])).toEqual([[0,100],[84,100],[84,100],[85,100],[100,100]]);
+    expect(updates[0].filter(u => u.preview)).toEqual([{ preview: "preview-a" }, { preview: "preview-b" }]);
+    expect(updates[1]).toEqual([{ preview: "preview-only" }, { preview: "without-percentage" }]);
+    // The bitmap does not bypass batch completion or trigger an early fetch.
+    ordinary.frame({ image: "View/ordinary.png" });
+    previewOnly.frame({ image: "View/preview-only.png" });
+    await until(() => traces.every(es => es.some(e => e.action === "image-consumed")));
+    expect(downloads).toHaveLength(0);
+    for (const socket of MockSocket.instances) socket.frame({ discard_indices: [] });
+    expect((await results[0]).imageDataUrl).toBe("data:image/png;base64,AQ==");
+    expect((await results[1]).imageDataUrl).toBe("data:image/png;base64,AQ==");
+    const summary = event(traces[0], "raw-progress-summary").details!;
+    expect(summary.overallRegressions).toBe(2);
+    expect(summary.previewCount).toBe(2);
+    expect((summary.samples as unknown[][]).some(sample => sample[1] === .8952381 && sample[3] === true)).toBe(true);
+  } finally {
+    for (const socket of MockSocket.instances) socket.close();
+    await Promise.allSettled(results);
     globalThis.WebSocket = originalSocket;
     globalThis.fetch = originalFetch;
   }

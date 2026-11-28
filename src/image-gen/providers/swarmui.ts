@@ -754,8 +754,9 @@ export class SwarmUIImageProvider implements ImageProvider {
           yield {
             step: event.step,
             totalSteps: event.totalSteps,
-            preview: event.preview,
           }
+        } else if (event.type === "preview") {
+          yield { preview: event.preview }
         } else if (event.type === "image") {
           imagePath = event.path
           trace?.event("image-consumed")
@@ -893,7 +894,8 @@ export class SwarmUIImageProvider implements ImageProvider {
     signal?: AbortSignal,
     trace?: SwarmStreamTrace,
   ): AsyncGenerator<
-    | { type: "progress"; step: number; totalSteps: number; preview?: string }
+    | { type: "progress"; step: number; totalSteps: number }
+    | { type: "preview"; preview: string }
     | { type: "image"; path: string }
     | { type: "complete" }
     | { type: "error"; error: ProviderRequestError }
@@ -935,16 +937,20 @@ export class SwarmUIImageProvider implements ImageProvider {
         if (gp && typeof gp === "object") {
           const overall = typeof gp.overall_percent === "number" ? gp.overall_percent : null
           const current = typeof gp.current_percent === "number" ? gp.current_percent : null
-          trace?.progress(overall, current, typeof gp.preview === "string" && Boolean(gp.preview))
-          const pct = overall ?? current
-
-          if (pct != null) {
-            // Map 0-1 percentage to step/totalSteps (use 100 as synthetic total)
-            const totalSteps = 100
-            const step = Math.round(pct * totalSteps)
-            const preview =
-              typeof gp.preview === "string" && gp.preview ? gp.preview : undefined
-            enqueue({ type: "progress", step, totalSteps, preview })
+          const preview = typeof gp.preview === "string" && gp.preview ? gp.preview : undefined
+          trace?.progress(overall, current, Boolean(preview))
+          if (preview) {
+            // Swarm's Comfy adapter uses a different overall denominator for
+            // previews than ordinary progress. Deliver the bitmap without
+            // letting that estimate advance a consumer's progress high-water
+            // mark. Keep the original fractions above for diagnostics.
+            enqueue({ type: "preview", preview })
+          } else {
+            const pct = overall ?? current
+            if (pct != null) {
+              // Map ordinary 0-1 percentage to a synthetic total of 100.
+              enqueue({ type: "progress", step: Math.round(pct * 100), totalSteps: 100 })
+            }
           }
         }
 
