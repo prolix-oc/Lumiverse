@@ -700,8 +700,8 @@ type RuntimeHostToWorker =
       };
     };
 
-type ImageGenStreamEvent = ImageGenStreamEventDTO;
-type ImageGenStreamInput = ImageGenStreamRequestDTO;
+type ImageGenStreamEvent = ImageGenStreamEventDTO | import("./image-gen-stream-trace").ImageGenStreamTraceDTO;
+type ImageGenStreamInput = ImageGenStreamRequestDTO & { includeTrace?: boolean };
 
 type RuntimeWorldBookEntryDTO = WorldBookEntryDTO & { revision: number };
 type RuntimeWorldBookEntryUpdateDTO = WorldBookEntryUpdateDTO & { expected_revision?: number };
@@ -738,7 +738,10 @@ interface RuntimeLumiverseVersionInfo {
   branch: string | null;
 }
 
-type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeState" | "desktop" | "generate" | "images" | "regex_scripts" | "version" | "liveActivities" | "uuid"> & {
+type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeState" | "desktop" | "generate" | "images" | "regex_scripts" | "version" | "liveActivities" | "uuid" | "imageGen"> & {
+  imageGen: Omit<SpindleAPI["imageGen"], "generateStream"> & {
+    generateStream(input: ImageGenStreamInput): AsyncGenerator<ImageGenStreamEvent, void, void>;
+  };
   readonly uuid: import("./uuid-contract").SpindleUUIDAPI;
   liveActivities: import("./live-activities-contract").SpindleLiveActivitiesAPI;
   chat: SpindleAPI["chat"] & {

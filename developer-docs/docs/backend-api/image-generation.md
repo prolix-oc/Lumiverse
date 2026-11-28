@@ -387,3 +387,37 @@ for (const model of models) {
 ```
 
 Returns `Array<{ id: string; label: string }>`.
+
+
+## Opt-in Swarm stream timing
+
+Hosts advertising `image-gen-stream-trace-v1` can include timing diagnostics in
+`spindle.imageGen.generateStream`. Existing streams are unchanged unless
+`includeTrace: true` is supplied. The existing image generation permission and
+account scoping still apply.
+
+```ts
+if ((spindle.host.capabilities['image-gen-stream-trace-v1'] ?? 0) >= 1) {
+  for await (const event of spindle.imageGen.generateStream({
+    prompt: 'A quiet observatory',
+    includeTrace: true,
+  })) {
+    if (event.type === 'trace') {
+      spindle.log.info(`${event.traceId}: ${event.action}`)
+    } else if (event.type === 'done') {
+      // Persisted result is available here, after host-persist-complete.
+      spindle.log.info(event.result.imageId ?? 'complete')
+    }
+  }
+}
+```
+
+Trace events carry `traceId`, `action`, epoch `atMs`, and either
+`hostElapsedMs` or `providerElapsedMs`. Optional `details` contain numeric and
+boolean diagnostics, transport labels, or the persisted image ID. Prompts,
+credentials, provider image paths, and image bytes are excluded. Action names
+are diagnostic milestones and may grow; consumers should tolerate unknown
+names. Traces are currently Swarm-only; other providers yield their normal
+status, preview, and done events. `done` remains terminal, so the server-only
+`host-done-posted` log is not emitted into the stream. Failures still end with
+the existing stream error. Abort and iterator cleanup retain their semantics.

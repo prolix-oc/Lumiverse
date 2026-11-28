@@ -8,7 +8,10 @@ import { applyActiveComfyUIWorkflowConfig } from "../services/image-gen.service"
 import * as nativeImageGenSvc from "../services/image-gen.service";
 import { PERMISSION_DENIED_PREFIX, type SpindlePermission, type ImageGenNativeResultDTO } from "lumiverse-spindle-types";
 
+import type { ImageGenStreamTraceDTO } from "./image-gen-stream-trace";
+
 type ImageGenStreamEvent =
+  | ImageGenStreamTraceDTO
   | {
       type: "status";
       step?: number;
@@ -431,6 +434,20 @@ export class WorkerHostImageGenApi {
           // Best effort, bounded numeric diagnostics. No prompts, credentials,
           // image paths, user IDs or image bytes enter this log.
           try { console.info("[image-gen:swarm-timing]", JSON.stringify({ traceId, ...event })); } catch { /* diagnostics only */ }
+          if (input?.includeTrace === true && event.action !== "host-done-posted") {
+            const { action, atMs, hostElapsedMs, providerElapsedMs, ...rawDetails } = event;
+            const details: Record<string, string | number | boolean> = {};
+            for (const [key, value] of Object.entries(rawDetails)) {
+              if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+                || (typeof value === "string" && (key === "transport" || key === "imageId"))) details[key] = value;
+            }
+            this.postStreamEvent(requestId, {
+              type: "trace", traceId, action: String(action), atMs: Number(atMs),
+              ...(typeof hostElapsedMs === "number" ? { hostElapsedMs } : {}),
+              ...(typeof providerElapsedMs === "number" ? { providerElapsedMs } : {}),
+              details,
+            });
+          }
         };
         trace = (action, details = {}) => write({ action, atMs: Date.now(), hostElapsedMs: Math.round(performance.now() - started), ...details });
         generation.request.onProviderTrace = (event) => write({ action: event.action, atMs: event.atMs, providerElapsedMs: event.elapsedMs, ...event.details });

@@ -700,6 +700,7 @@ type RuntimeHostToWorker =
       type: "image_gen_stream_chunk";
       requestId: string;
       event:
+        | import("./image-gen-stream-trace").ImageGenStreamTraceDTO
         | { type: "status"; step?: number; totalSteps?: number; nodeId?: string }
         | { type: "preview"; imageDataUrl: string; step?: number; totalSteps?: number; nodeId?: string }
         | { type: "done"; result: Record<string, unknown> };
@@ -1382,6 +1383,7 @@ export class WorkerHost {
         capabilities: Object.freeze({
           ...SPINDLE_HOST_CAPABILITIES,
           "uuid-v1": 1,
+          "image-gen-stream-trace-v1": 1,
           ...CONNECTION_ORGANIZATION_CAPABILITIES,
           "character-search-v1": 1,
           "character-system-filter-v1": 1,
