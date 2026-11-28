@@ -116,7 +116,7 @@ test("summary closes the final plateau when progress stops before stream complet
   expect(details.lastProgressMs).toBe(500);
 });
 
-test("two Swarm streams remain independent: image frame precedes discard barrier and fetch", async () => {
+test("two Swarm streams prefetch independently and settle after their own batch barriers", async () => {
   const originalSocket = globalThis.WebSocket;
   const originalFetch = globalThis.fetch;
   const downloads: string[] = [];
@@ -149,20 +149,20 @@ test("two Swarm streams remain independent: image frame precedes discard barrier
     a.frame({ gen_progress: { overall_percent: .85, current_percent: .5 } });
     a.frame({ image: "View/private-a.png" });
     await until(() => traces[0].some(e => e.action === "image-consumed"));
-    expect(downloads.length).toBe(0);
+    expect(downloads.length).toBe(1);
     expect(traces[1].some(e => e.action === "image-frame")).toBe(false);
     b.frame({ gen_progress: { overall_percent: .53, current_percent: 0 } });
     b.frame({ image: "View/private-b.png" });
     b.frame({ discard_indices: [] });
     expect((await results[1]).imageDataUrl).toBe("data:image/png;base64,AQID");
-    expect(downloads.length).toBe(1);
-    expect(downloads[0].endsWith("private-b.png")).toBe(true);
+    expect(downloads.length).toBe(2);
+    expect(downloads[1].endsWith("private-b.png")).toBe(true);
     a.frame({ discard_indices: [] });
     expect((await results[0]).imageDataUrl).toBe("data:image/png;base64,AQID");
     expect(downloads.length).toBe(2);
     expect(progress).toEqual([[92,85],[53]]);
     expect(traces[0].map(e => e.action).filter(a => ["image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete"].includes(a))).toEqual([
-      "image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete",
+      "image-frame","image-consumed","image-fetch-start","image-fetch-complete","batch-complete-frame","batch-complete-consumed",
     ]);
     expect(JSON.stringify(traces).includes("PRIVATE")).toBe(false);
     expect(JSON.stringify(traces).includes("private-")).toBe(false);
