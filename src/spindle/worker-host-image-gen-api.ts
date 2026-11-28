@@ -2,6 +2,7 @@ import { getImageProvider, getImageProviderList } from "../image-gen/registry";
 import "../image-gen/index";
 import type { ImageProvider } from "../image-gen/provider";
 import type { ImageGenRequest, ImageGenResponse } from "../image-gen/types";
+import { uuidv4 } from "../utils/uuid";
 import * as imageGenConnSvc from "../services/image-gen-connections.service";
 import { applyActiveComfyUIWorkflowConfig } from "../services/image-gen.service";
 import * as nativeImageGenSvc from "../services/image-gen.service";
@@ -425,7 +426,7 @@ export class WorkerHostImageGenApi {
       const generation = await this.resolveGeneration(input, abortController.signal);
       const { provider } = generation;
       if (provider.name === "swarmui") {
-        const traceId = crypto.randomUUID();
+        const traceId = uuidv4();
         const write = (event: Record<string, unknown>) => {
           // Best effort, bounded numeric diagnostics. No prompts, credentials,
           // image paths, user IDs or image bytes enter this log.

@@ -15,9 +15,11 @@ export function createSwarmStreamTrace(
     try { sink({ action, atMs: Date.now(), elapsedMs: elapsed(), details }) } catch { /* diagnostics cannot fail a render */ }
   }
   // Keep the first sample and the most recent 63, with at most one ordinary
-  // sample per two seconds. Raw fractions are retained (not rounded percentages).
+  // sample per two seconds, plus the final progress sample at summary time.
+  // Raw fractions are retained (not rounded percentages).
   type Sample = [number, number | null, number | null, boolean]
   const samples: Sample[] = []
+  let latestSample: Sample | undefined
   let lastSampleAt = -Infinity
   let firstProgressMs: number | undefined
   let lastProgressMs: number | undefined
@@ -30,6 +32,14 @@ export function createSwarmStreamTrace(
   let maxOverall: number | null = null
   let lastOverall: number | null = null, lastCurrent: number | null = null
   const fraction = (value: number | null) => typeof value === "number" && Number.isFinite(value) ? value : null
+  function retainSample(sample: Sample) {
+    if (samples.length >= 64) { samples.splice(1, 1); droppedSamples++ }
+    samples.push(sample)
+  }
+  function updatePlateaus(now: number) {
+    if (plateauStep !== undefined) longestRoundedPlateauMs = Math.max(longestRoundedPlateauMs, now - plateauStart)
+    if (highWaterStep !== undefined) longestHighWaterPlateauMs = Math.max(longestHighWaterPlateauMs, now - highWaterStart)
+  }
   function progress(rawOverall: number | null, rawCurrent: number | null, hasPreview: boolean) {
     const overall = fraction(rawOverall), current = fraction(rawCurrent)
     if (overall === null && current === null) return
@@ -49,18 +59,20 @@ export function createSwarmStreamTrace(
     if (overall !== null) { previousOverall = overall; maxOverall = Math.max(maxOverall ?? overall, overall) }
     if (current !== null) previousCurrent = current
     const displayed = Math.round((overall ?? current!) * 100)
+    // Close the preceding interval before an advancing frame resets its start.
+    updatePlateaus(now)
     if (plateauStep !== displayed) { plateauStep = displayed; plateauStart = now }
-    longestRoundedPlateauMs = Math.max(longestRoundedPlateauMs, now - plateauStart)
     if (highWaterStep === undefined || displayed > highWaterStep) { highWaterStep = displayed; highWaterStart = now }
-    longestHighWaterPlateauMs = Math.max(longestHighWaterPlateauMs, now - highWaterStart)
     const nearEnd = nearEndMs === undefined && displayed >= 90
     if (nearEnd) { nearEndMs = now; event("near-end-frame", { overall, current }) }
+    latestSample = [now, overall, current, hasPreview]
     if (now - lastSampleAt >= 2_000 || nearEnd || overallBack || currentBack) {
-      if (samples.length >= 64) { samples.splice(1, 1); droppedSamples++ }
-      samples.push([now, overall, current, hasPreview]); lastSampleAt = now
+      retainSample(latestSample); lastSampleAt = now
     }
   }
   function summary() {
+    updatePlateaus(elapsed())
+    if (latestSample && samples.at(-1) !== latestSample) retainSample(latestSample)
     event("raw-progress-summary", { firstProgressMs, lastProgressMs, nearEndMs, progressCount, previewCount,
       maxOverall, lastOverall, lastCurrent, overallRegressions, currentRegressions, longestRoundedPlateauMs,
       longestHighWaterPlateauMs, droppedSamples, sampleFields: ["elapsedMs", "overall", "current", "preview"], samples: samples.map(sample => [...sample]) })

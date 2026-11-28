@@ -49,7 +49,7 @@ test("raw Swarm progress preserves both fractions and measures misleading high-w
   trace.summary();
   const details = event(events, "raw-progress-summary").details!;
   expect(details.overallRegressions).toBe(1);
-  expect(details.longestHighWaterPlateauMs).toBe(40_000);
+  expect(details.longestHighWaterPlateauMs).toBe(45_000);
   expect(details.lastOverall).toBe(1);
   expect(details.samples).toEqual([[0,.92,.10,true],[10000,.85,.25,false],[20000,.89,.75,false],[40000,.92,.99,true],[45000,1,1,false]]);
 });
@@ -66,6 +66,54 @@ test("trace samples are bounded, retain first and latest, and a throwing observe
   expect(samples[0][0]).toBe(0);
   expect(samples.at(-1)?.[0]).toBe(198000);
   expect(details.droppedSamples).toBe(36);
+});
+
+test("plateaus include the interval ending at an advancing progress frame", () => {
+  let now = 0;
+  const events: ImageGenProviderTraceEvent[] = [];
+  const trace = createSwarmStreamTrace(e => events.push(e), () => now)!;
+  trace.progress(.90, .1, false);
+  now = 500; trace.progress(.90, .2, false);
+  now = 10_000; trace.progress(1, 1, false);
+  trace.summary();
+  const details = event(events, "raw-progress-summary").details!;
+  expect(details.longestRoundedPlateauMs).toBe(10_000);
+  expect(details.longestHighWaterPlateauMs).toBe(10_000);
+});
+
+test("summary retains the latest progress inside the sampling interval without duplicating it", () => {
+  let now = 0;
+  const events: ImageGenProviderTraceEvent[] = [];
+  const trace = createSwarmStreamTrace(e => events.push(e), () => now)!;
+  for (let i = 0; i < 64; i++) {
+    now = i * 2_000;
+    trace.progress(.90 + i / 1000, .5, false);
+  }
+  now += 100; trace.progress(1, 1, true);
+  trace.summary();
+  trace.summary();
+  const summaries = events.filter(e => e.action === "raw-progress-summary");
+  for (const summary of summaries) {
+    const details = summary.details!;
+    const samples = details.samples as unknown[][];
+    expect(samples).toHaveLength(64);
+    expect(samples[0]).toEqual([0, .90, .5, false]);
+    expect(samples.at(-1)).toEqual([126100, 1, 1, true]);
+    expect(details.droppedSamples).toBe(1);
+  }
+});
+
+test("summary closes the final plateau when progress stops before stream completion", () => {
+  let now = 0;
+  const events: ImageGenProviderTraceEvent[] = [];
+  const trace = createSwarmStreamTrace(e => events.push(e), () => now)!;
+  trace.progress(.92, .1, false);
+  now = 500; trace.progress(.92, .2, false);
+  now = 10_000; trace.summary();
+  const details = event(events, "raw-progress-summary").details!;
+  expect(details.longestRoundedPlateauMs).toBe(10_000);
+  expect(details.longestHighWaterPlateauMs).toBe(10_000);
+  expect(details.lastProgressMs).toBe(500);
 });
 
 test("two Swarm streams remain independent: image frame precedes discard barrier and fetch", async () => {

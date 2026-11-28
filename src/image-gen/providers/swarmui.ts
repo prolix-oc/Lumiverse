@@ -768,13 +768,14 @@ export class SwarmUIImageProvider implements ImageProvider {
       }
     } finally {
       request.signal?.removeEventListener("abort", abortHandler)
+      // End progress capture before the close handshake adds teardown latency.
+      trace?.summary()
       trace?.event("socket-cleanup-start")
       await closeWebSocketGracefully(
         ws,
         request.signal?.aborted ? 100 : 1_000,
       )
       trace?.event("socket-cleanup-complete")
-      trace?.summary()
     }
 
     if (!imagePath) {
