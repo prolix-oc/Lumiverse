@@ -478,6 +478,9 @@ async function refreshLoomRegistry() {
 export function useWebSocket() {
   const store = useStore
   const isAuthenticated = useStore((s) => s.isAuthenticated)
+  const userId = useStore((s) => s.user?.id)
+  // A logout/login of the same account can be batched into one React render.
+  const accountEpoch = useStore(() => readAccountEpoch())
   const userRole = useStore((s) => s.user?.role)
   const settingsLoaded = useStore((s) => s.settingsLoaded)
   const activeChatId = useStore((s) => s.activeChatId)
@@ -639,9 +642,13 @@ export function useWebSocket() {
   }, [isAuthenticated, settingsLoaded, store])
 
   useEffect(() => {
-    if (!isAuthenticated) return
+    if (!isAuthenticated || !userId) return
+
+    const isCurrentAccount = () => readAccountEpoch() === accountEpoch
+      && store.getState().isAuthenticated && store.getState().user?.id === userId
 
     const syncExtensions = (force = false) => {
+      if (!isCurrentAccount()) return
       const now = Date.now()
       if (!force && now - lastExtensionSyncAtRef.current < 1000) return
       lastExtensionSyncAtRef.current = now
@@ -1698,7 +1705,9 @@ export function useWebSocket() {
           if (ext?.enabled && ext?.has_frontend) {
             spindleApi.clearManifestCache(payload.extensionId)
             spindleApi.getManifest(payload.extensionId, { force: true })
-              .then((manifest) => loadFrontendExtension(payload.extensionId!, manifest, true))
+              .then((manifest) => {
+                if (isCurrentAccount()) return loadFrontendExtension(payload.extensionId!, manifest, true)
+              })
               .catch((err) => console.error('[Spindle] Failed to reload frontend after update:', err))
           }
         }
@@ -2443,7 +2452,7 @@ export function useWebSocket() {
       unsubs.forEach(unsub => unsub())
       wsClient.disconnect()
     }
-  }, [isAuthenticated, store])
+  }, [isAuthenticated, userId, accountEpoch, store])
 
   useEffect(() => {
     wsClient.setFocusedChat(activeChatId)

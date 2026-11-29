@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { DecoratorOptions } from './dom-decorator-service'
+import type { AuthSlice } from '@/types/store'
 
 type FakeRoot = {
   parentElement: object | null
@@ -221,6 +222,17 @@ const presetAccessMock = {
 }
 
 mock.module('@/store', () => ({ useStore: useStoreMock }))
+mock.module('@/api/auth', () => ({
+  authClient: {
+    signIn: { username: async (input: { username: string }) => ({
+      data: { user: { id: input.username, name: input.username, role: 'user' }, token: 'test-token' },
+      error: null,
+    }) },
+    signOut: async () => {},
+  },
+  getAuthErrorMessage: (error: Error) => error.message,
+  readAuthErrorResponseMeta: async () => null,
+}))
 mock.module('@/i18n', () => ({
   UI_LANGUAGE_STORAGE_KEY: 'lumiverse-ui-language',
   changeUiLanguage: async () => {},
@@ -457,6 +469,9 @@ globalThis.fetch = (async () => new Response(lifecycleModuleSource)) as unknown 
 const { getLoadedExtensions, loadFrontendExtension, unloadFrontendExtension, unloadAllFrontendExtensions, routeBackendMessage, routeFrontendProcessEvent } = await import('./loader')
 const { flushDomDecoratorWork } = await import('./dom-decorator-service')
 const { notifyUserLoggedOut } = await import('./auth-events')
+const { createAuthSlice } = await import('@/store/slices/auth')
+const { resetUserScopedStoreState } = await import('@/store/user-scoped-reset')
+const lazyLoader = await import('./lazy-loader')
 mock.restore()
 trackWindowHandlers = true
 
@@ -617,6 +632,83 @@ function installFailureResources(
 }
 
 beforeAll(() => resetHarness())
+for (const nextUser of ['user-a', 'user-b']) {
+  test(`logout followed by login as ${nextUser} tears down and reruns setup without a refresh`, async () => {
+    const auth = {} as AuthSlice
+    Object.assign(auth, createAuthSlice(
+      ((patch: Partial<AuthSlice>) => Object.assign(auth, patch)) as never,
+      (() => auth) as never,
+      {} as never,
+    ))
+    Object.assign(auth, { user: { id: 'user-a' }, isAuthenticated: true, isAuthLoading: false })
+    const setupUsers: Array<string | undefined> = []
+    const logoutUsers: string[] = []
+    lifecycleGlobals.__lifecycleExerciseSetup = (ctx: LifecycleContext) => {
+      setupUsers.push(auth.user?.id)
+      ctx.events.on('USER_LOGGED_OUT', (payload) => {
+        logoutUsers.push((payload as { userId: string }).userId)
+        expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(0)
+      })
+      ctx.ui.mount('main')
+    }
+    await loadFrontendExtension('account-switch', manifest)
+    const outgoing = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    await loadFrontendExtension('account-switch', manifest)
+    expect(setupUsers).toEqual(['user-a']) // Ordinary resyncs keep the same instance.
+
+    await auth.logout()
+    expect(logoutUsers).toEqual(['user-a'])
+    expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(1)
+    expect(getLoadedExtensions().size).toBe(0)
+    expect(removedRoots.every(root => root.removed)).toBe(true)
+    expect(() => outgoing.uuid.v4()).toThrow('SPINDLE_FRONTEND_INACTIVE')
+
+    await auth.login(nextUser, 'password')
+    await loadFrontendExtension('account-switch', manifest)
+    expect(setupUsers).toEqual(['user-a', nextUser])
+    const incoming = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    expect(incoming).not.toBe(outgoing)
+    expect(incoming.uuid.v4()).toMatch(/^uuid-v4-/)
+    await unloadFrontendExtension('account-switch')
+    expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(2)
+  })
+}
+
+test('account reset detaches pending bundles and prevents a queued old version from reviving', async () => {
+  const previousFetch = globalThis.fetch
+  let resolveOld!: (response: Response) => void
+  let fetchCount = 0
+  globalThis.fetch = (async () => {
+    if (++fetchCount === 1) return new Promise<Response>(resolve => { resolveOld = resolve })
+    return new Response(lifecycleModuleSource)
+  }) as unknown as typeof fetch
+  try {
+    const old = loadFrontendExtension('pending-account', manifest)
+    await flushLifecycleTasks()
+    const queued = loadFrontendExtension('pending-account', { ...manifest, version: 'old-queued' })
+    resetUserScopedStoreState()
+    await loadFrontendExtension('pending-account', manifest)
+    const fresh = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    expect(fresh).toBeDefined()
+    resolveOld(new Response(lifecycleModuleSource))
+    await Promise.all([old, queued])
+    expect(fetchCount).toBe(2)
+    expect(lifecycleGlobals.__lifecycleContext).toBe(fresh)
+    expect(fresh.uuid.v4()).toMatch(/^uuid-v4-/)
+    await unloadFrontendExtension('pending-account')
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('a lazy load requested before account reset cannot start in the next session', async () => {
+  const pending = lazyLoader.loadFrontendExtension('lazy-account', manifest)
+  resetUserScopedStoreState()
+  await pending
+  expect(getLoadedExtensions().size).toBe(0)
+  expect(lifecycleGlobals.__lifecycleContext).toBeUndefined()
+})
+
 test('logout subscriptions are local and are removed on unsubscribe and extension unload', async () => {
   const calls: unknown[] = []
   await loadFrontendExtension('logout-lifecycle', { ...manifest, identifier: 'logout_lifecycle' })

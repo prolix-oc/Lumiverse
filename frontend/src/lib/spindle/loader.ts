@@ -2,6 +2,8 @@ import { connectionOrganizationApi } from '@/api/connection-organization'
 import { CONNECTION_ORGANIZATION_CAPABILITIES } from '../../../../src/shared/connection-organization'
 import { activeTab } from '@/lib/active-tab'
 import { onUserLoggedOut } from './auth-events'
+import { registerFrontendExtensionReset } from './lazy-loader'
+import { readAccountEpoch } from '@/lib/shared-read'
 import { CLIENT_HOST_CAPABILITIES, createFrontendClientAPI, type SpindleClientAPI } from './client-api'
 import { downloadExtensionFile } from './file-downloads'
 import type {
@@ -627,6 +629,7 @@ async function doLoadFrontendExtension(
   options: FrontendLoadOptions = {},
 ): Promise<void> {
   activeTab.assertActive()
+  const accountEpoch = readAccountEpoch()
   let loaded!: LoadedExtension
   let cleanupLoadedExtension: ((reportTeardownError?: boolean) => void) | undefined
   let identityRegistered = false
@@ -640,12 +643,14 @@ async function doLoadFrontendExtension(
   if (existing) {
     await unloadFrontendExtension(extensionId)
   }
+  if (accountEpoch !== readAccountEpoch()) return
 
   const generation = (loadGeneration.get(extensionId) || 0) + 1
   bootstrappingGenerations.set(extensionId, generation)
   loadGeneration.set(extensionId, generation)
   let frontendLifecycleActive = true
-  const currentGeneration = () => !activeTab.signal.aborted && loadGeneration.get(extensionId) === generation
+  const currentGeneration = () => !activeTab.signal.aborted
+    && accountEpoch === readAccountEpoch() && loadGeneration.get(extensionId) === generation
   const assertFrontendActive = () => {
     activeTab.assertActive()
     if (
@@ -880,6 +885,10 @@ async function doLoadFrontendExtension(
       // no-op
     }
     scopedPresetAccess.dispose()
+    if (identityRegistered) {
+      forgetExtensionIdentity(extensionId)
+      identityRegistered = false
+    }
   }
   pendingPermissionBootstraps.set(extensionId, cleanupPermissionBootstrap)
   const unsubPermissionSync = wsClient.on('SPINDLE_PERMISSION_CHANGED', (payload: unknown) => {
@@ -2475,6 +2484,7 @@ export async function loadFrontendExtension(
   options: FrontendLoadOptions = {},
 ): Promise<void> {
   activeTab.assertActive()
+  const accountEpoch = readAccountEpoch()
   const manifestSignature = getManifestSignature(manifest, options)
   const pending = loadInFlight.get(extensionId)
 
@@ -2506,11 +2516,15 @@ export async function loadFrontendExtension(
     .catch(() => {
       // continue queue even after previous failure
     })
-    .then(() => doLoadFrontendExtension(extensionId, manifest, force, options))
+    .then(() => {
+      if (accountEpoch !== readAccountEpoch()) return
+      return doLoadFrontendExtension(extensionId, manifest, force, options)
+    })
 
   loadInFlight.set(extensionId, { promise: next, force, manifestSignature, invalidated: false })
   try {
     await next
+    if (accountEpoch !== readAccountEpoch()) return
     const loaded = loadedExtensions.get(extensionId)
     if (
       force
@@ -2800,3 +2814,10 @@ export async function unloadAllFrontendExtensions(): Promise<void> {
 activeTab.signal.addEventListener('abort', () => {
   void unloadAllFrontendExtensions().catch(error => console.error('[Spindle] Frontend shutdown failed:', error))
 }, { once: true })
+
+registerFrontendExtensionReset(() => {
+  // unloadFrontendExtension performs cleanup before its first await. Detach
+  // stale fetches so the next login never waits for the outgoing account.
+  void unloadAllFrontendExtensions().catch(error => console.error('[Spindle] Account reset failed:', error))
+  loadInFlight.clear()
+})

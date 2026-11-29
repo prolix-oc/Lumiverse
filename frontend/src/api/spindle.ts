@@ -1,10 +1,11 @@
 import { get, post, del, put } from './client'
-import { shareRead } from '@/lib/shared-read'
+import { readAccountEpoch, shareRead } from '@/lib/shared-read'
 import type { ExtensionInfo, SpindleManifest, ToolRegistration } from 'lumiverse-spindle-types'
 import type { ExtensionUpdateSnapshot } from '@/types/spindle-updates'
 
 const manifestCache = new Map<string, SpindleManifest>()
 const manifestInFlight = new Map<string, Promise<SpindleManifest>>()
+let manifestAccountEpoch = -1
 
 export interface EphemeralPoolConfig {
   globalMaxBytes: number
@@ -120,6 +121,12 @@ export const spindleApi = {
   },
 
   getManifest(id: string, options?: { force?: boolean }) {
+    const epoch = readAccountEpoch()
+    if (manifestAccountEpoch !== epoch) {
+      manifestCache.clear()
+      manifestInFlight.clear()
+      manifestAccountEpoch = epoch
+    }
     if (!options?.force) {
       const cached = manifestCache.get(id)
       if (cached) return Promise.resolve(cached)
@@ -130,7 +137,9 @@ export const spindleApi = {
 
     const request = get<SpindleManifest>(`/spindle/${id}/manifest`)
       .then((manifest) => {
-        manifestCache.set(id, manifest)
+        if (epoch === readAccountEpoch() && manifestInFlight.get(id) === request) {
+          manifestCache.set(id, manifest)
+        }
         return manifest
       })
       .finally(() => {

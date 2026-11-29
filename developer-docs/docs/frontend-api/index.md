@@ -27,6 +27,14 @@ export function teardown() {
 }
 ```
 
+## Account lifecycle
+
+Frontend instances belong to the current authenticated account session. On logout, session loss, or an account change, the host first delivers [`USER_LOGGED_OUT`](events.md#account-cleanup-user_logged_out), then runs teardown and removes the instance's subscriptions, UI, and other host-managed resources.
+
+After the next successful login, the host loads the account's enabled extensions and calls `setup(ctx)` with a fresh context, even when the same account signs back in without refreshing. A normal WebSocket reconnect or extension-list refresh keeps an unchanged instance running; it does not repeat `setup()`.
+
+Register account listeners and initialize account data inside `setup()`. Clean up timers and listeners created outside the host APIs in your returned cleanup function or exported `teardown()`. Retained contexts from an ended session are inactive. Async logout handlers are not awaited, so clear local data synchronously and save durable data during normal operation.
+
 ## API Surface
 
 Frontend UI can follow two supported rendering paths:

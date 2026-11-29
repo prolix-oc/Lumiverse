@@ -6,6 +6,7 @@ import { clearLandingPageSnapshot } from '@/lib/landingPageSnapshot'
 import { resetAccountReads } from '@/lib/shared-read'
 import { setIOSMediaCacheAccount } from '@/lib/ios-media-cache'
 import { clearImageCache } from '@/lib/imageDecodeCache'
+import { resetFrontendExtensions } from '@/lib/spindle/lazy-loader'
 type StoreApi = {
   getState: () => AppStore
   setState: (partial: Partial<AppStore>) => void
@@ -31,6 +32,7 @@ export function resetUserScopedStoreState(): void {
   setIOSMediaCacheAccount(null)
   clearImageCache()
   resetAccountReads()
+  resetFrontendExtensions()
   resetSettingsPersistence()
   setPresetSaveCoordinatorScope(null)
   clearLandingPageSnapshot()

@@ -35,7 +35,7 @@ The host calls listeners **before** clearing account and extension state in this
 
 No special permission is required. The event does not fire on the initial unauthenticated session check, a temporary connection failure, ordinary page close/reload, or another device's logout. Listener errors are isolated; logout does **not** await returned promises. Clear local caches and cancel pending work synchronously, and save important data during normal operation rather than depending on a final authenticated request. Older hosts do not emit this event.
 
-Subscriptions return the usual unsubscribe function and are removed when the extension unloads. Backend workers can separately subscribe to [the server logout event](../backend-api/events.md#authentication).
+Subscriptions return the usual unsubscribe function and are removed when the extension unloads. Account exit also tears down the frontend instance after notifying it. On the next login, the account's enabled extensions receive a fresh `setup(ctx)` call, where listeners should be registered again. See [Account lifecycle](index.md#account-lifecycle). Backend workers can separately subscribe to [the server logout event](../backend-api/events.md#authentication).
 
 ## `ctx.events.emit(event, payload)`
 
