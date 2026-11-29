@@ -247,3 +247,33 @@ test("trace detail payloads exclude private strings, objects and non-finite valu
   expect(trace.details).toEqual({ progressCount: 3, hasPreview: true });
   expect(messages.at(-1).event.type).toBe("done");
 });
+
+
+test("preview-only provider updates cross Spindle without synthesized status", async () => {
+  const messages: any[] = [];
+  const provider = makeProvider({
+    capabilities: { ...makeProvider().capabilities, websocketPreviewStreaming: { previews: true, status: true } },
+    async *generateStream() {
+      yield { preview: "first-preview" };
+      yield { step: 84, totalSteps: 100 };
+      yield { preview: "later-preview" };
+      return { imageDataUrl: "final", model: "fixture", provider: "test" };
+    },
+  });
+  const api = new WorkerHostImageGenApi({
+    extensionIdentifier: "preview_progress_fixture", hasPermission: () => true,
+    resolveEffectiveUserId: () => "fixture", enforceScopedUser: () => undefined,
+    post: message => messages.push(message),
+  });
+  Object.assign(api, {
+    resolveGeneration: async () => ({ provider, apiKey: "", connection: { api_url: "" }, request: { prompt: "fixture" } }),
+    persistResult: async (result: unknown) => result,
+  });
+  await api.handleGenerateStream("preview-progress", {});
+  expect(messages.map(m => m.event)).toEqual([
+    { type: "preview", imageDataUrl: "first-preview" },
+    { type: "status", step: 84, totalSteps: 100 },
+    { type: "preview", imageDataUrl: "later-preview" },
+    { type: "done", result: { imageDataUrl: "final", model: "fixture", provider: "test" } },
+  ]);
+});
