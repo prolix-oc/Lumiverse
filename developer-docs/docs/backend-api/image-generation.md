@@ -387,3 +387,65 @@ for (const model of models) {
 ```
 
 Returns `Array<{ id: string; label: string }>`.
+
+
+## Opt-in Swarm stream timing
+
+Hosts advertising `image-gen-stream-trace-v1` can include timing diagnostics in
+`spindle.imageGen.generateStream`. Existing streams are unchanged unless
+`includeTrace: true` is supplied. The existing image generation permission and
+account scoping still apply.
+
+```ts
+if ((spindle.host.capabilities['image-gen-stream-trace-v1'] ?? 0) >= 1) {
+  for await (const event of spindle.imageGen.generateStream({
+    prompt: 'A quiet observatory',
+    includeTrace: true,
+  })) {
+    if (event.type === 'trace') {
+      spindle.log.info(`${event.traceId}: ${event.action}`)
+    } else if (event.type === 'done') {
+      // Final result is available after the host's persistence attempt.
+      spindle.log.info(event.result.imageId ?? 'complete')
+    }
+  }
+}
+```
+
+Trace events carry `traceId`, `action`, epoch `atMs`, and either
+`hostElapsedMs` or `providerElapsedMs`. Optional `details` contain numeric and
+boolean diagnostics, transport labels, or the persisted image ID. Prompts,
+credentials, provider image paths, and image bytes are excluded. Action names
+are diagnostic milestones and may grow; consumers should tolerate unknown
+names. Traces are currently Swarm-only; other providers yield their normal
+status, preview, and done events. `done` remains terminal, so the server-only
+`host-done-posted` log is not emitted into the stream. Failures still end with
+the existing stream error. Abort and iterator cleanup retain their semantics.
+
+### TypeScript upgrade compatibility
+
+`lumiverse-spindle-types` 0.6.83 adds `ImageGenStreamTraceDTO` to
+`ImageGenStreamEventDTO`, including the return type of `generateStream`.
+Exhaustive switches must handle `case 'trace'` when upgrading the types package,
+even for calls that omit `includeTrace`. Consumers that previously treated the
+final `else` branch as a completed result must instead check
+`event.type === 'done'` before accessing `event.result`.
+
+This is a compile-time compatibility change. Hosts still emit trace events only
+when `includeTrace: true` is requested. `host-persist-complete` means the
+persistence attempt finished; inspect `details.persisted` or the final
+`result.imageId` to determine whether the image was saved successfully.
+
+
+### Host console tracing
+
+Console timing logs are off by default, including when an extension requests
+`includeTrace: true`. Extensions can retain those events in their own bounded
+diagnostic capture without adding host console output.
+
+For temporary operator troubleshooting, set `LUMIVERSE_SWARM_TRACE_LOG=1` in
+the backend environment and restart the server. This enables host console
+milestones independently of extension capture; remove the setting and restart
+to disable them. Only the exact value `1` enables this option. With neither
+capture nor console tracing requested, no Swarm timing observer is installed.
+Existing log files are retained; this option controls future output only.
