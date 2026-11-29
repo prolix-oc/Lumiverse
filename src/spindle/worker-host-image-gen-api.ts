@@ -6,9 +6,10 @@ import { uuidv4 } from "../utils/uuid";
 import * as imageGenConnSvc from "../services/image-gen-connections.service";
 import { applyActiveComfyUIWorkflowConfig } from "../services/image-gen.service";
 import * as nativeImageGenSvc from "../services/image-gen.service";
-import { PERMISSION_DENIED_PREFIX, type SpindlePermission, type ImageGenNativeResultDTO } from "lumiverse-spindle-types";
+import { PERMISSION_DENIED_PREFIX, type SpindlePermission, type ImageGenNativeResultDTO, type ImageGenStreamTraceDTO } from "lumiverse-spindle-types";
 
 type ImageGenStreamEvent =
+  | ImageGenStreamTraceDTO
   | {
       type: "status";
       step?: number;
@@ -425,12 +426,31 @@ export class WorkerHostImageGenApi {
     try {
       const generation = await this.resolveGeneration(input, abortController.signal);
       const { provider } = generation;
-      if (provider.name === "swarmui") {
+      // Console diagnostics are operator-controlled, independent of extension
+      // capture. Do not instrument ordinary streams unless either was opted in.
+      const consoleTrace = process.env.LUMIVERSE_SWARM_TRACE_LOG === "1";
+      if (provider.name === "swarmui" && (input?.includeTrace === true || consoleTrace)) {
         const traceId = uuidv4();
         const write = (event: Record<string, unknown>) => {
           // Best effort, bounded numeric diagnostics. No prompts, credentials,
           // image paths, user IDs or image bytes enter this log.
-          try { console.info("[image-gen:swarm-timing]", JSON.stringify({ traceId, ...event })); } catch { /* diagnostics only */ }
+          if (consoleTrace) {
+            try { console.info("[image-gen:swarm-timing]", JSON.stringify({ traceId, ...event })); } catch { /* diagnostics only */ }
+          }
+          if (input?.includeTrace === true && event.action !== "host-done-posted") {
+            const { action, atMs, hostElapsedMs, providerElapsedMs, ...rawDetails } = event;
+            const details: Record<string, string | number | boolean> = {};
+            for (const [key, value] of Object.entries(rawDetails)) {
+              if (typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))
+                || (typeof value === "string" && (key === "transport" || key === "imageId"))) details[key] = value;
+            }
+            this.postStreamEvent(requestId, {
+              type: "trace", traceId, action: String(action), atMs: Number(atMs),
+              ...(typeof hostElapsedMs === "number" ? { hostElapsedMs } : {}),
+              ...(typeof providerElapsedMs === "number" ? { providerElapsedMs } : {}),
+              details,
+            });
+          }
         };
         trace = (action, details = {}) => write({ action, atMs: Date.now(), hostElapsedMs: Math.round(performance.now() - started), ...details });
         generation.request.onProviderTrace = (event) => write({ action: event.action, atMs: event.atMs, providerElapsedMs: event.elapsedMs, ...event.details });
