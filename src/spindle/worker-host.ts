@@ -700,6 +700,7 @@ type RuntimeHostToWorker =
       type: "image_gen_stream_chunk";
       requestId: string;
       event:
+        | import("lumiverse-spindle-types").ImageGenStreamTraceDTO
         | { type: "status"; step?: number; totalSteps?: number; nodeId?: string }
         | { type: "preview"; imageDataUrl: string; step?: number; totalSteps?: number; nodeId?: string }
         | { type: "done"; result: Record<string, unknown> };
