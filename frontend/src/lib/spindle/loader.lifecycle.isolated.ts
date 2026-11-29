@@ -456,6 +456,7 @@ globalThis.fetch = (async () => new Response(lifecycleModuleSource)) as unknown 
 
 const { getLoadedExtensions, loadFrontendExtension, unloadFrontendExtension, unloadAllFrontendExtensions, routeBackendMessage, routeFrontendProcessEvent } = await import('./loader')
 const { flushDomDecoratorWork } = await import('./dom-decorator-service')
+const { notifyUserLoggedOut } = await import('./auth-events')
 mock.restore()
 trackWindowHandlers = true
 
@@ -470,6 +471,7 @@ const manifest: SpindleManifest = {
 }
 
 type LifecycleContext = {
+  events: { on(event: string, handler: (payload: unknown) => void): () => void }
   ready(): void
   host: { capabilities: Readonly<Record<string, number>> }
   uuid: { v4(): string; v7(): string }
@@ -615,6 +617,24 @@ function installFailureResources(
 }
 
 beforeAll(() => resetHarness())
+test('logout subscriptions are local and are removed on unsubscribe and extension unload', async () => {
+  const calls: unknown[] = []
+  await loadFrontendExtension('logout-lifecycle', { ...manifest, identifier: 'logout_lifecycle' })
+  const context = lifecycleGlobals.__lifecycleContext as LifecycleContext
+  const unsub = context.events.on('USER_LOGGED_OUT', payload => calls.push(payload))
+  const payload = { userId: 'user-a', reason: 'logout' as const }
+  expect(wsHandlers.get('USER_LOGGED_OUT')?.size ?? 0).toBe(0)
+  notifyUserLoggedOut(payload)
+  expect(calls).toEqual([payload])
+  unsub()
+  unsub()
+  notifyUserLoggedOut(payload)
+  expect(calls).toHaveLength(1)
+  context.events.on('USER_LOGGED_OUT', value => calls.push(value))
+  await unloadFrontendExtension('logout-lifecycle')
+  notifyUserLoggedOut(payload)
+  expect(calls).toHaveLength(1)
+})
 afterEach(async () => {
   try {
     assertNoTrackedWindowHandlers()

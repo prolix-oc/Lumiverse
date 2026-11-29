@@ -1446,13 +1446,17 @@ function PresetSelector({ registry, activePresetId, activePresetName, onSelect, 
                 <MenuButton icon={<Copy size={14} />} label={t('preset.duplicate')} onClick={() => { onDuplicate(activePresetId, activePresetName || registry[activePresetId]?.name || 'Preset'); setShowMenu(false) }} />
                 <MenuButton icon={<Download size={14} />} label={t('preset.exportLoomJson')} onClick={() => { onExport(activePresetId); setShowMenu(false) }} />
                 <MenuButton icon={<Download size={14} />} label={t('preset.exportLegacy')} onClick={() => { onExportLegacy(); setShowMenu(false) }} />
-                <hr className={s.menuDivider} />
-                <MenuButton icon={<Trash2 size={14} />} label={tc('actions.delete')} danger onClick={() => { onDelete(activePresetId); setShowMenu(false) }} />
               </>
             )}
             <hr className={s.menuDivider} />
             <MenuButton icon={<Upload size={14} />} label={t('preset.importLegacy')} onClick={() => { onImport('st'); setShowMenu(false) }} />
             <MenuButton icon={<Upload size={14} />} label={t('preset.importLoomJson')} onClick={() => { onImport('json'); setShowMenu(false) }} />
+            {activePresetId && (
+              <>
+                <hr className={s.menuDivider} />
+                <MenuButton icon={<Trash2 size={14} />} label={tc('actions.delete')} danger onClick={() => { onDelete(activePresetId); setShowMenu(false) }} />
+              </>
+            )}
           </div>
         )}
       </div>

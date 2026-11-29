@@ -7,6 +7,7 @@ import { env } from "../env";
 import { provisionUserDirectories } from "./provision";
 import { seedDefaultPreset } from "./default-preset";
 import { requestCookiePolicy } from "./request-cookies";
+import { logoutSessionHooks } from "./logout-events";
 import { getAllowedHosts, getAllowedOrigins } from "../services/trusted-hosts.service";
 import { listEnabledSsoAuthConfigs } from "../services/sso-providers.service";
 import {
@@ -179,6 +180,7 @@ export const auth = betterAuth({
     },
   },
   databaseHooks: {
+    session: logoutSessionHooks,
     user: {
       create: {
         before: async (_user, ctx) => {

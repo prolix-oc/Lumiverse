@@ -1,6 +1,7 @@
 import { readGenerationVariableSeed } from "../db/swipe-variable-state";
 import { CHAT_HISTORY_KEY, isChatHistoryMessage } from "../llm/chat-history";
 import { omitDisabledPenalties } from "../llm/generation-parameters";
+import { openRouterHistoryReasoning } from "../llm/providers/openrouter-continuation";
 import { supportsGeminiXhigh } from "../shared/gemini-model";
 import { withVariableValues } from "../utils/variable-checkpoint";
 import {
@@ -281,7 +282,7 @@ export { getSourceMessageMetadata, isChatHistoryMessage };
  * string. Keeping the carrier name and opaque payload lets prompt history replay
  * what the provider actually returned instead of converting it into CoT tags.
  */
-function getStoredReasoningCarrier(message: Message): Pick<
+function getStoredReasoningCarrier(message: Message, connection?: ConnectionProfile | null): Pick<
   LlmMessage,
   "reasoning_content" | "thinking_blocks" | "reasoning_details" | "thought_signature"
 > {
@@ -304,8 +305,12 @@ function getStoredReasoningCarrier(message: Message): Pick<
     Array.isArray(value.details) &&
     value.details.length > 0
   ) {
+    const details = openRouterHistoryReasoning(value.details as Record<string, unknown>[], connection, {
+      provider: value.provider ?? message.extra?.generationMetrics?.provider,
+      model: value.model ?? message.extra?.generationMetrics?.model,
+    });
     return {
-      reasoning_details: value.details as LlmMessage["reasoning_details"],
+      ...(details.length ? { reasoning_details: details } : {}),
     };
   }
   if (
@@ -3364,7 +3369,7 @@ export async function assemblePrompt(
           if (parts.length > 0) {
             result.push(
               markAsChatHistory(
-                { role, content: parts, ...getStoredReasoningCarrier(msg) },
+                { role, content: parts, ...getStoredReasoningCarrier(msg, connection) },
                 source,
                 contextAnchorProtected,
               ),
@@ -3375,7 +3380,7 @@ export async function assemblePrompt(
                 {
                   role,
                   content: contentForPrompt,
-                  ...getStoredReasoningCarrier(msg),
+                  ...getStoredReasoningCarrier(msg, connection),
                 },
                 source,
                 contextAnchorProtected,
@@ -3388,7 +3393,7 @@ export async function assemblePrompt(
               {
                 role,
                 content: contentForPrompt,
-                ...getStoredReasoningCarrier(msg),
+                ...getStoredReasoningCarrier(msg, connection),
               },
               {
                 id: msg.id,
@@ -8629,7 +8634,7 @@ async function legacyAssembly(
           {
             role: getMessageRole(m),
             content: parts.length > 0 ? parts : resolved,
-            ...getStoredReasoningCarrier(m),
+            ...getStoredReasoningCarrier(m, connection),
           },
           {
             id: m.id,
@@ -8644,7 +8649,7 @@ async function legacyAssembly(
           {
             role: getMessageRole(m),
             content: resolved,
-            ...getStoredReasoningCarrier(m),
+            ...getStoredReasoningCarrier(m, connection),
           },
           {
             id: m.id,

@@ -2640,6 +2640,12 @@
     "responseHealingHint": "Fehlerhaftes JSON in Antworten automatisch korrigieren (ohne Streaming)",
     "contextCompression": "Kontextkomprimierung",
     "contextCompressionHint": "Middle-out-Komprimierung, wenn der Kontext das Limit überschreitet",
+    "replayEncryptedReasoning": "Verschlüsseltes Reasoning erneut senden",
+    "replayEncryptedReasoningHint": "Gespeicherte Reasoning-Spuren in späteren Runden an unterstützte Modelle senden. Beachtet die Aufbewahrung im Verlauf. Erforderliches Reasoning für aktive Tool-Aufrufe bleibt immer erhalten.",
+    "autoContinue": "Am Ausgabelimit automatisch fortsetzen",
+    "autoContinueHint": "Dieselbe Antwort fortsetzen, wenn das Modell Fortsetzungstoken liefert. Jede Fortsetzung wird separat berechnet. Bis zu 16 Fortsetzungen pro Antwort.",
+    "continuationMaxTokens": "Ausgabebudget für Fortsetzungen",
+    "continuationMaxTokensHint": "Gesamtzahl der Reasoning- und Antworttoken über alle Fortsetzungsanfragen. Standard: 262.144. Ein höheres anfängliches Antwortlimit hat Vorrang.",
     "attributionPrefix": "Lumiverse auf",
     "attributionLink": "OpenRouter Apps"
   },

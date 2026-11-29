@@ -2649,6 +2649,12 @@
     "responseHealingHint": "Auto-fix malformed JSON in responses (non-streaming)",
     "contextCompression": "Context Compression",
     "contextCompressionHint": "Middle-out compression when context exceeds limit",
+    "replayEncryptedReasoning": "Replay encrypted reasoning",
+    "replayEncryptedReasoningHint": "Send saved reasoning traces back to supported models on later turns. Respects reasoning history retention. Required reasoning for active tool calls is always preserved.",
+    "autoContinue": "Automatically continue at the output limit",
+    "autoContinueHint": "For models returning continuation tokens, keep generating the same response. Each continuation is a separate billed request. Up to 16 continuations per response.",
+    "continuationMaxTokens": "Continuation output budget",
+    "continuationMaxTokensHint": "Total reasoning and response tokens across all continuation requests. Defaults to 262,144. A higher initial response limit takes precedence.",
     "attributionPrefix": "Lumiverse on",
     "attributionLink": "OpenRouter Apps"
   },

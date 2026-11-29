@@ -14,6 +14,23 @@ unsub()
 
 ## Available Events
 
+### Authentication
+
+| Event | Payload |
+|-------|---------|
+| `USER_LOGGED_OUT` | `{ userId: string, sessionId: string, reason: 'logout' }` |
+
+Emitted after an explicit sign-out deletes an existing authentication session. `sessionId` is the session row ID, never its authentication token. No special permission is required; per-user extensions receive only their owner's events, while operator-scoped extensions can receive events across users. `userId` is also passed as the handler's second argument.
+
+```ts
+spindle.on('USER_LOGGED_OUT', ({ userId, sessionId }) => {
+  sessionCaches.delete(sessionId)
+  spindle.log.info(`Session ended for ${userId}`)
+})
+```
+
+This ends **one session**; other sessions for that account can remain active. It does not mean that the user account or persistent extension data should be deleted. Missing/repeated sign-outs, background expiry, and administrative revocation do not emit this event. Workers remain loaded and handlers do not delay logout. Older hosts do not emit it. For cleanup in the browser that is signing out (including locally detected session loss/account changes), use the [frontend event](../frontend-api/events.md#account-cleanup-user_logged_out).
+
 ### Chat Lifecycle
 
 | Event | Payload |

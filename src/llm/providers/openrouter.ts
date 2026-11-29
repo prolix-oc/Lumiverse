@@ -1,6 +1,8 @@
 import { OpenAICompatibleProvider } from "./openai-compatible";
 import { COMMON_PARAMS, type ProviderCapabilities } from "../param-schema";
-import type { GenerationRequest, LlmMessage } from "../types";
+import { incompleteStream } from "../provider-sse";
+import type { GenerationRequest, GenerationResponse, LlmMessage, StreamChunk } from "../types";
+import { OpenRouterContinuation, addOpenRouterUsage } from "./openrouter-continuation";
 import { fetchProviderJson, ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
 
 /** Cached model metadata from OpenRouter's /models endpoint. */
@@ -53,6 +55,10 @@ export interface OpenRouterConnectionSettings {
   provider_routing?: OpenRouterProviderRouting;
   plugins?: OpenRouterPlugin[];
   middle_out_compression?: boolean;
+  replay_encrypted_reasoning?: boolean;
+  auto_continue?: boolean;
+  /** Total output budget allowed when automatically extending a response. */
+  continuation_max_tokens?: number;
 }
 
 // In-memory caches with TTL
@@ -131,6 +137,63 @@ export class OpenRouterProvider extends OpenAICompatibleProvider {
     interleavedThinking: true,
   };
 
+  async generate(apiKey: string, apiUrl: string, request: GenerationRequest): Promise<GenerationResponse> {
+    let content = "";
+    let reasoning = "";
+    let terminal: StreamChunk | undefined;
+    for await (const chunk of this.generateHops(apiKey, apiUrl, request, false)) {
+      content += chunk.token;
+      reasoning += chunk.reasoning ?? "";
+      if (chunk.finish_reason) terminal = chunk;
+    }
+    request.signal?.throwIfAborted();
+    if (!terminal?.finish_reason) throw incompleteStream(this.displayName);
+    const { token: _, ...result } = terminal!;
+    return { ...result, content, reasoning: reasoning || undefined, finish_reason: terminal.finish_reason };
+  }
+
+  async *generateStream(apiKey: string, apiUrl: string, request: GenerationRequest): AsyncGenerator<StreamChunk> {
+    yield* this.generateHops(apiKey, apiUrl, request, true);
+  }
+
+  /** Keep the original conversation fixed; only the last checkpoint and budget change. */
+  private async *generateHops(
+    apiKey: string, apiUrl: string, request: GenerationRequest, stream: boolean,
+  ): AsyncGenerator<StreamChunk> {
+    const continuation = new OpenRouterContinuation(request);
+    let hop = request;
+    let usage: StreamChunk["usage"];
+    const details: Record<string, unknown>[] = [];
+    while (!request.signal?.aborted) {
+      let terminal: StreamChunk | undefined;
+      let hopUsage: StreamChunk["usage"];
+      const chunks = stream
+        ? super.generateStream(apiKey, apiUrl, hop)
+        : (async function* (result: GenerationResponse) {
+            const { content, ...rest } = result;
+            yield { ...rest, token: content };
+          })(await super.generate(apiKey, apiUrl, hop));
+      for await (const chunk of chunks) {
+        if (chunk.usage) hopUsage = chunk.usage; // snapshots, including a repeated terminal usage
+        if (chunk.finish_reason) terminal = chunk;
+        // Consumers stop at the first finish reason. Hide intermediate stops and
+        // emit reasoning carriers only once, on the combined terminal chunk.
+        if (chunk.token || chunk.reasoning) yield { token: chunk.token, reasoning: chunk.reasoning };
+      }
+      if (request.signal?.aborted || !terminal) return;
+      usage = addOpenRouterUsage(usage, hopUsage);
+      // Checkpoints can be megabytes and are only valid for this exact request.
+      details.push(...(terminal.reasoning_details ?? []).filter((d) => d.id !== "gemini-continuation"));
+      const next = continuation.next(terminal, hopUsage);
+      if (!next) {
+        yield { ...terminal, token: "", reasoning: undefined, reasoning_details: details.length ? details : undefined, usage };
+        return;
+      }
+      if (usage) yield { token: "", usage };
+      hop = next;
+    }
+  }
+
   protected extraHeaders(): Record<string, string> {
     return {
       "HTTP-Referer": "https://lumiverse.chat",
@@ -185,6 +248,10 @@ export class OpenRouterProvider extends OpenAICompatibleProvider {
 
     // Remove internal key so it doesn't reach the API
     delete body._openrouter;
+
+    if (stream && orSettings?.auto_continue === true) {
+      body.stream_options = { ...body.stream_options, include_usage: true };
+    }
 
     // Provider routing
     if (orSettings?.provider_routing) {

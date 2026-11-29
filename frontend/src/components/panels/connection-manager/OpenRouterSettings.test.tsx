@@ -195,3 +195,37 @@ test('OpenRouter sign-in keeps the selected folder for the created connection', 
   expect(created.map(profile => profile.id)).toEqual(['oauth-created'])
   expect(store.connectionLibraries.llm.assignments['oauth-created']).toBe('cloud')
 })
+
+test('reasoning replay and bounded continuation are opt-in and saved with the connection', async () => {
+  const profile: ConnectionProfile = {
+    ...oauthProfile, id: 'saved', name: 'Reasoning connection', model: 'google/gemini-4-argon',
+    metadata: { openrouter: { provider_routing: { only: ['google-vertex'] } } },
+  }
+  const saves: CreateConnectionProfileInput[] = []
+  await mount(<Form providers={[]} profile={profile} onSave={(value) => saves.push(value)} onCancel={() => {}} />)
+  const checkbox = (label: string) => [...host.querySelectorAll('label')]
+    .find((element) => element.textContent?.includes(label))!.querySelector<HTMLInputElement>('input')!
+  expect(checkbox(panels.openRouterSettings.replayEncryptedReasoning).checked).toBe(false)
+  expect(checkbox(panels.openRouterSettings.autoContinue).checked).toBe(false)
+  expect(host.querySelector('input[type=number]')).toBeNull()
+  await act(async () => checkbox(panels.openRouterSettings.replayEncryptedReasoning).click())
+  await act(async () => checkbox(panels.openRouterSettings.autoContinue).click())
+  const budget = host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.continuationMaxTokens}"]`)!
+  expect(budget.value).toBe('262144')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(budget, '65536')
+    budget.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === panels.connectionForm.save)!.click())
+  expect(saves[0].metadata?.openrouter).toEqual({
+    provider_routing: { only: ['google-vertex'] }, replay_encrypted_reasoning: true,
+    auto_continue: true, continuation_max_tokens: 65536,
+  })
+  await act(async () => root!.unmount())
+  host.remove()
+  root = undefined
+  await render(saves[0].metadata?.openrouter)
+  expect(checkbox(panels.openRouterSettings.replayEncryptedReasoning).checked).toBe(true)
+  expect(checkbox(panels.openRouterSettings.autoContinue).checked).toBe(true)
+  expect(host.querySelector<HTMLInputElement>('input[type=number]')!.value).toBe('65536')
+})

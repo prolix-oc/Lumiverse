@@ -2328,6 +2328,12 @@
     "responseHealingHint": "自动修复响应中的畸形 JSON（非流式）",
     "contextCompression": "上下文压缩",
     "contextCompressionHint": "上下文超限时使用中位压缩",
+    "replayEncryptedReasoning": "重放加密推理",
+    "replayEncryptedReasoningHint": "在后续轮次中将保存的推理轨迹重新发送给支持的模型。遵循推理历史保留设置。始终保留当前工具调用所需的推理。",
+    "autoContinue": "达到输出上限时自动继续",
+    "autoContinueHint": "当模型返回续传令牌时，继续生成同一条回复。每次续传请求单独计费。每条回复最多续传 16 次。",
+    "continuationMaxTokens": "续传输出预算",
+    "continuationMaxTokensHint": "所有续传请求中推理和回复的总令牌数。默认为 262,144。如果初始回复上限更高，则以初始上限为准。",
     "attributionPrefix": "Lumiverse 运行于",
     "attributionLink": "OpenRouter Apps"
   },

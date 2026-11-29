@@ -405,7 +405,7 @@ if ((spindle.host.capabilities['image-gen-stream-trace-v1'] ?? 0) >= 1) {
     if (event.type === 'trace') {
       spindle.log.info(`${event.traceId}: ${event.action}`)
     } else if (event.type === 'done') {
-      // Persisted result is available here, after host-persist-complete.
+      // Final result is available after the host's persistence attempt.
       spindle.log.info(event.result.imageId ?? 'complete')
     }
   }
@@ -421,6 +421,20 @@ names. Traces are currently Swarm-only; other providers yield their normal
 status, preview, and done events. `done` remains terminal, so the server-only
 `host-done-posted` log is not emitted into the stream. Failures still end with
 the existing stream error. Abort and iterator cleanup retain their semantics.
+
+### TypeScript upgrade compatibility
+
+The companion types update adds `ImageGenStreamTraceDTO` to
+`ImageGenStreamEventDTO`, including the return type of `generateStream`.
+Exhaustive switches must handle `case 'trace'` when upgrading the types package,
+even for calls that omit `includeTrace`. Consumers that previously treated the
+final `else` branch as a completed result must instead check
+`event.type === 'done'` before accessing `event.result`.
+
+This is a compile-time compatibility change. Hosts still emit trace events only
+when `includeTrace: true` is requested. `host-persist-complete` means the
+persistence attempt finished; inspect `details.persisted` or the final
+`result.imageId` to determine whether the image was saved successfully.
 
 
 ### Host console tracing

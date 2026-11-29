@@ -90,6 +90,17 @@ To use **Flex**, save your connection with an API key, select a model, and expan
 
 Selecting the base **OpenAI** provider does not opt into Flex. Flex offers lower pricing in exchange for higher latency and lower availability. Routing restrictions belong to the connection and remain in place if you change its model. [OpenRouter service tiers](https://openrouter.ai/docs/guides/features/service-tiers)
 
+### Reasoning replay and continuation
+
+Two optional controls are available on each OpenRouter connection. Both start disabled:
+
+- **Replay encrypted reasoning** sends retained reasoning traces back on later turns to the same model. Traces without a recorded source provider and model are skipped. Lumiverse preserves the provider's reasoning sequence unchanged and respects **Keep in History** in reasoning settings. Required traces for active tool calls are preserved regardless of this toggle. See [OpenRouter's reasoning documentation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
+- **Automatically continue at the output limit** resumes a truncated response when the model supplies a continuation token. **Continuation output budget** limits total reasoning and visible output across requests, defaulting to 262,144 tokens. Your initial response limit takes precedence if it is higher. Lumiverse raises an exhausted budget in increments of the initial response limit, up to this ceiling, and allows at most 16 continuations.
+
+Continuation currently uses OpenRouter's Gemini long-decode tokens. Models without a token keep their usual behavior. Each continuation is billed separately, including its prompt; input costs can grow with each request. Text and usage from all requests are combined. Stop cancels continuation, and reaching the budget leaves a partial response with the usual output-limit notice. A failed request surfaces its error without an automatic retry. See [OpenRouter's continuation process](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gemini-4).
+
+Automatic continuation preserves the exact original prompt and settings between requests. The chat's **Continue** action still assembles a new prompt using your current preset; it does not reuse a saved continuation checkpoint.
+
 ---
 
 ## Anthropic Prompt Caching

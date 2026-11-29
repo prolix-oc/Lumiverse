@@ -3463,7 +3463,7 @@ async function runGeneration(
       return { type: "thinking_blocks", blocks: nativeThinkingBlocks };
     }
     if (nativeReasoningDetails?.length) {
-      return { type: "reasoning_details", details: nativeReasoningDetails };
+      return { type: "reasoning_details", details: nativeReasoningDetails, provider: provider.name, model };
     }
     if (nativeThoughtSignature) {
       return { type: "gemini_thought_signature", signature: nativeThoughtSignature };

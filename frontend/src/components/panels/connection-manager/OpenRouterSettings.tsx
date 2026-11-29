@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink, RefreshCw, LogIn, Zap, Settings2, ChevronRight } from 'lucide-react'
-import { FormField, Select, Button } from '@/components/shared/FormComponents'
+import { FormField, Select, Button, TextInput } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
 import { buildOpenRouterOAuthCallbackUrl, openrouterApi, type OpenRouterCreditsInfo, type OpenRouterConnectionSettings, type OpenRouterProviderEntry } from '@/api/openrouter'
 import { Spinner } from '@/components/shared/Spinner'
@@ -368,6 +368,40 @@ export default function OpenRouterSettings({ connectionId, model = '', connectio
           </FormField>
         </div>
       )}
+
+      <div className={styles.sectionContent}>
+        <FormField label="">
+          <Toggle.Checkbox
+            checked={settings.replay_encrypted_reasoning === true}
+            onChange={(value) => onChange({ ...settings, replay_encrypted_reasoning: value })}
+            label={t('openRouterSettings.replayEncryptedReasoning')}
+            hint={t('openRouterSettings.replayEncryptedReasoningHint')}
+          />
+        </FormField>
+        <FormField label="">
+          <Toggle.Checkbox
+            checked={settings.auto_continue === true}
+            onChange={(value) => onChange({ ...settings, auto_continue: value })}
+            label={t('openRouterSettings.autoContinue')}
+            hint={t('openRouterSettings.autoContinueHint')}
+          />
+        </FormField>
+        {settings.auto_continue && (
+          <FormField label={t('openRouterSettings.continuationMaxTokens')} hint={t('openRouterSettings.continuationMaxTokensHint')}>
+            <TextInput
+              type="number" min={1} max={1048576} step={1}
+              aria-label={t('openRouterSettings.continuationMaxTokens')}
+              value={String(settings.continuation_max_tokens ?? 262144)}
+              onChange={(value) => {
+                const tokens = Number(value)
+                if (Number.isSafeInteger(tokens) && tokens > 0 && tokens <= 1048576) {
+                  onChange({ ...settings, continuation_max_tokens: tokens })
+                }
+              }}
+            />
+          </FormField>
+        )}
+      </div>
 
       <div className={styles.attribution}>
         <span>{t('openRouterSettings.attributionPrefix')}</span>

@@ -1,6 +1,7 @@
 import { connectionOrganizationApi } from '@/api/connection-organization'
 import { CONNECTION_ORGANIZATION_CAPABILITIES } from '../../../../src/shared/connection-organization'
 import { activeTab } from '@/lib/active-tab'
+import { onUserLoggedOut } from './auth-events'
 import { CLIENT_HOST_CAPABILITIES, createFrontendClientAPI, type SpindleClientAPI } from './client-api'
 import { downloadExtensionFile } from './file-downloads'
 import type {
@@ -1499,7 +1500,7 @@ async function doLoadFrontendExtension(
         }
       },
       events: {
-        on(event: string, handler: (payload: unknown) => void): () => void {
+        on(event: string, handler: (payload: any) => void): () => void {
           assertFrontendActive()
           let active = true
           const windowEventName = `spindle:${event}`
@@ -1507,7 +1508,11 @@ async function doLoadFrontendExtension(
             if (!active) return
             handler((eventObject as CustomEvent).detail)
           }
-          const wsUnsubscribe = wsClient.on(event, handler)
+          // Logout cleanup concerns this document's account transition. A
+          // server notification may refer to another session of the same user.
+          const wsUnsubscribe = event === 'USER_LOGGED_OUT'
+            ? onUserLoggedOut(handler)
+            : wsClient.on(event, handler)
           window.addEventListener(windowEventName, windowHandler)
           const unsubscribe = () => {
             if (!active) return

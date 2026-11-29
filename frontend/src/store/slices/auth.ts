@@ -6,6 +6,7 @@ import { resetUserScopedStoreState } from '../user-scoped-reset'
 import { setSettingsPersistenceScope } from './settings'
 import { setPresetSaveCoordinatorScope } from '@/lib/loom/preset-save-coordinator'
 import { setIOSMediaCacheAccount } from '@/lib/ios-media-cache'
+import { notifyUserLoggedOut } from '@/lib/spindle/auth-events'
 
 let authMutationGeneration = 0
 let sessionCheckGeneration = 0
@@ -46,6 +47,10 @@ export const createAuthSlice: StateCreator<AuthSlice> = (set, getState) => ({
       }
 
       if (data?.user) {
+        const previousUserId = getState().user?.id
+        if (getState().isAuthenticated && previousUserId && previousUserId !== data.user.id) {
+          notifyUserLoggedOut({ userId: previousUserId, reason: 'account_changed' })
+        }
         resetUserScopedStoreState()
         setSettingsPersistenceScope(data.user.id)
         setPresetSaveCoordinatorScope(data.user.id)
@@ -74,6 +79,10 @@ export const createAuthSlice: StateCreator<AuthSlice> = (set, getState) => ({
     authMutationGeneration += 1
     sessionCheckGeneration += 1
     pendingLoginGeneration = null
+    const userId = getState().user?.id
+    if (getState().isAuthenticated && userId) {
+      notifyUserLoggedOut({ userId, reason: 'logout' })
+    }
     resetUserScopedStoreState()
     set({
       user: null,
@@ -118,6 +127,9 @@ export const createAuthSlice: StateCreator<AuthSlice> = (set, getState) => ({
       if (data?.user) {
         const currentUserId = getState().user?.id
         if (currentUserId && currentUserId !== data.user.id) {
+          if (getState().isAuthenticated) {
+            notifyUserLoggedOut({ userId: currentUserId, reason: 'account_changed' })
+          }
           resetUserScopedStoreState()
         }
         setSettingsPersistenceScope(data.user.id)
@@ -131,6 +143,10 @@ export const createAuthSlice: StateCreator<AuthSlice> = (set, getState) => ({
           authError: null,
         })
       } else {
+        const userId = getState().user?.id
+        if (getState().isAuthenticated && userId) {
+          notifyUserLoggedOut({ userId, reason: 'session_lost' })
+        }
         resetUserScopedStoreState()
         set({
           user: null,
