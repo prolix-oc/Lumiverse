@@ -116,7 +116,7 @@ test("summary closes the final plateau when progress stops before stream complet
   expect(details.lastProgressMs).toBe(500);
 });
 
-test("two Swarm streams remain independent: image frame precedes discard barrier and fetch", async () => {
+test("two Swarm streams prefetch independently and settle after their own batch barriers", async () => {
   const originalSocket = globalThis.WebSocket;
   const originalFetch = globalThis.fetch;
   const downloads: string[] = [];
@@ -149,20 +149,20 @@ test("two Swarm streams remain independent: image frame precedes discard barrier
     a.frame({ gen_progress: { overall_percent: .85, current_percent: .5 } });
     a.frame({ image: "View/private-a.png" });
     await until(() => traces[0].some(e => e.action === "image-consumed"));
-    expect(downloads.length).toBe(0);
+    expect(downloads.length).toBe(1);
     expect(traces[1].some(e => e.action === "image-frame")).toBe(false);
     b.frame({ gen_progress: { overall_percent: .53, current_percent: 0 } });
     b.frame({ image: "View/private-b.png" });
     b.frame({ discard_indices: [] });
     expect((await results[1]).imageDataUrl).toBe("data:image/png;base64,AQID");
-    expect(downloads.length).toBe(1);
-    expect(downloads[0].endsWith("private-b.png")).toBe(true);
+    expect(downloads.length).toBe(2);
+    expect(downloads[1].endsWith("private-b.png")).toBe(true);
     a.frame({ discard_indices: [] });
     expect((await results[0]).imageDataUrl).toBe("data:image/png;base64,AQID");
     expect(downloads.length).toBe(2);
     expect(progress).toEqual([[85],[53]]);
     expect(traces[0].map(e => e.action).filter(a => ["image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete"].includes(a))).toEqual([
-      "image-frame","image-consumed","batch-complete-frame","batch-complete-consumed","image-fetch-start","image-fetch-complete",
+      "image-frame","image-consumed","image-fetch-start","image-fetch-complete","batch-complete-frame","batch-complete-consumed",
     ]);
     expect(JSON.stringify(traces).includes("PRIVATE")).toBe(false);
     expect(JSON.stringify(traces).includes("private-")).toBe(false);
@@ -219,11 +219,12 @@ test("Swarm preview estimates cannot advance progress, including preview-only st
     expect(updates[0].filter(u => u.step !== undefined).map(u => [u.step, u.totalSteps])).toEqual([[0,100],[84,100],[84,100],[85,100],[100,100]]);
     expect(updates[0].filter(u => u.preview)).toEqual([{ preview: "preview-a" }, { preview: "preview-b" }]);
     expect(updates[1]).toEqual([{ preview: "preview-only" }, { preview: "without-percentage" }]);
-    // The bitmap does not bypass batch completion or trigger an early fetch.
+    // Full-quality bitmaps download early without bypassing batch completion.
     ordinary.frame({ image: "View/ordinary.png" });
     previewOnly.frame({ image: "View/preview-only.png" });
-    await until(() => traces.every(es => es.some(e => e.action === "image-consumed")));
-    expect(downloads).toHaveLength(0);
+    await until(() => updates.every(es => es.some(e => e.preview === "data:image/png;base64,AQ==")));
+    expect(downloads).toHaveLength(2);
+    expect(traces.every(es => !es.some(e => e.action === "provider-result-ready"))).toBe(true);
     for (const socket of MockSocket.instances) socket.frame({ discard_indices: [] });
     expect((await results[0]).imageDataUrl).toBe("data:image/png;base64,AQ==");
     expect((await results[1]).imageDataUrl).toBe("data:image/png;base64,AQ==");

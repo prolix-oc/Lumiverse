@@ -730,6 +730,10 @@ export class SwarmUIImageProvider implements ImageProvider {
     trace?.event("socket-open-start")
     const ws = await openWebSocket(wsUrl, { label: "SwarmUI", timeoutMs: 15_000 })
     trace?.event("socket-open")
+    if (request.signal?.aborted) {
+      await closeWebSocketGracefully(ws, 100)
+      request.signal.throwIfAborted()
+    }
 
     // Send the generation parameters as the initial message
     const body = this.buildBody(sessionId, request)
@@ -746,20 +750,46 @@ export class SwarmUIImageProvider implements ImageProvider {
     }
     request.signal?.addEventListener("abort", abortHandler, { once: true })
 
-    let imagePath: string | null = null
+    // Swarm may publish an image before batch-level filtering is settled.
+    // These bitmaps are previews until the discard barrier accepts a result.
+    const images = new Map<number, { dataUrl?: string; error?: unknown }>()
+    const settlement = { complete: false, discarded: new Set<number>(), failed: false }
+    let fullPreviewReady = false
 
     try {
-      for await (const event of this.wsEvents(ws, request.signal, trace)) {
+      for await (const event of this.wsEvents(ws, request.signal, trace, settlement)) {
         if (event.type === "progress") {
           yield {
             step: event.step,
             totalSteps: event.totalSteps,
           }
         } else if (event.type === "preview") {
-          yield { preview: event.preview }
+          if (!fullPreviewReady) yield { preview: event.preview }
         } else if (event.type === "image") {
-          imagePath = event.path
           trace?.event("image-consumed")
+          // Negative indices denote grids or intermediate outputs, not the
+          // requested image. They must not replace a later-refused result.
+          if (event.index < 0) continue
+          const candidate: { dataUrl?: string; error?: unknown } = {}
+          images.delete(event.index)
+          images.set(event.index, candidate)
+          trace?.event("image-fetch-start")
+          try {
+            candidate.dataUrl = await this.fetchImage(base, event.path, token, request.signal)
+            request.signal?.throwIfAborted()
+            trace?.event("image-fetch-complete")
+          } catch (error) {
+            request.signal?.throwIfAborted()
+            candidate.error = error
+            trace?.event("image-fetch-failed")
+          }
+          if (candidate.dataUrl && !settlement.failed
+            && (!settlement.complete || !settlement.discarded.has(event.index))
+            && (ws.readyState === WebSocket.OPEN || settlement.complete)) {
+            fullPreviewReady = true
+            trace?.event("image-preview-ready", { previewCharacters: candidate.dataUrl.length })
+            yield { preview: candidate.dataUrl }
+          }
         } else if (event.type === "error") {
           throw event.error
         } else if (event.type === "complete") {
@@ -768,24 +798,27 @@ export class SwarmUIImageProvider implements ImageProvider {
         }
       }
     } finally {
+      // A consumer returning after a preview has not completed the request.
+      // Keep the existing interrupt path alive until batch settlement.
+      if (!settlement.complete && !request.signal?.aborted) abortHandler()
       request.signal?.removeEventListener("abort", abortHandler)
       // End progress capture before the close handshake adds teardown latency.
       trace?.summary()
       trace?.event("socket-cleanup-start")
       await closeWebSocketGracefully(
         ws,
-        request.signal?.aborted ? 100 : 1_000,
+        settlement.complete ? 1_000 : 100,
       )
       trace?.event("socket-cleanup-complete")
     }
 
-    if (!imagePath) {
-      throw new Error("SwarmUI WebSocket completed without producing an image")
-    }
-
-    trace?.event("image-fetch-start")
-    const imageDataUrl = await this.fetchImage(base, imagePath, token, request.signal)
-    trace?.event("image-fetch-complete")
+    request.signal?.throwIfAborted()
+    if (!settlement.complete) throw new Error("SwarmUI WebSocket closed before batch completion")
+    const accepted = [...images].reverse().find(([index]) => !settlement.discarded.has(index))?.[1]
+    if (!accepted) throw new Error("SwarmUI completed without an accepted image")
+    if (accepted.error) throw accepted.error
+    const imageDataUrl = accepted.dataUrl!
+    trace?.event("provider-result-ready")
 
     return {
       imageDataUrl,
@@ -891,13 +924,14 @@ export class SwarmUIImageProvider implements ImageProvider {
 
   private async *wsEvents(
     ws: WebSocket,
-    signal?: AbortSignal,
-    trace?: SwarmStreamTrace,
+    signal: AbortSignal | undefined,
+    trace: SwarmStreamTrace | undefined,
+    settlement: { complete: boolean; discarded: Set<number>; failed: boolean },
   ): AsyncGenerator<
     | { type: "progress"; step: number; totalSteps: number }
     | { type: "preview"; preview: string }
-    | { type: "image"; path: string }
-    | { type: "complete" }
+    | { type: "image"; path: string; index: number }
+    | { type: "complete"; discarded: number[] }
     | { type: "error"; error: ProviderRequestError }
   > {
     const queue: Array<any> = []
@@ -922,6 +956,7 @@ export class SwarmUIImageProvider implements ImageProvider {
 
         const responseError = parseSwarmResponseError(msg, "image generate")
         if (responseError) {
+          settlement.failed = true
           enqueue({ type: "error", error: responseError })
           return
         }
@@ -929,7 +964,8 @@ export class SwarmUIImageProvider implements ImageProvider {
         // Image result — may come as a standalone field or alongside gen_progress
         if (typeof msg.image === "string" && msg.image) {
           trace?.event("image-frame")
-          enqueue({ type: "image", path: msg.image })
+          const index = msg.batch_index === undefined ? 0 : swarmBatchIndex(msg.batch_index)
+          if (index !== undefined) enqueue({ type: "image", path: msg.image, index })
         }
 
         // Progress update
@@ -957,7 +993,12 @@ export class SwarmUIImageProvider implements ImageProvider {
         // Discard indices signal (marks the end of generation for our batch)
         if (Array.isArray(msg.discard_indices)) {
           trace?.event("batch-complete-frame", { discardCount: msg.discard_indices.length })
-          enqueue({ type: "complete" })
+          // Latch rejection at receipt, even while the consumer downloads an
+          // earlier image. Never publish a new preview after its refusal.
+          const discarded = msg.discard_indices.map(swarmBatchIndex).filter((index: number | undefined): index is number => index !== undefined)
+          settlement.complete = true
+          settlement.discarded = new Set(discarded)
+          enqueue({ type: "complete", discarded })
         }
       } catch {
         // Ignore malformed JSON
@@ -1002,6 +1043,13 @@ export class SwarmUIImageProvider implements ImageProvider {
       receiveBackpressure.release()
     }
   }
+}
+
+/** Swarm uses integer indices, encoded as strings on image frames. */
+function swarmBatchIndex(value: unknown): number | undefined {
+  if (typeof value !== "number" && (typeof value !== "string" || !/^-?\d+$/.test(value))) return
+  const index = Number(value)
+  return Number.isSafeInteger(index) ? index : undefined
 }
 
 /** Strip directory prefix and file extension for a cleaner display label. */

@@ -389,6 +389,29 @@ for (const model of models) {
 Returns `Array<{ id: string; label: string }>`.
 
 
+## Swarm image availability before completion
+
+Native Swarm WebSocket streams can yield a full-quality image through the
+existing preview event before batch processing and transport cleanup finish.
+It is a provisional preview, not a persisted or accepted result. Keep the
+iterator and cancellation signal alive until terminal done or error. A late
+refusal, provider error, cancellation or premature socket closure can still
+prevent success; consumers must use their normal failed-generation preview
+cleanup rather than treating the early bitmap as saved artwork.
+
+The provider selects the last non-discarded image index after batch settlement.
+Negative grid/intermediate indices cannot replace a requested result. No image
+is persisted through Spindle until the provider returns the accepted result.
+If an image fetch fails and its index is later discarded, that failed candidate
+does not invalidate another accepted result. This does not change the direct
+Comfy workflow proxy or the non-streaming API.
+
+When native timing capture is enabled, image-fetch-complete now measures early
+bitmap availability. The new provider-result-ready milestone follows batch
+settlement and socket cleanup; use that milestone for provider completion
+latency. Preview delivery does not shorten the terminal lifecycle or start a
+new generation slot early.
+
 ## Opt-in Swarm stream timing
 
 Hosts advertising `image-gen-stream-trace-v1` can include timing diagnostics in
