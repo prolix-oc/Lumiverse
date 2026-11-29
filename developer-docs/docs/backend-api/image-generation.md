@@ -424,7 +424,7 @@ the existing stream error. Abort and iterator cleanup retain their semantics.
 
 ### TypeScript upgrade compatibility
 
-The companion types update adds `ImageGenStreamTraceDTO` to
+`lumiverse-spindle-types` 0.6.83 adds `ImageGenStreamTraceDTO` to
 `ImageGenStreamEventDTO`, including the return type of `generateStream`.
 Exhaustive switches must handle `case 'trace'` when upgrading the types package,
 even for calls that omit `includeTrace`. Consumers that previously treated the

@@ -6,9 +6,7 @@ import { uuidv4 } from "../utils/uuid";
 import * as imageGenConnSvc from "../services/image-gen-connections.service";
 import { applyActiveComfyUIWorkflowConfig } from "../services/image-gen.service";
 import * as nativeImageGenSvc from "../services/image-gen.service";
-import { PERMISSION_DENIED_PREFIX, type SpindlePermission, type ImageGenNativeResultDTO } from "lumiverse-spindle-types";
-
-import type { ImageGenStreamTraceDTO } from "./image-gen-stream-trace";
+import { PERMISSION_DENIED_PREFIX, type SpindlePermission, type ImageGenNativeResultDTO, type ImageGenStreamTraceDTO } from "lumiverse-spindle-types";
 
 type ImageGenStreamEvent =
   | ImageGenStreamTraceDTO
