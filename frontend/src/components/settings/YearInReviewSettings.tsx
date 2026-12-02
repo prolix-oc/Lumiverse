@@ -1,0 +1,74 @@
+import { lazy, Suspense, useEffect, useState } from 'react'
+import { ArrowUpRight, Sparkles, Play, RefreshCw } from 'lucide-react'
+import { useTranslation } from 'react-i18next'
+import { yearInReviewApi, type YearInReview } from '@/api/year-in-review'
+import { makeReviewDemo } from './year-in-review/demo'
+import styles from './year-in-review/YearInReview.module.css'
+
+const ReviewStory = lazy(() => import('./year-in-review/ReviewStory'))
+
+export default function YearInReviewSettings() {
+  const { t } = useTranslation('settings')
+  const currentYear = new Date().getFullYear()
+  const [year, setYear] = useState(currentYear)
+  const [review, setReview] = useState<YearInReview | null>(null)
+  const [availableYears, setAvailableYears] = useState<number[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const [story, setStory] = useState<{ data: YearInReview; demo: boolean } | null>(null)
+  const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  useEffect(() => {
+    let cancelled = false
+    const controller = new AbortController()
+    setLoading(true)
+    setError(false)
+    setReview(null)
+    yearInReviewApi.get(year, timeZone, controller.signal).then(data => {
+      if (!cancelled) { setReview(data); setAvailableYears(data.availableYears) }
+    }).catch(() => { if (!cancelled) setError(true) })
+      .finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true; controller.abort() }
+  }, [year, timeZone, retry])
+  const years = [...new Set([currentYear, year, ...availableYears])].sort((a, b) => b - a)
+  const hasActivity = !!review && (review.messages > 0 || review.modelReplies + review.unknownModelReplies > 0)
+
+  return <section className={styles.settings}>
+    <div className={styles.settingsHeading}>
+      <div><p className={styles.eyebrow}>{t('yearInReview.eyebrow', 'A little nostalgia. A lot of lore.')}</p>
+        <h2>{t('yearInReview.title', 'Your year in Lumiverse')}</h2></div>
+      <label className={styles.yearPicker}>{t('yearInReview.year', 'Year')}
+        <select value={year} onChange={event => setYear(Number(event.target.value))}>
+          {years.map(value => <option key={value} value={value}>{value}</option>)}
+        </select>
+      </label>
+    </div>
+    <div className={styles.launchCard}>
+      <div className={styles.launchArt} aria-hidden="true"><span>{String(year).slice(0, 2)}</span><span>{String(year).slice(2)}<i>✳</i></span></div>
+      <div className={styles.launchCopy}>
+        <span className={styles.pill}><Sparkles size={13} /> {t('yearInReview.private', 'Made from your saved stories')}</span>
+        <h3>{t('yearInReview.hero', 'You had to be there.')}<br /><em>{t('yearInReview.heroAccent', 'You were.')}</em></h3>
+        <p>{t('yearInReview.description', 'The characters you kept coming back to. The stories that went on forever. Your year, one chapter at a time.')}</p>
+        <button className={styles.primaryButton} disabled={loading || !hasActivity} onClick={() => review && setStory({ data: review, demo: false })}>
+          {loading ? t('yearInReview.loading', 'Finding your story…') : t('yearInReview.open', 'Unwrap my year')} <ArrowUpRight size={19} />
+        </button>
+        <button className={styles.demoButton} onClick={() => setStory({ data: makeReviewDemo(year), demo: true })}><Play size={14} /> {t('yearInReview.demo', 'Try a demo with fictional stats')}</button>
+      </div>
+    </div>
+    <div aria-live="polite">
+      {loading && <p className={styles.subtle}>{t('yearInReview.preparing', 'Putting your year together. Large histories can take a moment.')}</p>}
+      {error && <div className={styles.notice}>{t('yearInReview.error', 'Your review could not be loaded. You can still explore the demo.')} <button onClick={() => setRetry(value => value + 1)}><RefreshCw size={14} /> {t('yearInReview.retry', 'Retry')}</button></div>}
+      {!loading && review && (hasActivity ? <p className={styles.subtle}>{t('yearInReview.ready', '{{messages}} messages. {{characters}} characters. One very you kind of year.', { messages: review.messages.toLocaleString(), characters: review.characterCount })}</p> : <p className={styles.subtle}>{t('yearInReview.empty', 'No saved chat activity for this year yet. Pick another year, or take the demo for a spin.')}</p>)}
+    </div>
+    <details className={styles.methodology}>
+      <summary>{t('yearInReview.how', 'What goes into your review?')}</summary>
+      <p>{t('yearInReview.methodMessages', 'Your review uses saved, dated messages in your account. Imports and separate branches are included; deleted messages, temporary chats, greetings, hidden messages and system messages are excluded. Favorites are ranked by character replies, including attributed group replies.')}</p>
+      <p>{t('yearInReview.methodModels', 'Model rankings count saved reply versions, including alternates, where the model was recorded. Older replies may have no model metadata. Swipes count saved nonempty alternate replies, not taps on the swipe arrows; missing alternate dates use the original message date.')}</p>
+      <p>{t('yearInReview.methodTokens', 'Tokens add recorded input and output usage for saved reply versions. Input includes context sent repeatedly. Older output-only counts may come from a tokenizer; coverage is shown. Deleted versions, overwritten continuations and missing usage cannot be reconstructed, so this is not a complete billing ledger.')}</p>
+      <p>{t('yearInReview.methodRhythm', 'Streaks and peak hours use your sent messages in your local calendar. Busiest day counts both sides of the conversation. Badges are personal milestones earned from this history. PNG cards omit message text and chat titles; character and model names are optional.')}</p>
+      <p>{t('yearInReview.methodDates', 'Longest chats use messages within the selected year. Recorded span is the time between the first and last of those messages, not time spent actively chatting. Dates follow your device time zone. A year in progress is a year-to-date review.')}</p>
+      <p>{t('yearInReview.methodPrivacy', 'Stats are calculated on your Lumiverse server. This feature makes no external analytics or AI requests. Nothing is shared automatically.')}</p>
+    </details>
+    {story && <Suspense fallback={<p role="status">{t('yearInReview.opening', 'Opening your year…')}</p>}><ReviewStory data={story.data} demo={story.demo} onClose={() => setStory(null)} /></Suspense>}
+  </section>
+}

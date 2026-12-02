@@ -11,6 +11,7 @@ import { rewriteLegacySsoCallbackPath } from "./auth/callback-compat";
 import { renderProviderOAuthLanding } from "./auth/provider-oauth-landing";
 import { requireAuth } from "./auth/middleware";
 import { settingsRoutes } from "./routes/settings.routes";
+import { yearInReviewRoutes } from "./routes/year-in-review.routes";
 import { charactersRoutes } from "./routes/characters.routes";
 import { personasRoutes } from "./routes/personas.routes";
 import { filesRoutes } from "./routes/files.routes";
@@ -424,6 +425,7 @@ app.get("/api/v1/runtime-config", (c) => {
 app.use("/api/v1/*", requireAuth);
 
 app.route("/api/v1/settings", settingsRoutes);
+app.route("/api/v1/year-in-review", yearInReviewRoutes);
 app.route("/api/v1/ios-widgets", iosWidgetRoutes);
 app.route("/api/v1/docs", docsRoutes);
 app.route("/api/v1/characters", charactersRoutes);

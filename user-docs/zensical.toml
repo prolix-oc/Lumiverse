@@ -116,6 +116,7 @@ nav = [
     { "Display Modes" = "customization/display-modes.md" },
   ] },
   { "Settings" = [
+    { "Your Year in Lumiverse" = "settings/year-in-review.md" },
     { "Disk Health & SMART" = "settings/disk-health.md" },
     { "Embeddings" = "settings/embeddings.md" },
     { "Milvus Maintenance" = "settings/milvus-maintenance.md" },

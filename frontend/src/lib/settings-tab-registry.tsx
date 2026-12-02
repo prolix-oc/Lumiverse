@@ -4,7 +4,7 @@ import {
   Compass, Reply, HardDrive, Puzzle, Database, Hash, Activity,
   Globe, Bell, Import, Brain, Terminal, Volume2, Plug, Search, UserRound,
   PackageOpen, KeyRound, Cpu,
-  Keyboard,
+  Keyboard, Sparkles,
 } from 'lucide-react'
 import { useStore } from '@/store'
 import { getExtensionSettingsTabRegistrations, joinExtensionSettingsTabs } from '@/lib/spindle/settings-tab-bridge'
@@ -60,6 +60,13 @@ export interface SettingsTabEntry {
 const INLINE_SENTINEL = () => null
 
 export const SETTINGS_TABS: SettingsTabEntry[] = [
+  {
+    id: 'yearInReview', shortName: 'Year in Review', tabName: 'Your Year in Lumiverse',
+    tabDescription: 'An interactive look back at your chats, characters, models and stories',
+    tabIcon: Sparkles,
+    keywords: ['year', 'review', 'wrapped', 'recap', 'stats', 'statistics', 'favorites', 'swipes', 'longest', 'models', 'tokens', 'streak', 'badges', 'share', 'png'],
+    component: INLINE_SENTINEL,
+  },
   {
     id: 'account',
     shortName: 'Account',
