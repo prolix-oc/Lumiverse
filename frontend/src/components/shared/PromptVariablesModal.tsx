@@ -477,6 +477,7 @@ function renderControl(
       return (
         <SearchableSelect
           multi
+          autoFocusSearch={false}
           options={opts}
           value={selectedIds}
           // Re-sort to option-declaration order so the persisted/joined output is stable.

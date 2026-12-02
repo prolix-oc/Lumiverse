@@ -65,6 +65,8 @@ type CommonProps = {
   searchThreshold?: number
   /** Keep the search input visible even when the current result page is small. */
   forceSearch?: boolean
+  /** Focus search on open. When false, focus the active option without opening the mobile keyboard. Default true. */
+  autoFocusSearch?: boolean
   /** Notify a server-backed picker when the search text changes. */
   onSearchChange?: (value: string) => void
   /** Options are already filtered by the server; skip the local text filter. */
@@ -115,6 +117,7 @@ export default function SearchableSelect(props: SearchableSelectProps) {
     searchPlaceholder = t('searchPlaceholder'),
     searchThreshold = 8,
     forceSearch = false,
+    autoFocusSearch = true,
     onSearchChange,
     remoteSearch = false,
     loading = false,
@@ -407,29 +410,31 @@ export default function SearchableSelect(props: SearchableSelectProps) {
     reposition()
   }, [open, portal, isPortalOwnerActive, reposition])
 
-  // Move real DOM focus into the popup, including lists without a search field.
+  // Keep focus inside the popup without forcing text entry (and a mobile
+  // keyboard resize) for pickers that opt out of search autofocus.
   useEffect(() => {
     if (!open) return
     const id = requestAnimationFrame(() => {
       const option = listRef.current?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')
-      ;(searchRef.current ?? option ?? listRef.current)?.focus()
+      const target = (autoFocusSearch ? searchRef.current : null) ?? option ?? listRef.current
+      target?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(id)
-  }, [open])
+  }, [open, autoFocusSearch])
 
   // Search starts at the first matching enabled option, rather than the clear row.
   useEffect(() => {
     setActiveIdx(clearOptionOffset)
   }, [needle, clearOptionOffset])
 
-  // Scroll active option into view
+  // Keep the active option visible after portal positioning caps the list height.
   useEffect(() => {
     if (!open) return
     const el = popoverRef.current?.querySelector(
       `[data-opt-idx="${activeOptionIdx}"]`,
     ) as HTMLElement | null
     el?.scrollIntoView({ block: 'nearest' })
-  }, [activeOptionIdx, open, filtered])
+  }, [activeOptionIdx, open, filtered, pos])
 
   const handleKeyDown = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return
