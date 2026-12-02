@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import type { ReviewChat, ReviewCharacter, YearInReview } from "../shared/year-in-review";
+import { BENCHMARK_FALLBACK_RATE, estimateVersionTokenCost } from "../shared/model-pricing";
+import type { ReviewChat, ReviewCharacter, ReviewModelCost, YearInReview } from "../shared/year-in-review";
 
 /** Accept seconds and older imported millisecond dates; never substitute import time. */
 function seconds(value: unknown): number | null {
@@ -29,7 +30,10 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
     topCharacters: [], characterCount: 0, models: [], modelReplies: 0, unknownModelReplies: 0,
     swipes: 0, undatedSwipes: 0, longestByMessages: null, longestBySpan: null,
     modelCount: 0,
-    tokens: { input: 0, output: 0, total: 0, completeVersions: 0, partialVersions: 0, unknownVersions: 0, monthly: Array(12).fill(0) },
+    tokens: {
+      input: 0, output: 0, total: 0, completeVersions: 0, partialVersions: 0, unknownVersions: 0, monthly: Array(12).fill(0),
+      estimatedCost: { usd: 0, uncachedUsd: 0, pricedVersions: 0, unpricedVersions: 0, exactCostVersions: 0, unpricedFallbackUsd: 0, byModel: [] },
+    },
     rhythm: { longestStreak: 0, streakStart: null, streakEnd: null, busiestDay: null, sentByHour: Array(24).fill(0), peakHour: null, lateNightMessages: 0 },
   };
   const years = new Set<number>();
@@ -39,6 +43,7 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
   const chats = new Map<string, ReviewChat>();
   const characters = new Map<string, ReviewCharacter>();
   const models = new Map<string, number>();
+  const modelCosts = new Map<string, ReviewModelCost>();
   const characterStatement = db.query('SELECT id, name, image_id FROM characters WHERE user_id = ?');
   const chatStatement = db.query(`SELECT id, name, character_id,
     json_extract(CASE WHEN json_valid(metadata) THEN metadata ELSE '{}' END, '$.temporary', '$.group') AS flags
@@ -138,6 +143,30 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
             result.tokens.monthly[Number(versionKey.slice(5, 7)) - 1] += (input ?? 0) + (output ?? 0);
             if (input !== null && providerOutput !== null) result.tokens.completeVersions++;
             else result.tokens.partialVersions++;
+            const rawProvider = metrics?.provider;
+            const provider = typeof rawProvider === 'string' ? rawProvider.trim() : '';
+            const providerRaw = usage && typeof usage === 'object' && usage.provider_raw && typeof usage.provider_raw === 'object'
+              ? usage.provider_raw as Record<string, unknown>
+              : null;
+            const costCalc = estimateVersionTokenCost(input ?? 0, output ?? 0, model, provider, providerRaw);
+            if (costCalc) {
+              result.tokens.estimatedCost.usd += costCalc.usd;
+              result.tokens.estimatedCost.uncachedUsd += costCalc.uncachedUsd;
+              result.tokens.estimatedCost.pricedVersions++;
+              if (costCalc.exactGatewayCost) result.tokens.estimatedCost.exactCostVersions++;
+              if (model) {
+                const entry = modelCosts.get(model) || { name: model, usd: 0, tokens: 0 };
+                entry.usd += costCalc.usd;
+                entry.tokens += (input ?? 0) + (output ?? 0);
+                modelCosts.set(model, entry);
+              }
+            } else {
+              result.tokens.estimatedCost.unpricedVersions++;
+              result.tokens.estimatedCost.unpricedFallbackUsd += (
+                (input ?? 0) * BENCHMARK_FALLBACK_RATE.inputPerMillion +
+                (output ?? 0) * BENCHMARK_FALLBACK_RATE.outputPerMillion
+              ) / 1_000_000;
+            }
           } else result.tokens.unknownVersions++;
         }
       }
@@ -149,6 +178,14 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
   result.characterCount = characters.size;
   result.modelCount = models.size;
   result.tokens.total = result.tokens.input + result.tokens.output;
+  const roundUsd = (value: number) => Math.round(value * 1_000_000) / 1_000_000;
+  result.tokens.estimatedCost.usd = roundUsd(result.tokens.estimatedCost.usd);
+  result.tokens.estimatedCost.uncachedUsd = roundUsd(result.tokens.estimatedCost.uncachedUsd);
+  result.tokens.estimatedCost.unpricedFallbackUsd = roundUsd(result.tokens.estimatedCost.unpricedFallbackUsd);
+  result.tokens.estimatedCost.byModel = [...modelCosts.values()]
+    .map(entry => ({ ...entry, usd: roundUsd(entry.usd) }))
+    .sort((a, b) => b.usd - a.usd || b.tokens - a.tokens || a.name.localeCompare(b.name))
+    .slice(0, 5);
   let streak = 0;
   let previousDay = -Infinity;
   let streakStart: string | null = null;

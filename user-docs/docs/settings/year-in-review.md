@@ -4,18 +4,23 @@ Open **Settings → Year in Review**, choose a year, and select **Unwrap my year
 The current year is available as a year-to-date review. **Try a demo** opens a
 preview with fictional statistics, even if you have no saved chats yet.
 
-Use **Next chapter**, the chapter bars at the top, the left/right arrow keys,
-or a horizontal swipe to move through the story. Select a month in the activity
-chart to see its message count. On the longest-chat chapter, switch between
-**Most messages** and **Longest span**. The token chapter has its own monthly chart;
-the rhythm chapter shows your longest sending streak, busiest day and peak hour.
-Tap an earned badge to reveal its milestone.
+Chapters advance automatically with a live progress bar at the top—press **Pause**
+in the header (or the **Space** bar), hold down on the stage, or interact with any
+chart or badge to pause at your own pace. You can also use **Next chapter**, the
+chapter bars at the top, the left/right arrow keys, or a horizontal swipe to move
+through the story. Select a month in the activity chart to see its message count.
+On the longest-chat chapter, switch between **Most messages** and **Longest span**.
+The token chapter includes a monthly chart plus a playful **Estimated API Tab**
+calculated from bundled public per-token rates; the rhythm chapter shows your
+longest sending streak, busiest day and peak hour. Tap an earned badge to reveal
+its milestone.
 
-The last chapter assembles a **1080 × 1440 PNG**. Its preview is the actual image
-you save. **Save PNG** downloads it; supported browsers also offer **Share PNG**
-through the device's share sheet. Character and model names are optional and
-off by default. Message text and chat titles are never included. Nothing is
-shared automatically.
+The last chapter assembles a **1080 × 1440 PNG** in four selectable colorways
+(**Obsidian**, **Lavender**, **Solar**, and **Emerald**). Its preview is the actual
+image you save. **Save PNG** downloads it; supported browsers also offer
+**Share PNG** through the device's share sheet. Character and model names are off
+by default, and the estimated API cost banner can be toggled on or off. Message
+text and chat titles are never included. Nothing is shared automatically.
 
 The review is calculated from dated messages still saved in your account:
 
@@ -30,8 +35,14 @@ The review is calculated from dated messages still saved in your account:
 - Tokens add recorded input and output usage for saved reply versions, including
   alternates. Input includes context repeatedly sent to the model. Older output
   counts may come from a tokenizer. The chapter shows how many versions have full,
-  partial, or missing token data. Deleted history, overwritten continuations and
-  missing usage cannot be reconstructed; this is not a complete billing total.
+  partial, or missing token data.
+- Estimated API costs use a bundled snapshot of public per-token rates across
+  OpenRouter, Anthropic, DeepSeek, Moonshot (Kimi), OpenAI, Google Gemini, xAI,
+  Z.ai, Qwen, Mistral, Meta Llama, and common creative models. When a gateway
+  records exact request cost or prompt-cache hit counts in message usage metadata,
+  those are honored; when model names were not recorded, a clearly labeled mid-tier
+  benchmark is shown instead. Deleted history, overwritten continuations, and
+  missing usage cannot be reconstructed—this is a playful estimate, not an invoice.
 - Streaks count consecutive local calendar days when you sent a message. Peak
   hour uses your sent messages. Busiest day counts both sides of the conversation.
   Ties use the earliest date/hour. A year boundary starts a new streak.
@@ -46,5 +57,5 @@ The review is calculated from dated messages still saved in your account:
   gap between the first and last message, rather than active time spent chatting.
   Exact dates and times appear in your device's time zone.
 
-Calculations run on your Lumiverse server. This feature does not call an external
-AI or analytics service.
+Calculations run locally on your Lumiverse server. This feature does not call an
+external pricing, AI, or analytics service.

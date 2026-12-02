@@ -1,5 +1,6 @@
 import { get } from './client'
-export type { YearInReview, ReviewChat, ReviewCharacter } from '../../../src/shared/year-in-review'
+export type { YearInReview, ReviewChat, ReviewCharacter, ReviewCostEstimate, ReviewModelCost } from '../../../src/shared/year-in-review'
+export { formatReviewUsd } from '../../../src/shared/model-pricing'
 import type { YearInReview } from '../../../src/shared/year-in-review'
 
 export const yearInReviewApi = {

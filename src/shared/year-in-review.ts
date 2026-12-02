@@ -14,6 +14,22 @@ export interface ReviewChat {
   lastMessageAt: number;
 }
 
+export interface ReviewModelCost {
+  name: string;
+  usd: number;
+  tokens: number;
+}
+
+export interface ReviewCostEstimate {
+  usd: number;
+  uncachedUsd: number;
+  pricedVersions: number;
+  unpricedVersions: number;
+  exactCostVersions: number;
+  unpricedFallbackUsd: number;
+  byModel: ReviewModelCost[];
+}
+
 export interface YearInReview {
   year: number;
   timeZone: string;
@@ -41,6 +57,7 @@ export interface YearInReview {
     partialVersions: number;
     unknownVersions: number;
     monthly: number[];
+    estimatedCost: ReviewCostEstimate;
   };
   rhythm: {
     longestStreak: number;

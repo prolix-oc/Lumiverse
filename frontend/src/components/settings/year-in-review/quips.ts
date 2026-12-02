@@ -1,4 +1,4 @@
-export type ReviewQuipMetric = 'tokens' | 'messages' | 'swipes' | 'streak'
+export type ReviewQuipMetric = 'tokens' | 'messages' | 'swipes' | 'streak' | 'cost'
 export interface ReviewQuip { id: string; text: string }
 
 // Highest qualifying tier wins. Keep the copy stable across replays and exports.
@@ -31,6 +31,20 @@ const tiers: Record<ReviewQuipMetric, ReadonlyArray<readonly [number, string, st
     [90, 'season', 'A full season of showing up. Renewed, obviously.'],
     [30, 'month', 'Your story has a standing appointment.'],
     [7, 'week', 'Same time tomorrow? Apparently, yes.'],
+  ],
+  cost: [
+    [10_000, 'tenThousand', 'Hollywood called. Your universe needs completion insurance and a stunt coordinator.'],
+    [2_500, 'twentyFiveHundred', 'Roughly an indie film festival budget—except you directed every single scene.'],
+    [1_000, 'thousand', 'A weekend flight to Paris, or twelve months of immaculate slow-burn tension.'],
+    [500, 'fiveHundred', 'You are officially executive-producing a prestige cable miniseries.'],
+    [200, 'twoHundred', 'Somewhere, a datacenter GPU has your main character’s name on its heatsink.'],
+    [100, 'hundred', 'Triple-digit lore energy. Cheaper than therapy, pricier than a library card.'],
+    [50, 'fifty', 'About one AAA video game—with infinitely more dialogue branches.'],
+    [20, 'twenty', 'Roughly a movie ticket and large popcorn for a story that ran all year.'],
+    [5, 'five', 'One artisanal iced latte’s worth of pure narrative chaos.'],
+    [1, 'one', 'Vending-machine money for a whole pocket universe. Bargain of the year.'],
+    [0.01, 'cents', 'Couch-cushion change for an entire recurring cast.'],
+    [0, 'free', 'Zero dollars on the tab. Free tiers and local silicon carried the whole franchise.'],
   ],
 }
 

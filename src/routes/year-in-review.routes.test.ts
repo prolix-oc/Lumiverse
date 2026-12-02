@@ -120,6 +120,64 @@ test('counts legacy snake-case token metadata only on the selected reply and res
   expect(review().tokens).toMatchObject({ input: 0, output: 150, total: 150, partialVersions: 1, unknownVersions: 3 });
 });
 
+test('estimates API costs across Anthropic cache hits, OpenRouter exact cost, DeepSeek, Moonshot, free tiers, and unpriced fallbacks', () => {
+  // Anthropic Claude Opus 4.5 ($5/M in, $25/M out, $0.50/M cache read): 900k cached + 100k uncached = 1M prompt, 100k output
+  // Actual = $0.50 + $0.45 + $2.50 = $3.45; uncached list = $5.00 + $2.50 = $7.50
+  message('anthropic-cached', {
+    extra: {
+      generationMetricsBySwipe: [{ model: 'claude-opus-4-5-20251101', provider: 'anthropic' }],
+      usageBySwipe: [{
+        prompt_tokens: 1_000_000,
+        completion_tokens: 100_000,
+        provider_raw: { input_tokens: 100_000, cache_read_input_tokens: 900_000, output_tokens: 100_000 },
+      }],
+    },
+  });
+  // OpenRouter with exact recorded gateway cost ($0.42) on moonshotai/kimi-k3.1-pro
+  message('openrouter-exact', {
+    extra: {
+      generationMetricsBySwipe: [{ model: 'moonshotai/kimi-k3.1-pro', provider: 'openrouter' }],
+      usageBySwipe: [{ prompt_tokens: 200_000, completion_tokens: 50_000, provider_raw: { cost: 0.42 } }],
+    },
+  });
+  // Direct DeepSeek V4 Pro ($1.32/M in, $3.96/M out): 500k in ($0.66) + 250k out ($0.99) = $1.65
+  message('deepseek-direct', {
+    extra: {
+      generationMetricsBySwipe: [{ model: 'deepseek-v4-pro', provider: 'deepseek' }],
+      usageBySwipe: [{ prompt_tokens: 500_000, completion_tokens: 250_000 }],
+    },
+  });
+  // Free OpenRouter tier ($0) + local Ollama ($0)
+  message('free-tier', {
+    extra: {
+      generationMetricsBySwipe: [{ model: 'google/gemma-4-31b-it:free', provider: 'openrouter' }],
+      usageBySwipe: [{ prompt_tokens: 100_000, completion_tokens: 20_000 }],
+    },
+  });
+  message('local-ollama', {
+    extra: {
+      generationMetricsBySwipe: [{ model: 'custom-local-70b', provider: 'ollama' }],
+      usageBySwipe: [{ prompt_tokens: 100_000, completion_tokens: 20_000 }],
+    },
+  });
+  // Unrecognized / missing model token count -> tracked separately in unpricedVersions / unpricedFallbackUsd
+  message('unattributed', { extra: { tokenCount: 100_000 } });
+
+  const cost = review().tokens.estimatedCost;
+  expect(cost.pricedVersions).toBe(5);
+  expect(cost.exactCostVersions).toBe(1);
+  expect(cost.unpricedVersions).toBe(1);
+  expect(cost.usd).toBeCloseTo(3.45 + 0.42 + 1.65, 5);
+  expect(cost.uncachedUsd).toBeGreaterThan(cost.usd + 3.5);
+  expect(cost.unpricedFallbackUsd).toBeCloseTo(0.75, 5);
+  expect(cost.byModel[0]).toMatchObject({ name: 'claude-opus-4-5-20251101', usd: 3.45, tokens: 1_100_000 });
+  expect(cost.byModel.map(m => m.name).slice(0, 3)).toEqual([
+    'claude-opus-4-5-20251101',
+    'deepseek-v4-pro',
+    'moonshotai/kimi-k3.1-pro',
+  ]);
+});
+
 test('streaks follow sent-message calendar days across DST and exclude reply-only days', () => {
   for (const [id, date] of Object.entries({ a: '2026-03-07T17:00:00Z', b: '2026-03-08T16:00:00Z', c: '2026-03-09T16:00:00Z', d: '2026-03-11T16:00:00Z' })) message(id, { date, user: true });
   message('duplicate-day', { user: true, date: '2026-03-09T18:00:00Z' });

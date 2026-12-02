@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { makeReviewDemo } from './demo'
 import { reviewBadges } from './achievements'
+import { reviewQuip } from './quips'
 
 test('badges describe only earned personal milestones, including threshold boundaries', () => {
   const data = makeReviewDemo(2026)
@@ -30,4 +31,9 @@ test('fictional demo remains internally consistent across the chart and token co
   expect(data.tokens.monthly.reduce((a, b) => a + b, 0)).toBe(data.tokens.total)
   expect(data.tokens.total).toBe(data.tokens.input + data.tokens.output)
   expect(data.tokens.completeVersions + data.tokens.partialVersions + data.tokens.unknownVersions).toBe(data.received + data.swipes)
+  expect(data.tokens.estimatedCost.pricedVersions).toBe(data.tokens.completeVersions + data.tokens.partialVersions)
+  expect(data.tokens.estimatedCost.byModel.reduce((sum, item) => sum + item.tokens, 0)).toBe(data.tokens.total)
+  expect(Math.round(data.tokens.estimatedCost.byModel.reduce((sum, item) => sum + item.usd, 0) * 100) / 100).toBe(data.tokens.estimatedCost.usd)
+  expect(reviewQuip('cost', data.tokens.estimatedCost.usd)?.id).toBe('cost.hundred')
+  expect(reviewQuip('cost', 0)?.id).toBe('cost.free')
 })

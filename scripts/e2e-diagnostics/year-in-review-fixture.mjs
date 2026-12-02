@@ -32,6 +32,13 @@ export async function buildReviewPreview() {
           data.tokens.input = Math.floor(data.tokens.input * multiplier)
           data.tokens.output = tokens - data.tokens.input
           data.tokens.total = tokens
+          data.tokens.estimatedCost.usd = Math.round(data.tokens.estimatedCost.usd * multiplier * 100) / 100
+          data.tokens.estimatedCost.uncachedUsd = Math.round(data.tokens.estimatedCost.uncachedUsd * multiplier * 100) / 100
+          data.tokens.estimatedCost.byModel = data.tokens.estimatedCost.byModel.map(item => ({
+            ...item,
+            usd: Math.round(item.usd * multiplier * 100) / 100,
+            tokens: Math.floor(item.tokens * multiplier),
+          }))
         }
         return data
       }
