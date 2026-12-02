@@ -43,11 +43,12 @@ export async function renderReviewCard(data: YearInReview, options: { demo: bool
   ctx.textAlign = 'right'; text(badge, 1010, 88, 18, ink, 600, 550); ctx.textAlign = 'left'
   text(String(data.year), 62, 300, 220, ink, 900)
   star(927, 226, 76, '#ef795e')
-  text('A year of', 72, 377, 46, ink, 500)
-  ctx.font = 'italic 70px Georgia, serif'; ctx.fillText('“what happens next?”', 68, 456)
   const quip = reviewQuip('tokens', data.tokens.total) ?? reviewQuip('messages', data.messages)
     ?? reviewQuip('swipes', data.swipes) ?? reviewQuip('streak', data.rhythm.longestStreak)
-  if (quip) text(quip.text, 72, 487, 22, ink, 500, 936)
+  text('A year of', 72, quip ? 365 : 377, 46, ink, 500)
+  ctx.font = 'italic 70px Georgia, serif'; ctx.fillText('“what happens next?”', 68, quip ? 448 : 456)
+  if (quip) text(quip.text, 72, 504, 22, ink, 500, 936)
+  const quipSpacing = quip ? 32 : 0
   const metrics = [
     [format(data.messages), 'messages exchanged'],
     [format(data.tokens.total), 'recorded tokens¹'],
@@ -58,13 +59,13 @@ export async function renderReviewCard(data: YearInReview, options: { demo: bool
   ]
   metrics.forEach(([value, label], index) => {
     const x = 70 + (index % 2) * 478
-    const y = 510 + Math.floor(index / 2) * 143
+    const y = 510 + quipSpacing + Math.floor(index / 2) * 143
     rounded(x, y, 462, 127, index === 1 ? ink : '#f6f0df')
     const color = index === 1 ? purple : ink
     text(value, x + 26, y + 66, 52, color, 850, 410)
     text(label, x + 26, y + 101, 20, color, 500, 410)
   })
-  const namesY = 976
+  const namesY = 976 + quipSpacing
   if (options.includeNames) {
     text('MAIN CHARACTER', 72, namesY, 15, ink, 700, 400)
     text(data.topCharacters[0]?.name || 'Not recorded', 72, namesY + 42, 32, ink, 750, 435)
