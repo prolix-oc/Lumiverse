@@ -209,11 +209,28 @@ export function backendDependencyProbeCmd(
 }
 
 const FRONTEND_DEPENDENCY_PROBE = "await(import('@better-auth/oauth-provider/client'))";
+// Workbox is loaded lazily by the PWA plugin during the build. Importing the
+// plugin alone cannot detect a broken transitive Workbox/AJV installation.
+// Resolve it from the plugin, which also supports non-hoisted dependency trees.
+const FRONTEND_BUILD_DEPENDENCY_PROBE =
+  "await(import('vite'));await(import('vite-plugin-pwa'));await(import('node:module')).then(m=>m.createRequire(import.meta.resolve('vite-plugin-pwa'))('workbox-build'))";
 
 export function frontendDependencyProbeCmd(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
   return bunRuntimeCmd(["-e", FRONTEND_DEPENDENCY_PROBE], env);
+}
+
+export function frontendBuildDependencyProbeCmd(
+  env: Record<string, string | undefined> = process.env,
+  nodeExecutable: string = Bun.which("node") ?? "node",
+): string[] {
+  // Match resolveViteRuntime in frontend/scripts/build-frontend.ts: native
+  // Termux's Node reports Android correctly when loading the build bindings.
+  if (env.LUMIVERSE_IS_TERMUX === "true" || env.LUMIVERSE_IS_PROOT === "true") {
+    return [nodeExecutable, "--input-type=module", "-e", FRONTEND_BUILD_DEPENDENCY_PROBE];
+  }
+  return bunRuntimeCmd(["-e", FRONTEND_BUILD_DEPENDENCY_PROBE], env);
 }
 
 export function bunInstallTimeoutMs(
@@ -895,6 +912,11 @@ async function verifyFrontendDependencies(dir: string): Promise<void> {
       cwd: dir,
       timeoutMs: 60_000,
       label: "frontend dependency validation",
+    });
+    await runCommandOrThrow(frontendBuildDependencyProbeCmd(), {
+      cwd: dir,
+      timeoutMs: 60_000,
+      label: "frontend build dependency validation",
     });
   } catch (error) {
     throw new DependencyValidationError("frontend", errorMessage(error));
