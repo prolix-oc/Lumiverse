@@ -191,8 +191,8 @@ test("validates backend and frontend dependencies with the same Termux runtime w
 
   const frontendProbe = frontendDependencyProbeCmd(env);
   expect(frontendProbe.slice(0, 2)).toEqual(["grun", env.LUMIVERSE_BUN_PATH]);
-  expect(frontendProbe.at(-1)).toContain("import('@better-auth/oauth-provider/client')");
-  expect(frontendProbe.at(-1)).not.toMatch(/\s/);
+  expect(frontendProbe.at(-2)).toEndWith("frontend-dependency-probe.mjs");
+  expect(frontendProbe.at(-1)).toBe("auth");
 });
 
 test("Better Auth validation detects a missing exported core subpath", () => {
@@ -312,8 +312,9 @@ test("frontend build validation imports Vite and the PWA plugin, including their
 test("frontend build probes use Vite's Node runtime on Termux and the selected Bun elsewhere", () => {
   for (const env of [{ LUMIVERSE_IS_TERMUX: "true" }, { LUMIVERSE_IS_PROOT: "true" }]) {
     const probe = frontendBuildDependencyProbeCmd(env, "/termux/bin/node");
-    expect(probe.slice(0, 3)).toEqual(["/termux/bin/node", "--input-type=module", "-e"]);
-    expect(probe.at(-1)).not.toMatch(/\s/);
+    expect(probe[0]).toBe("/termux/bin/node");
+    expect(probe[1]).toEndWith("frontend-dependency-probe.mjs");
+    expect(probe.at(-1)).toBe("build");
   }
   expect(frontendBuildDependencyProbeCmd({ LUMIVERSE_BUN_EXECUTABLE: "C:\\Lumiverse\\bun.exe" })[0]).toBe("C:\\Lumiverse\\bun.exe");
 });

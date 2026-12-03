@@ -830,9 +830,15 @@ verify_backend_dependencies() {
 
 verify_frontend_dependencies() {
   local dir="$1"
-  # Exercise the browser-facing import that reaches Better Auth's transitive
-  # core files. Direct-package checks do not catch a partially extracted core.
-  (cd "$dir" && _bun -e "await(import('@better-auth/oauth-provider/client'))")
+  local probe="$BACKEND_DIR/scripts/frontend-dependency-probe.mjs"
+  (cd "$dir" && _bun --no-env-file "$probe" auth) || return $?
+  # Match the actual Vite runtime on native Termux/proot so native bindings
+  # load under Android-aware Node rather than glibc Bun's Linux platform.
+  if [[ "$IS_TERMUX" == "true" || "$IS_PROOT" == "true" ]]; then
+    (cd "$dir" && node "$probe" build)
+  else
+    (cd "$dir" && _bun --no-env-file "$probe" build)
+  fi
 }
 
 verify_dependencies() {
@@ -870,6 +876,10 @@ install_deps() {
     return $install_status
   fi
 
+  if [[ "$name" == "frontend" ]]; then
+    repair_termux_frontend_native_deps "$dir"
+  fi
+
   if [[ "$name" == "backend" || "$name" == "frontend" ]] && ! verify_dependencies "$dir" "$name"; then
     warn "$name dependency validation failed; clearing the package cache and reinstalling from a clean tree..."
     _bun pm cache rm >/dev/null 2>&1 || true
@@ -881,15 +891,14 @@ install_deps() {
       err "$name clean reinstall failed (exit $install_status)"
       return $install_status
     fi
+    if [[ "$name" == "frontend" ]]; then
+      repair_termux_frontend_native_deps "$dir"
+    fi
     if ! verify_dependencies "$dir" "$name"; then
       err "$name dependencies are still unreadable after a clean reinstall"
       return 1
     fi
     ok "$name dependency tree repaired"
-  fi
-
-  if [[ "$name" == "frontend" ]]; then
-    repair_termux_frontend_native_deps "$dir"
   fi
 
   # Stamp success so next launch knows this tree is complete.

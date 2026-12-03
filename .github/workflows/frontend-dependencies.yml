@@ -1,0 +1,52 @@
+name: Frontend dependency and launcher checks
+
+on:
+  push:
+    branches: [main, staging]
+    paths:
+      - 'start.ps1'
+      - 'start.sh'
+      - 'scripts/frontend-dependency-probe.mjs'
+      - 'scripts/start-dependencies.test.ts'
+      - 'scripts/runner/git-ops*'
+      - 'frontend/package.json'
+      - 'frontend/bun.lock'
+      - 'frontend/bunfig.toml'
+      - '.github/workflows/frontend-dependencies.yml'
+  pull_request:
+    paths:
+      - 'start.ps1'
+      - 'start.sh'
+      - 'scripts/frontend-dependency-probe.mjs'
+      - 'scripts/start-dependencies.test.ts'
+      - 'scripts/runner/git-ops*'
+      - 'frontend/package.json'
+      - 'frontend/bun.lock'
+      - 'frontend/bunfig.toml'
+      - '.github/workflows/frontend-dependencies.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dependencies:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Test start-script dependency repair and failed-build handling
+        run: bun --no-env-file test --isolate scripts/start-dependencies.test.ts scripts/runner/git-ops.test.ts
+      - name: Install frontend from the lockfile with ordinary copied files
+        working-directory: frontend
+        run: bun install --frozen-lockfile --backend=copyfile
+      - name: Load the complete frontend build dependency graph
+        working-directory: frontend
+        run: bun --no-env-file ../scripts/frontend-dependency-probe.mjs all

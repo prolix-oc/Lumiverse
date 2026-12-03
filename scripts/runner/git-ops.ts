@@ -208,17 +208,12 @@ export function backendDependencyProbeCmd(
   return bunRuntimeCmd(["-e", BACKEND_DEPENDENCY_PROBE], env);
 }
 
-const FRONTEND_DEPENDENCY_PROBE = "await(import('@better-auth/oauth-provider/client'))";
-// Workbox is loaded lazily by the PWA plugin during the build. Importing the
-// plugin alone cannot detect a broken transitive Workbox/AJV installation.
-// Resolve it from the plugin, which also supports non-hoisted dependency trees.
-const FRONTEND_BUILD_DEPENDENCY_PROBE =
-  "await(import('vite'));await(import('vite-plugin-pwa'));await(import('node:module')).then(m=>m.createRequire(import.meta.resolve('vite-plugin-pwa'))('workbox-build'))";
+const FRONTEND_DEPENDENCY_PROBE = join(import.meta.dir, "../frontend-dependency-probe.mjs");
 
 export function frontendDependencyProbeCmd(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  return bunRuntimeCmd(["-e", FRONTEND_DEPENDENCY_PROBE], env);
+  return bunRuntimeCmd(["--no-env-file", FRONTEND_DEPENDENCY_PROBE, "auth"], env);
 }
 
 export function frontendBuildDependencyProbeCmd(
@@ -228,9 +223,9 @@ export function frontendBuildDependencyProbeCmd(
   // Match resolveViteRuntime in frontend/scripts/build-frontend.ts: native
   // Termux's Node reports Android correctly when loading the build bindings.
   if (env.LUMIVERSE_IS_TERMUX === "true" || env.LUMIVERSE_IS_PROOT === "true") {
-    return [nodeExecutable, "--input-type=module", "-e", FRONTEND_BUILD_DEPENDENCY_PROBE];
+    return [nodeExecutable, FRONTEND_DEPENDENCY_PROBE, "build"];
   }
-  return bunRuntimeCmd(["-e", FRONTEND_BUILD_DEPENDENCY_PROBE], env);
+  return bunRuntimeCmd(["--no-env-file", FRONTEND_DEPENDENCY_PROBE, "build"], env);
 }
 
 export function bunInstallTimeoutMs(
