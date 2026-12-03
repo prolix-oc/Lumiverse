@@ -12,6 +12,7 @@ import { BASE_URL } from '@/api/client'
 import { usePushSubscription } from '@/hooks/usePushSubscription'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getPwaLifecycleDiagnostics } from '@/lib/pwaLifecycleDiagnostics'
+import { formatConnectionDiagnostics } from '@/lib/connectionDiagnostics'
 import styles from './Diagnostics.module.css'
 import clsx from 'clsx'
 
@@ -157,6 +158,8 @@ function buildMarkdown(
   } else {
     lines.push(`- ${t('diagnostics.reportNoExtensions')}`)
   }
+
+  lines.push(...formatConnectionDiagnostics())
 
   const lifecycle = getPwaLifecycleDiagnostics()
   if (lifecycle.length > 0) {
