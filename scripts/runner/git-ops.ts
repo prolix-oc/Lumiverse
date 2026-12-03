@@ -213,7 +213,7 @@ const FRONTEND_DEPENDENCY_PROBE = join(import.meta.dir, "../frontend-dependency-
 export function frontendDependencyProbeCmd(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  return bunRuntimeCmd(["--no-env-file", FRONTEND_DEPENDENCY_PROBE, "auth"], env);
+  return bunRuntimeCmd(["--no-env-file", "--no-install", FRONTEND_DEPENDENCY_PROBE, "auth"], env);
 }
 
 export function frontendBuildDependencyProbeCmd(
@@ -223,9 +223,9 @@ export function frontendBuildDependencyProbeCmd(
   // Match resolveViteRuntime in frontend/scripts/build-frontend.ts: native
   // Termux's Node reports Android correctly when loading the build bindings.
   if (env.LUMIVERSE_IS_TERMUX === "true" || env.LUMIVERSE_IS_PROOT === "true") {
-    return [nodeExecutable, FRONTEND_DEPENDENCY_PROBE, "build"];
+    return [nodeExecutable, "--experimental-import-meta-resolve", FRONTEND_DEPENDENCY_PROBE, "build"];
   }
-  return bunRuntimeCmd(["--no-env-file", FRONTEND_DEPENDENCY_PROBE, "build"], env);
+  return bunRuntimeCmd(["--no-env-file", "--no-install", FRONTEND_DEPENDENCY_PROBE, "build"], env);
 }
 
 export function bunInstallTimeoutMs(

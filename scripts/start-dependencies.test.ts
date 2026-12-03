@@ -24,7 +24,8 @@ function fixture() {
   writeFileSync(join(healthy, 'package.json'), '{}')
   install(healthy, '@better-auth/oauth-provider', 'export {};', { exports: { './client': './index.js' } })
   install(healthy, 'vite', 'export {};')
-  const plugin = install(healthy, 'vite-plugin-pwa', 'export {};')
+  const plugin = install(healthy, 'vite-plugin-pwa', 'export {};', { exports: { import: './index.js', require: './index.cjs' } })
+  writeFileSync(join(plugin, 'index.cjs'), 'module.exports = {};')
   const workbox = install(plugin, 'workbox-build', "import '@apideck/better-ajv-errors'; export {};")
   const helper = install(workbox, '@apideck/better-ajv-errors', 'export {};')
   writeFileSync(join(healthy, 'node_modules/.lumiverse-install-complete'), 'complete')
@@ -36,7 +37,7 @@ function fixture() {
 
 test('the shared start-script probe rejects missing nested Workbox files in a frontend path with spaces', () => {
   const { frontend, missing } = fixture()
-  const check = () => Bun.spawnSync([process.execPath, '--no-env-file', join(repo, 'scripts/frontend-dependency-probe.mjs'), 'all'], {
+  const check = () => Bun.spawnSync([process.execPath, '--no-env-file', '--no-install', join(repo, 'scripts/frontend-dependency-probe.mjs'), 'all'], {
     cwd: frontend, stdout: 'pipe', stderr: 'pipe', timeout: 10_000,
   })
   const broken = check()
@@ -44,6 +45,17 @@ test('the shared start-script probe rejects missing nested Workbox files in a fr
   expect(broken.stderr.toString()).toContain('@apideck/better-ajv-errors')
   writeFileSync(missing, 'export {};')
   expect(check().exitCode).toBe(0)
+})
+
+test('build validation loads the PWA import entry used by Vite even if the CommonJS entry is healthy', () => {
+  const { frontend, missing } = fixture()
+  writeFileSync(missing, 'export {};')
+  rmSync(join(frontend, 'node_modules/vite-plugin-pwa/index.js'))
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', '--no-install', join(repo, 'scripts/frontend-dependency-probe.mjs'), 'build'], {
+    cwd: frontend, stdout: 'pipe', stderr: 'pipe', timeout: 10_000,
+  })
+  expect(result.exitCode).not.toBe(0)
+  expect(result.stderr.toString()).toContain('vite-plugin-pwa')
 })
 
 test.skipIf(process.platform === 'win32')('start.sh detects and repairs the missing Workbox dependency before declaring the install complete', () => {

@@ -24,18 +24,23 @@ text and chat titles are never included. Nothing is shared automatically.
 
 The review is calculated from dated messages still saved in your account:
 
-- Message totals include your messages and character replies. Imported history
-  and separate branches count as saved history. Deleted messages, temporary
-  chats, greetings, hidden messages, injected messages, and system messages do not.
+- Message totals include your messages and character replies. Imported history,
+  separate branches, and messages hidden from context (for example, by a memory
+  extension) count as saved history. Deleted messages, temporary chats, greetings,
+  injected messages, and system messages do not. The review reads stored history
+  directly without running extension interceptors or assembling a model prompt.
 - Favorite characters are ranked by saved character replies. Group replies count
   for the character recorded as their speaker. Missing character attribution is
   not guessed from the message text.
 - Models are ranked by saved reply versions, including alternates. Replies without
   recorded model information are reported separately.
 - Tokens add recorded input and output usage for saved reply versions, including
-  alternates. Input includes context repeatedly sent to the model. Older output
-  counts may come from a tokenizer. The chapter shows how many versions have full,
-  partial, or missing token data.
+  alternates and hidden messages. Input reflects context actually sent to the
+  model, including repeated context and any extension compaction at generation
+  time. It is not a fresh estimate of the uncompressed chat transcript. Older
+  output counts may come from a tokenizer. The chapter shows how many versions
+  have full, partial, or missing token data. If an extension deletes or overwrites
+  stored messages or usage, the review cannot recover the original data.
 - Estimated API costs use a bundled snapshot of public per-token rates across
   OpenRouter, Anthropic, DeepSeek, Moonshot (Kimi), OpenAI, Google Gemini, xAI,
   Z.ai, Qwen, Mistral, Meta Llama, and common creative models. When a gateway

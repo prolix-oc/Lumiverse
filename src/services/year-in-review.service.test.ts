@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseExecutor } from '../db/execution';
 import { getYearInReviewWithDb } from '../db/year-in-review';
+import { interceptorPipeline } from '../spindle/interceptor-pipeline';
 import { runReviewReport, YearInReviewReports, type ReviewReportInput } from './year-in-review.service';
 
 let dir: string;
@@ -40,6 +41,23 @@ test('read-only reporting matches aggregates and includes uncheckpointed WAL his
   expect(db.query('PRAGMA journal_mode').get()).toEqual({ journal_mode: 'wal' });
   expect(db.query('SELECT value FROM probe').get()).toEqual({ value: 1 });
   expect((await runReviewReport(input({ userId: 'other' }), new AbortController().signal)).messages).toBe(0);
+});
+
+test('reporting reads hidden history and recorded usage without invoking extension interceptors', async () => {
+  const extra = JSON.stringify({ hidden: true, usage: { prompt_tokens: 450, completion_tokens: 123 }, tokenCount: 999 });
+  db.query('UPDATE messages SET extra = ?').run(extra);
+  let interceptorCalls = 0;
+  const unregister = interceptorPipeline.register({
+    extensionId: 'review-context-compactor', userId: 'owner', priority: 1, required: true,
+    handler: async () => { interceptorCalls++; throw new Error('Review must not assemble generation context'); },
+  });
+  try {
+    const result = await runReviewReport(input(), new AbortController().signal);
+    expect(result).toMatchObject({ messages: 1, received: 1, topCharacters: [{ name: 'Nova', replies: 1 }],
+      tokens: { input: 450, output: 123, total: 573, completeVersions: 1 } });
+    expect(interceptorCalls).toBe(0);
+    expect(db.query('SELECT extra FROM messages').get()).toEqual({ extra });
+  } finally { unregister(); }
 });
 
 test('foreground reads and writes complete while a report runs; cancellation only kills that report', async () => {

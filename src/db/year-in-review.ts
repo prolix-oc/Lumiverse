@@ -54,7 +54,7 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
   const statement = db.query(`SELECT is_user, send_date, swipe_id, swipe_dates,
     length(trim(content)) > 0 AS has_content,
     json_extract(CASE WHEN json_valid(extra) THEN extra ELSE '{}' END,
-      '$.character_id', '$.spindle_role', '$.hidden', '$._loom_inject', '$.greeting',
+      '$.character_id', '$.spindle_role', '$._loom_inject', '$.greeting',
       '$.generationMetricsBySwipe', '$.generationMetrics', '$.usageBySwipe', '$.usage',
       '$.tokenCountBySwipe', '$.tokenCount', '$.token_count', '$.model') AS fields,
     CASE WHEN is_user THEN '[]' ELSE
@@ -68,8 +68,11 @@ export function getYearInReviewWithDb(db: Database, userId: string, year: number
       const [temporary, group] = JSON.parse(chatRow.flags);
       if (temporary === true || temporary === 1) continue;
       for (const row of statement.iterate(chatRow.id) as Iterable<ReviewRow>) {
-        const [speaker, role, hidden, injected, greeting, metricsBySwipe, legacyMetrics, usageBySwipe, legacyUsage, tokensBySwipe, legacyTokens, snakeTokens, legacyModel] = JSON.parse(row.fields);
-        if (role === 'system' || hidden || injected || greeting) continue;
+        const [speaker, role, injected, greeting, metricsBySwipe, legacyMetrics, usageBySwipe, legacyUsage, tokensBySwipe, legacyTokens, snakeTokens, legacyModel] = JSON.parse(row.fields);
+        // Visibility controls prompt/memory eligibility, not whether a saved
+        // conversation happened. Extensions can hide old turns when compacting
+        // context; retain those turns and their recorded per-version usage.
+        if (role === 'system' || injected || greeting) continue;
         const attributedId = (typeof speaker === 'string' && speaker) || (!group ? chatRow.character_id : null);
         const character = attributedId ? ownedCharacters.get(attributedId) : undefined;
         const sentAt = seconds(row.send_date);

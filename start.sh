@@ -831,13 +831,13 @@ verify_backend_dependencies() {
 verify_frontend_dependencies() {
   local dir="$1"
   local probe="$BACKEND_DIR/scripts/frontend-dependency-probe.mjs"
-  (cd "$dir" && _bun --no-env-file "$probe" auth) || return $?
+  (cd "$dir" && _bun --no-env-file --no-install "$probe" auth) || return $?
   # Match the actual Vite runtime on native Termux/proot so native bindings
   # load under Android-aware Node rather than glibc Bun's Linux platform.
   if [[ "$IS_TERMUX" == "true" || "$IS_PROOT" == "true" ]]; then
-    (cd "$dir" && node "$probe" build)
+    (cd "$dir" && node --experimental-import-meta-resolve "$probe" build)
   else
-    (cd "$dir" && _bun --no-env-file "$probe" build)
+    (cd "$dir" && _bun --no-env-file --no-install "$probe" build)
   fi
 }
 

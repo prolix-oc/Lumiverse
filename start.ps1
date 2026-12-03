@@ -464,7 +464,7 @@ function Test-DependencyLoad {
     } elseif ($Name -eq "frontend") {
         # Share the runner's complete auth/build probe so missing Workbox/AJV
         # files trigger a clean reinstall here too, before the Vite build.
-        $probeArgs = @("--no-env-file", (Join-Path $BackendDir "scripts\frontend-dependency-probe.mjs"), "all")
+        $probeArgs = @("--no-env-file", "--no-install", (Join-Path $BackendDir "scripts\frontend-dependency-probe.mjs"), "all")
     } else {
         return [pscustomobject]@{ Success = $true; Output = "" }
     }

@@ -33,7 +33,7 @@ test('counts owned history, ranks group speakers, and excludes non-chat content'
   message('u', { user: true });
   message('a', { extra: { generationMetricsBySwipe: [{ model: 'sonnet' }] } });
   message('g', { chat: 'group', extra: { character_id: 'atlas' } });
-  for (const [id, extra] of Object.entries({ system: { spindle_role: 'system' }, hidden: { hidden: true }, injected: { _loom_inject: true }, greeting: { greeting: true } })) message(id, { extra });
+  for (const [id, extra] of Object.entries({ system: { spindle_role: 'system', hidden: true }, injected: { _loom_inject: true, hidden: true }, greeting: { greeting: true, hidden: true } })) message(id, { extra });
   message('empty', { content: '  ' });
   message('private', { chat: 'foreign' });
   message('temporary', { chat: 'temp' });
@@ -46,6 +46,28 @@ test('counts owned history, ranks group speakers, and excludes non-chat content'
   expect(data.models).toEqual([{ name: 'sonnet', replies: 1 }]);
   expect(data.longestByMessages).toMatchObject({ id: 'chat', messages: 2 });
   expect(JSON.stringify(data)).not.toContain('Hello');
+});
+
+test('context hiding preserves saved message, token, swipe, ranking and activity totals', () => {
+  message('sent', { user: true, date: '2026-06-01T12:00:00Z' });
+  message('sent-next-day', { user: true, date: '2026-06-02T12:00:00Z' });
+  message('reply', { swipes: ['first', 'alternate'], extra: {
+    generationMetricsBySwipe: [{ model: 'sonnet' }, { model: 'sonnet' }],
+    usageBySwipe: [{ prompt_tokens: 1000, completion_tokens: 100 }, { prompt_tokens: 250, completion_tokens: 50 }],
+  } });
+  message('group-reply', { chat: 'group', extra: { character_id: 'atlas', tokenCount: 75 } });
+  message('old-reply', { date: '2025-02-02T12:00:00Z', extra: { token_count: 20 } });
+  const original = review();
+  const previousYear = review(2025);
+  expect(original).toMatchObject({ messages: 4, sent: 2, received: 2, swipes: 1,
+    tokens: { input: 1250, output: 225, total: 1475, completeVersions: 2, partialVersions: 1 },
+    rhythm: { longestStreak: 2 }, longestByMessages: { messages: 3 } });
+
+  // This is the flag persisted by spindle.chat.setMessage(s)Hidden().
+  getDb().run("UPDATE messages SET extra = json_set(extra, '$.hidden', json('true'))");
+  expect(review()).toEqual(original);
+  expect(review(2025)).toEqual(previousYear);
+  expect(getDb().query("SELECT COUNT(*) AS hidden FROM messages WHERE json_extract(extra, '$.hidden') = 1").get()).toEqual({ hidden: 5 });
 });
 
 test('dates saved alternates separately across years and preserves unknown model coverage', () => {

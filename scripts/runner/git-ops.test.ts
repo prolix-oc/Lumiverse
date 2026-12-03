@@ -313,7 +313,8 @@ test("frontend build probes use Vite's Node runtime on Termux and the selected B
   for (const env of [{ LUMIVERSE_IS_TERMUX: "true" }, { LUMIVERSE_IS_PROOT: "true" }]) {
     const probe = frontendBuildDependencyProbeCmd(env, "/termux/bin/node");
     expect(probe[0]).toBe("/termux/bin/node");
-    expect(probe[1]).toEndWith("frontend-dependency-probe.mjs");
+    expect(probe[1]).toBe("--experimental-import-meta-resolve");
+    expect(probe[2]).toEndWith("frontend-dependency-probe.mjs");
     expect(probe.at(-1)).toBe("build");
   }
   expect(frontendBuildDependencyProbeCmd({ LUMIVERSE_BUN_EXECUTABLE: "C:\\Lumiverse\\bun.exe" })[0]).toBe("C:\\Lumiverse\\bun.exe");

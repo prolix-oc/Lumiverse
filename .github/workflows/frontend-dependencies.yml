@@ -49,4 +49,4 @@ jobs:
         run: bun install --frozen-lockfile --backend=copyfile
       - name: Load the complete frontend build dependency graph
         working-directory: frontend
-        run: bun --no-env-file ../scripts/frontend-dependency-probe.mjs all
+        run: bun --no-env-file --no-install ../scripts/frontend-dependency-probe.mjs all
