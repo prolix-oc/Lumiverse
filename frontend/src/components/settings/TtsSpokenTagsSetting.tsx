@@ -4,16 +4,38 @@ import { Plus, X } from 'lucide-react'
 import { isBuiltInTtsProseTag, normalizeTtsTagName } from '@/lib/speechDetection'
 import styles from './VoiceSettings.module.css'
 
-type TagError = 'invalid' | 'builtIn' | 'duplicate'
-
-/** Normalize a draft tag, or explain why it can't be added. */
-export function validateTtsSpokenTag(draft: string, tags: readonly string[]): { name: string } | { error: TagError } {
-  const name = normalizeTtsTagName(draft)
-  if (!name) return { error: 'invalid' }
-  if (isBuiltInTtsProseTag(name)) return { error: 'builtIn' }
-  if (tags.includes(name)) return { error: 'duplicate' }
-  return { name }
+export interface TtsSpokenTagDraft {
+  /** Normalized names to add, in typed order. */
+  added: string[]
+  /** Entries as typed that can't be tag names. */
+  invalid: string[]
+  /** Names the built-in list already reads aloud. */
+  builtIn: string[]
+  /** Names already in the user's list (or repeated in the draft). */
+  duplicate: string[]
 }
+
+/**
+ * Split a draft on commas and whitespace so a whole palette can be pasted at
+ * once, then sort each entry into what will be added and why the rest won't.
+ */
+export function parseTtsSpokenTagDraft(draft: string, tags: readonly string[]): TtsSpokenTagDraft {
+  const result: TtsSpokenTagDraft = { added: [], invalid: [], builtIn: [], duplicate: [] }
+  const seen = new Set(tags)
+  for (const entry of draft.split(/[\s,]+/).filter(Boolean)) {
+    const name = normalizeTtsTagName(entry)
+    if (!name) result.invalid.push(entry)
+    else if (isBuiltInTtsProseTag(name)) result.builtIn.push(name)
+    else if (seen.has(name)) result.duplicate.push(name)
+    else {
+      seen.add(name)
+      result.added.push(name)
+    }
+  }
+  return result
+}
+
+const listTags = (names: string[]) => [...new Set(names)].map((name) => `<${name}>`).join(', ')
 
 /**
  * Custom tag names whose contents TTS reads aloud. Tags not listed here or in
@@ -25,21 +47,19 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
 }) {
   const { t } = useTranslation('settings')
   const [draft, setDraft] = useState('')
-  const [error, setError] = useState<{ kind: TagError; name: string } | null>(null)
+  const [rejected, setRejected] = useState<Omit<TtsSpokenTagDraft, 'added'> | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const hintId = useId()
   const errorId = useId()
 
   const add = () => {
     if (!draft.trim()) return
-    const result = validateTtsSpokenTag(draft, tags)
-    if ('error' in result) {
-      setError({ kind: result.error, name: normalizeTtsTagName(draft) ?? draft.trim() })
-      return
-    }
-    onChange([...tags, result.name])
-    setDraft('')
-    setError(null)
+    const { added, ...skipped } = parseTtsSpokenTagDraft(draft, tags)
+    if (added.length) onChange([...tags, ...added])
+    const hasRejections = skipped.invalid.length + skipped.builtIn.length + skipped.duplicate.length > 0
+    setRejected(hasRejections ? skipped : null)
+    // Keep only what needs fixing, so a partly valid paste isn't re-added.
+    setDraft(skipped.invalid.join(' '))
   }
 
   const remove = (name: string) => {
@@ -48,11 +68,11 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
     inputRef.current?.focus()
   }
 
-  const errorText = error && (
-    error.kind === 'invalid' ? t('voice.spokenTagsInvalid')
-      : error.kind === 'builtIn' ? t('voice.spokenTagsBuiltIn', { tag: error.name })
-        : t('voice.spokenTagsDuplicate', { tag: error.name })
-  )
+  const errorLines = rejected ? [
+    rejected.invalid.length > 0 && t('voice.spokenTagsInvalid', { tags: rejected.invalid.join(', ') }),
+    rejected.builtIn.length > 0 && t('voice.spokenTagsBuiltIn', { tags: listTags(rejected.builtIn) }),
+    rejected.duplicate.length > 0 && t('voice.spokenTagsDuplicate', { tags: listTags(rejected.duplicate) }),
+  ].filter((line): line is string => !!line) : []
 
   return (
     <div className={styles.rowVertical}>
@@ -69,14 +89,14 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
           value={draft}
           placeholder={t('voice.spokenTagsPlaceholder')}
           aria-label={t('voice.spokenTagsInputAria')}
-          aria-describedby={error ? `${hintId} ${errorId}` : hintId}
-          aria-invalid={error ? true : undefined}
+          aria-describedby={rejected ? `${hintId} ${errorId}` : hintId}
+          aria-invalid={rejected?.invalid.length ? true : undefined}
           autoComplete="off"
           autoCapitalize="off"
           spellCheck={false}
           onChange={(event) => {
             setDraft(event.target.value)
-            if (error) setError(null)
+            if (rejected) setRejected(null)
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
@@ -96,7 +116,7 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
       </div>
 
       <div id={errorId} className={styles.fieldError} role="alert">
-        {errorText}
+        {errorLines.map((line) => <div key={line}>{line}</div>)}
       </div>
 
       {tags.length === 0 ? (

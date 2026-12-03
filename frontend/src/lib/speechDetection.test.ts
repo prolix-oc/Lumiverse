@@ -111,6 +111,25 @@ describe('custom spoken tags', () => {
     expect(sanitizeForTts('Before. <status>Still spoken.', { proseTags: ['status'] })).toBe('Before. Still spoken.')
   })
 
+  test('a base tag covers its :modifier variants, closed by full or base name', () => {
+    const palette = { proseTags: ['copper', 'denim', 'bite'] }
+    expect(sanitizeForTts('Narr. <copper:whisper>"They\'re outside."</copper> After.', palette))
+      .toBe('Narr. "They\'re outside." After.')
+    expect(sanitizeForTts('<denim:whisper>"Quiet."</denim:whisper> <bite>"Back off."</bite>', palette))
+      .toBe('"Quiet." "Back off."')
+    expect(parseSegments(sanitizeForTts('He said, <copper:whisper>"Run."</copper> She nodded.', palette), rules)).toEqual([
+      { text: 'He said,', type: 'undecorated', action: 'narration' },
+      { text: 'Run.', type: 'quoted', action: 'speech' },
+      { text: 'She nodded.', type: 'undecorated', action: 'narration' },
+    ])
+  })
+
+  test('modified tags whose base is not listed are metadata, not read as raw markup', () => {
+    expect(sanitizeForTts('A <amber:bite>"Enough."</amber> B')).toBe('A B')
+    expect(sanitizeForTts('A <span:x>"hi"</span> B')).toBe('A "hi" B')
+    expect(sanitizeForTts('A <http://example.com> B')).toBe('A <http://example.com> B')
+  })
+
   test('a custom tag is never kept as an audio cue', () => {
     expect(sanitizeForTts('Before <speech> after.', { ...custom, ...preserveCues })).toBe('Before after.')
     expect(sanitizeForTts('Before <giggle> after.', { ...custom, ...preserveCues })).toBe('Before <giggle> after.')
@@ -120,6 +139,7 @@ describe('custom spoken tags', () => {
     expect(normalizeTtsTagName(' Speech ')).toBe('speech')
     expect(normalizeTtsTagName('<inner-voice>')).toBe('inner-voice')
     expect(normalizeTtsTagName('</ooc_note >')).toBe('ooc_note')
+    expect(normalizeTtsTagName('<copper:whisper>')).toBe('copper')
     for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>']) {
       expect(normalizeTtsTagName(invalid)).toBeNull()
     }
@@ -128,6 +148,7 @@ describe('custom spoken tags', () => {
   test('normalizes stored lists: drops invalid, built-in and duplicate names', () => {
     expect(isBuiltInTtsProseTag('SPAN')).toBe(true)
     expect(isBuiltInTtsProseTag('speech')).toBe(false)
+    expect(isBuiltInTtsProseTag('span:x')).toBe(true)
     expect(normalizeTtsProseTags(['Speech', '<speech>', 'p', 'bad name', 42, null, 'inner-voice']))
       .toEqual(['speech', 'inner-voice'])
     for (const malformed of [undefined, null, 'speech', { 0: 'speech' }]) {

@@ -67,16 +67,26 @@ const AUDIO_CUE_RE = /^<[a-z][\w-]*(?:\s+[^<>=\/"*]+)?\s*\/?>$/i
 
 /** Quoted attribute values can themselves contain `>` characters. */
 const TAG_ATTRIBUTES = String.raw`(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?`
-/** Match inner pairs first when metadata nests another block with the same name. */
-const PAIRED_TAG_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}>((?:(?!<\1${TAG_ATTRIBUTES}>)[\s\S])*?)<\/\1\s*>`, 'gi')
+/**
+ * A tag name with optional `:modifier` suffixes, as in `<copper:whisper>`.
+ * The base name before the first colon decides how the tag is treated.
+ */
+const TAG_MODIFIERS = String.raw`(?::[\w-]+)*`
+const TAG_NAME = String.raw`[a-z][\w-]*${TAG_MODIFIERS}`
+/**
+ * Match inner pairs first when metadata nests another block with the same name.
+ * A modified opener may close with its full name or its base name
+ * (`<copper:whisper>…</copper>`).
+ */
+const PAIRED_TAG_RE = new RegExp(String.raw`<(([a-z][\w-]*)${TAG_MODIFIERS})${TAG_ATTRIBUTES}>((?:(?!<\1${TAG_ATTRIBUTES}>)[\s\S])*?)<\/(?:\1|\2)\s*>`, 'gi')
 /** Self-closing: requires a `/` before the closing `>`. */
-const SELF_CLOSING_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}\s*\/\s*>`, 'gi')
+const SELF_CLOSING_RE = new RegExp(String.raw`<(${TAG_NAME})${TAG_ATTRIBUTES}\s*\/\s*>`, 'gi')
 /** Any opening tag (used to find the first unclosed non-prose tag). */
-const OPENING_TAG_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}>`, 'gi')
+const OPENING_TAG_RE = new RegExp(String.raw`<(${TAG_NAME})${TAG_ATTRIBUTES}>`, 'gi')
 /** Closing marker `</TAG>`. */
-const CLOSING_TAG_RE = /<\/([a-z][\w-]*)\s*>/gi
+const CLOSING_TAG_RE = new RegExp(String.raw`<\/(${TAG_NAME})\s*>`, 'gi')
 /** HTML or cue marker; whether it survives depends on its syntax and context. */
-const ANY_TAG_MARKER_RE = new RegExp(String.raw`<\/?([a-z][\w-]*)${TAG_ATTRIBUTES}\s*\/?>`, 'gi')
+const ANY_TAG_MARKER_RE = new RegExp(String.raw`<\/?(${TAG_NAME})${TAG_ATTRIBUTES}\s*\/?>`, 'gi')
 
 const FENCED_CODE_RE = /```[\s\S]*?```/g
 const INLINE_CODE_RE = /`[^`\n]*`/g
@@ -150,15 +160,22 @@ const TTS_TAG_NAME_RE = /^[a-z][\w-]*$/
 
 /** True when the built-in list already reads this tag's contents aloud. */
 export function isBuiltInTtsProseTag(name: string): boolean {
-  return PROSE_TAGS.has(name.toLowerCase())
+  return PROSE_TAGS.has(baseTagName(name))
+}
+
+/** `copper:whisper` → `copper`. */
+function baseTagName(tag: string): string {
+  return tag.split(':', 1)[0].toLowerCase()
 }
 
 /**
- * Normalize user input such as `Speech`, `<speech>` or `</speech>` to a bare
- * lowercase tag name. Returns null when the input can't be a tag name.
+ * Normalize user input such as `Speech`, `<speech>`, `</speech>` or
+ * `<copper:whisper>` to a bare lowercase base tag name. Modifiers are dropped
+ * because the base name already covers every `name:modifier` variant.
+ * Returns null when the input can't be a tag name.
  */
 export function normalizeTtsTagName(input: string): string | null {
-  const name = input.trim().replace(/^<\s*\/?\s*/, '').replace(/\s*\/?\s*>$/, '').toLowerCase()
+  const name = baseTagName(input.trim().replace(/^<\s*\/?\s*/, '').replace(/\s*\/?\s*>$/, ''))
   return TTS_TAG_NAME_RE.test(name) ? name : null
 }
 
@@ -176,7 +193,7 @@ export function normalizeTtsProseTags(tags: unknown): string[] {
 const NO_EXTRA_TAGS: ReadonlySet<string> = new Set()
 
 function isProse(tag: string, extra: ReadonlySet<string> = NO_EXTRA_TAGS): boolean {
-  const name = tag.toLowerCase()
+  const name = baseTagName(tag)
   return PROSE_TAGS.has(name) || extra.has(name)
 }
 
@@ -226,11 +243,11 @@ function stripNonProseSelfClosingTags(text: string, extra: ReadonlySet<string>):
 function stripTrailingUnclosedNonProseTag(text: string, extra: ReadonlySet<string>): string {
   // A paired block remaining after the bounded sweep is still metadata, even
   // if its unknown name could otherwise look like a standalone cue.
-  const closingTags = new Set(Array.from(text.matchAll(CLOSING_TAG_RE), (match) => match[1].toLowerCase()))
+  const closingTags = new Set(Array.from(text.matchAll(CLOSING_TAG_RE), (match) => baseTagName(match[1])))
   OPENING_TAG_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = OPENING_TAG_RE.exec(text)) !== null) {
-    if (!isProse(match[1], extra) && (!isAudioCue(match[0], match[1], extra) || closingTags.has(match[1].toLowerCase()))) {
+    if (!isProse(match[1], extra) && (!isAudioCue(match[0], match[1], extra) || closingTags.has(baseTagName(match[1])))) {
       return text.slice(0, match.index)
     }
   }

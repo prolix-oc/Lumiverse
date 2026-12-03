@@ -20,7 +20,10 @@ Object.assign(globalThis, {
 mock.module('react-i18next', () => ({
   useTranslation: () => ({
     // Echo the key plus any interpolated tag so assertions can see both.
-    t: (key: string, opts?: { tag?: string }) => (opts?.tag ? `${key}:${opts.tag}` : key),
+    t: (key: string, opts?: { tag?: string; tags?: string }) => {
+      const value = opts?.tag ?? opts?.tags
+      return value ? `${key}:${value}` : key
+    },
   }),
 }))
 mock.module('./VoiceSettings.module.css', () => ({
@@ -29,7 +32,7 @@ mock.module('./VoiceSettings.module.css', () => ({
 
 // react-dom picks its input-event strategy at load time, so load it after the DOM exists.
 const { createRoot } = await import('react-dom/client')
-const { default: TtsSpokenTagsSetting, validateTtsSpokenTag } = await import('./TtsSpokenTagsSetting')
+const { default: TtsSpokenTagsSetting, parseTtsSpokenTagDraft } = await import('./TtsSpokenTagsSetting')
 
 let root: Root | null = null
 let host: HTMLDivElement | null = null
@@ -82,12 +85,19 @@ afterEach(() => {
   host = null
 })
 
-describe('validateTtsSpokenTag', () => {
-  test('explains each rejected draft and normalizes accepted ones', () => {
-    expect(validateTtsSpokenTag('<Speech>', [])).toEqual({ name: 'speech' })
-    expect(validateTtsSpokenTag('two words', [])).toEqual({ error: 'invalid' })
-    expect(validateTtsSpokenTag('SPAN', [])).toEqual({ error: 'builtIn' })
-    expect(validateTtsSpokenTag('speech', ['speech'])).toEqual({ error: 'duplicate' })
+describe('parseTtsSpokenTagDraft', () => {
+  test('splits on commas and whitespace, normalizes, and sorts out rejections', () => {
+    expect(parseTtsSpokenTagDraft('<Speech>, copper:whisper\n amber  SPAN, 1st, speech, ooc', ['ooc'])).toEqual({
+      added: ['speech', 'copper', 'amber'],
+      invalid: ['1st'],
+      builtIn: ['span'],
+      duplicate: ['speech', 'ooc'],
+    })
+  })
+
+  test('a pasted 64-color palette becomes 64 tags in one step', () => {
+    const palette = Array.from({ length: 64 }, (_, index) => `color${index}`)
+    expect(parseTtsSpokenTagDraft(palette.join(', '), []).added).toEqual(palette)
   })
 })
 
@@ -116,27 +126,46 @@ describe('TtsSpokenTagsSetting', () => {
     expect(host!.textContent).not.toContain('voice.spokenTagsEmpty')
   })
 
+  test('an invalid entry is not saved and stays in the draft for correction', () => {
+    mount(['speech'])
+    type('1st')
+    pressEnter()
+    expect(saved).toEqual([])
+    expect(alertText()).toBe('voice.spokenTagsInvalid:1st')
+    expect(input().getAttribute('aria-invalid')).toBe('true')
+    expect(input().getAttribute('aria-describedby')).toContain(host!.querySelector('[role="alert"]')!.id)
+    expect(input().value).toBe('1st')
+  })
+
   test.each([
-    ['two words', 'voice.spokenTagsInvalid'],
-    ['P', 'voice.spokenTagsBuiltIn:p'],
-    ['<speech>', 'voice.spokenTagsDuplicate:speech'],
-  ])('rejects %s without saving and keeps the draft for correction', (draft, message) => {
+    ['P', 'voice.spokenTagsBuiltIn:<p>'],
+    ['<speech>', 'voice.spokenTagsDuplicate:<speech>'],
+  ])('%s is explained without saving and the draft clears', (draft, message) => {
     mount(['speech'])
     type(draft)
     pressEnter()
     expect(saved).toEqual([])
     expect(alertText()).toBe(message)
-    expect(input().getAttribute('aria-invalid')).toBe('true')
-    expect(input().getAttribute('aria-describedby')).toContain(host!.querySelector('[role="alert"]')!.id)
-    expect(input().value).toBe(draft)
+    expect(input().hasAttribute('aria-invalid')).toBe(false)
+    expect(input().value).toBe('')
+  })
+
+  test('a mixed paste adds the valid tags and reports the rest', () => {
+    mount(['speech'])
+    type('copper, amber:bite, p, speech, 9lives')
+    pressEnter()
+    expect(saved).toEqual([['speech', 'copper', 'amber']])
+    expect(chips()).toEqual(['<speech>', '<copper>', '<amber>'])
+    expect(alertText()).toBe('voice.spokenTagsInvalid:9livesvoice.spokenTagsBuiltIn:<p>voice.spokenTagsDuplicate:<speech>')
+    expect(input().value).toBe('9lives')
   })
 
   test('editing the draft clears a previous error', () => {
     mount()
-    type('two words')
+    type('1st')
     pressEnter()
-    expect(alertText()).toBe('voice.spokenTagsInvalid')
-    type('two-words')
+    expect(alertText()).toBe('voice.spokenTagsInvalid:1st')
+    type('first')
     expect(alertText()).toBe('')
     expect(input().hasAttribute('aria-invalid')).toBe(false)
   })
