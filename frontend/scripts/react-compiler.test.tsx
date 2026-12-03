@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { act, createElement, type ComponentType } from 'react'
@@ -7,6 +7,15 @@ import type { Root } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
 import { build } from 'vite'
 import { createReactCompilerPlugins } from './react-compiler'
+
+test('the React plugin accepts the pinned native compiler and its Android binding', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const plugin = JSON.parse(readFileSync(new URL('../node_modules/@vitejs/plugin-react/package.json', import.meta.url), 'utf8'))
+  const compilerVersion = manifest.devDependencies['oxc-transform-react']
+  expect(Bun.semver.satisfies(plugin.version, manifest.devDependencies['@vitejs/plugin-react'])).toBe(true)
+  expect(Bun.semver.satisfies(compilerVersion, plugin.peerDependencies['oxc-transform-react'])).toBe(true)
+  expect(manifest.optionalDependencies['@oxc-transform-react/binding-android-arm64']).toBe(compilerVersion)
+})
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true })
 Object.assign(globalThis, {
