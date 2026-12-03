@@ -407,6 +407,15 @@ app.put("/:id/persona-addons/:personaId/:addonId", async (c) => {
   return c.json(updated);
 });
 
+app.put("/:id/world-books/:bookId", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (typeof body?.attached !== "boolean") return c.json({ error: "attached must be a boolean" }, 400);
+  const userId = c.get("userId");
+  const result = await svc.setWorldBookAttachmentAsync(userId, c.req.param("id"), c.req.param("bookId"), body.attached);
+  if (!result) return c.json({ error: "Chat or world book not found" }, 404);
+  return c.json(!body.attached && result.changed ? pruneOrphanedWiState(userId, result.chat) : result.chat);
+});
+
 app.get("/:id", async (c) => {
   const userId = c.get("userId");
   const chat = await svc.getChatAsync(userId, c.req.param("id"));

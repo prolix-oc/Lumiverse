@@ -32,6 +32,7 @@ export default function SearchField({
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => clearSearchOnEscape(event, value, () => onChange(''))}
         placeholder={placeholder}
+        aria-label={placeholder}
       />
       {value && (
         <button type="button" className={styles.clearButton} onClick={() => onChange('')} aria-label={clearLabel}>

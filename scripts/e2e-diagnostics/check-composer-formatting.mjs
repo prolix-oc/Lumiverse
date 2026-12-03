@@ -30,7 +30,7 @@ const stubs = {
     export const get=async()=>({}),post=get,put=get,patch=get,del=get,upload=get,uploadRaw=get,uploadWithProgress=get;
     export const getBlob=async()=>new Blob(),postBlob=getBlob;`,
   '@/api/auth': 'export const authClient={};',
-  '@/ws/client': 'export const wsClient={on:()=>()=>{},send(){}};',
+  '@/ws/client': 'export const WS_OPEN="__ws_open";export const wsClient={on:()=>()=>{},send(){}};',
   '@/ws/relayClient': 'export const sendRoomAction=()=>{};',
   '@/lib/chatAppearance': 'export const applyChatAppearance=()=>()=>{};',
   '@/lib/spindle/use-spindle-component-override': `import {createElement} from 'react';export const useSpindleComponentOverride=(_name,component,props)=>createElement(component,props);`,

@@ -10,6 +10,7 @@ export interface ChatMetadataMergeOptions {
   mergeObjectPaths?: string[][];
 }
 export type ChatMutation =
+  | { action: "set-world-book-attachment"; userId: string; id: string; bookId: string; attached: boolean }
   | { action: "update"; userId: string; id: string; input: UpdateChatInput; touchUpdatedAt?: boolean }
   | { action: "compare-metadata"; userId: string; id: string; input: ConditionalChatMetadataInput }
   | ({ action: "merge"; userId: string; id: string; partial: Record<string, any> } & ChatMetadataMergeOptions)
@@ -37,6 +38,14 @@ export function mutateChatWithDb(db: Database, mutation: ChatMutation): ChatUpda
     if (mutation.action === "update") return updateChatWithDb(db, mutation.userId, mutation.id, mutation.input, mutation);
     const before = getChatWithDb(db, mutation.userId, mutation.id);
     if (!before) return null;
+    if (mutation.action === "set-world-book-attachment") {
+      const { userId, id, bookId, attached } = mutation;
+      if (attached && !db.query("SELECT 1 FROM world_books WHERE user_id = ? AND id = ?").get(userId, bookId)) return null;
+      const current: string[] = Array.isArray(before.metadata.chat_world_book_ids) ? before.metadata.chat_world_book_ids : [];
+      if (current.includes(bookId) === attached) return { before, after: before, changed: false };
+      const ids = attached ? [...current, bookId] : current.filter((entry) => entry !== bookId);
+      return updateChatWithDb(db, userId, id, { metadata: { ...before.metadata, chat_world_book_ids: ids } }, {}, before);
+    }
     if (mutation.action === "compare-metadata") {
       const input = mutation.input;
       if (!isDeepStrictEqual(before.metadata, input.expected_metadata)) return null;
