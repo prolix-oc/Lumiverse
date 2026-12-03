@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import type { SpeechDetectionRules } from '@/types/store'
-import { getSpokenText, parseSegments, sanitizeForTts } from './speechDetection'
+import {
+  getSpokenText,
+  isBuiltInTtsProseTag,
+  normalizeTtsProseTags,
+  normalizeTtsTagName,
+  parseSegments,
+  sanitizeForTts,
+} from './speechDetection'
 
 const rules: SpeechDetectionRules = {
   asterisked: 'skip', quoted: 'speech', undecorated: 'narration',
@@ -73,6 +80,59 @@ describe('TTS sanitization', () => {
   test('still filters code and images and keeps link labels and decoded entities', () => {
     const text = 'Before `<giggle>` ```<new cue>``` ![photo](photo.png) [hello](https://example.com) &amp; after <giggle>.'
     expect(sanitizeForTts(text, preserveCues)).toBe('Before hello & after <giggle>.')
+  })
+})
+
+describe('custom spoken tags', () => {
+  const custom = { proseTags: ['speech', 'inner-voice'] }
+
+  test('reads custom tag contents aloud while unlisted tags stay metadata', () => {
+    const text = '<speech>"Hello there."</speech> <inner-voice>I hope so.</inner-voice> <aside-note>Hidden</aside-note>'
+    expect(sanitizeForTts(text)).toBe('')
+    expect(sanitizeForTts(text, custom)).toBe('"Hello there." I hope so.')
+    expect(parseSegments(sanitizeForTts(text, custom), rules)).toEqual([
+      { text: 'Hello there.', type: 'quoted', action: 'speech' },
+      { text: 'I hope so.', type: 'undecorated', action: 'narration' },
+    ])
+  })
+
+  test('matches tag names case-insensitively and strips attributes', () => {
+    expect(sanitizeForTts('<SPEECH who="alice">Hi.</Speech>', { proseTags: ['Speech'] })).toBe('Hi.')
+  })
+
+  test('still removes metadata nested inside a custom tag', () => {
+    const text = '<speech>Before <thinking>Hidden</thinking> <tracker/> after.</speech>'
+    expect(sanitizeForTts(text, custom)).toBe('Before after.')
+  })
+
+  test('an unclosed custom tag no longer truncates the rest of the message', () => {
+    // `status` is built-in metadata, so an unfinished block normally drops the remainder.
+    expect(sanitizeForTts('Before. <status>Still spoken.')).toBe('Before.')
+    expect(sanitizeForTts('Before. <status>Still spoken.', { proseTags: ['status'] })).toBe('Before. Still spoken.')
+  })
+
+  test('a custom tag is never kept as an audio cue', () => {
+    expect(sanitizeForTts('Before <speech> after.', { ...custom, ...preserveCues })).toBe('Before after.')
+    expect(sanitizeForTts('Before <giggle> after.', { ...custom, ...preserveCues })).toBe('Before <giggle> after.')
+  })
+
+  test('normalizes typed tag names and rejects anything that is not a tag name', () => {
+    expect(normalizeTtsTagName(' Speech ')).toBe('speech')
+    expect(normalizeTtsTagName('<inner-voice>')).toBe('inner-voice')
+    expect(normalizeTtsTagName('</ooc_note >')).toBe('ooc_note')
+    for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>']) {
+      expect(normalizeTtsTagName(invalid)).toBeNull()
+    }
+  })
+
+  test('normalizes stored lists: drops invalid, built-in and duplicate names', () => {
+    expect(isBuiltInTtsProseTag('SPAN')).toBe(true)
+    expect(isBuiltInTtsProseTag('speech')).toBe(false)
+    expect(normalizeTtsProseTags(['Speech', '<speech>', 'p', 'bad name', 42, null, 'inner-voice']))
+      .toEqual(['speech', 'inner-voice'])
+    for (const malformed of [undefined, null, 'speech', { 0: 'speech' }]) {
+      expect(normalizeTtsProseTags(malformed)).toEqual([])
+    }
   })
 })
 

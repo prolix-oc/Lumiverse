@@ -1901,6 +1901,11 @@ export interface VoiceSettings {
   ttsVolume: number
   speechDetectionRules: SpeechDetectionRules
   /**
+   * Custom tag names whose contents TTS reads aloud, on top of the built-in
+   * prose tags. Optional because settings saved before it existed lack it.
+   */
+  ttsProseTags?: string[]
+  /**
    * Default narrator voice for narration/thought segments (asterisked and any
    * undecorated text classified as narration). When null, narration falls
    * back to the speech voice — useful for users who don't want a separate

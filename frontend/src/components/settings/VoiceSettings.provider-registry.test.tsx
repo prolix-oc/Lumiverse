@@ -109,6 +109,8 @@ mock.module('lucide-react', () => ({
   Mic: () => createElement('span'),
   Play: () => createElement('span'),
   ExternalLink: () => createElement('span'),
+  Plus: () => createElement('span'),
+  X: () => createElement('span'),
 }))
 mock.module('./VoiceSettings.module.css', () => ({
   default: new Proxy({}, { get: (_target, key) => String(key) }),
