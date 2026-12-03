@@ -74,6 +74,7 @@ import OperatorPanel from '@/components/settings/OperatorPanel'
 import VoiceSettings from '@/components/settings/VoiceSettings'
 import McpServerSettings from '@/components/settings/mcp-servers/McpServerSettings'
 import DataPortability from '@/components/settings/DataPortability'
+import YearInReviewSettings from '@/components/settings/YearInReviewSettings'
 import IllarinSettings from '@/components/settings/IllarinSettings'
 import StreamDeckSettings from '@/components/settings/StreamDeckSettings'
 import DesktopKeybindingsSettings from '@/components/settings/DesktopKeybindingsSettings'
@@ -104,6 +105,7 @@ interface SettingsModalProps {
 }
 
 const settingsGuidePaths = new Map([
+  ['yearInReview', 'settings/year-in-review.md'],
   ['memoryCortex', 'chatting/memory-cortex.md'],
   ['webSearch', 'settings/web-search.md'],
   ['embeddings', 'settings/embeddings.md'],
@@ -319,6 +321,8 @@ function SettingsView({ view }: { view: string }) {
 
   let coreContent: ReactNode | null = null
   switch (view) {
+    case 'yearInReview':
+      coreContent = <YearInReviewSettings />; break
     case 'keyBindings':
       coreContent = <DesktopKeybindingsSettings />; break
     case 'account':

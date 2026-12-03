@@ -131,6 +131,10 @@ export const chatsApi = {
     return patch<ChatAppearanceResult>(`/chats/${id}/appearance`, action)
   },
 
+  setWorldBookAttachment(chatId: string, bookId: string, attached: boolean) {
+    return put<Chat>(`/chats/${chatId}/world-books/${bookId}`, { attached })
+  },
+
   /**
    * Toggle one persona add-on for this chat. The server also records toggle
    * recency so competing avatar overrides resolve deterministically.

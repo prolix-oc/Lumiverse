@@ -647,9 +647,10 @@ describe('WebSocketClient resume watchdog guard', () => {
       type: 'arm',
       generation: start.generation,
       timeoutMs: 15_000,
+      probeId: 1,
     })
 
-    worker.emit({ type: 'timeout', generation: start.generation })
+    worker.emit({ type: 'timeout', generation: start.generation, probeId: 1 })
     expect(socket.closeCalls).toBe(1)
     expect(client.ws).toBeNull()
     client.disconnect()
@@ -669,6 +670,44 @@ describe('WebSocketClient resume watchdog guard', () => {
     expect(socket.closeCalls).toBe(0)
     expect(client.ws).toBe(socket)
     client.disconnect()
+  })
+
+  test('a queued worker timeout cannot close a socket after its pong was processed', () => {
+    const client = new WebSocketClient('ws://localhost:3000/api/ws')
+    try {
+      client.connect()
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      const worker = MockWorker.instances.at(-1)!
+      const start = worker.sent.find(message => message.type === 'start')
+      worker.emit({ type: 'ping', generation: start.generation, timeoutMs: 15_000 })
+      const deadline = worker.sent.at(-1)
+      socket.receive({ type: 'pong' })
+      // The timeout was already posted while the browser's page thread was busy.
+      worker.emit({ type: 'timeout', generation: start.generation, probeId: deadline.probeId })
+      expect(socket.closeCalls).toBe(0)
+      expect(client.connected).toBe(true)
+    } finally { client.disconnect() }
+  })
+
+  test('an old timeout cannot close a newer probe but its own deadline still reconnects', () => {
+    const client = makeClient()
+    try {
+      const socket = client.ws as MockWebSocket
+      client.startPing()
+      const worker = MockWorker.instances.at(-1)!
+      const start = worker.sent.find(message => message.type === 'start')
+      worker.emit({ type: 'ping', generation: start.generation, timeoutMs: 15_000 })
+      const first = worker.sent.at(-1)
+      client.ackHeartbeat()
+      worker.emit({ type: 'ping', generation: start.generation, timeoutMs: 15_000 })
+      const second = worker.sent.at(-1)
+      expect(second.probeId).not.toBe(first.probeId)
+      worker.emit({ type: 'timeout', generation: start.generation, probeId: first.probeId })
+      expect(socket.closeCalls).toBe(0)
+      worker.emit({ type: 'timeout', generation: start.generation, probeId: second.probeId })
+      expect(socket.closeCalls).toBe(1)
+    } finally { client.disconnect() }
   })
 
   test('invalidates a heartbeat deadline while the PWA is backgrounded', () => {
@@ -805,6 +844,28 @@ describe('WebSocketClient resume watchdog guard', () => {
 })
 
 describe('WebSocketClient Spindle console logging', () => {
+  test('diagnostics capture close reasons without writing pongs or message contents to storage', async () => {
+    const { getConnectionDiagnostics } = await import('@/lib/connectionDiagnostics')
+    const client = new WebSocketClient('ws://localhost:3000/api/ws')
+    const writes = jest.spyOn(localStorage, 'setItem')
+    try {
+      client.connect()
+      const socket = MockWebSocket.instances.at(-1)!
+      socket.open()
+      socket.receive({ event: 'CONNECTED', payload: { role: 'user' } })
+      expect(getConnectionDiagnostics().at(-1)?.event).toBe('authenticated')
+      writes.mockClear()
+      socket.receive({ type: 'pong' })
+      socket.receive({ event: 'MESSAGE_SENT', payload: { content: 'Private chat content' } })
+      expect(writes).not.toHaveBeenCalled()
+      ;(socket as any).onclose({ code: 1013, reason: 'WebSocket receive queue stalled' })
+      expect(getConnectionDiagnostics().at(-1)).toMatchObject({
+        event: 'close', code: 1013, reason: 'WebSocket receive queue stalled',
+      })
+      expect(JSON.stringify(getConnectionDiagnostics())).not.toContain('Private chat content')
+    } finally { writes.mockRestore(); client.disconnect() }
+  })
+
   test('suppresses routine incoming WebSocket traces without suppressing event dispatch', () => {
     const client = new WebSocketClient('ws://localhost:3000/api/ws')
     const originalDebug = console.debug

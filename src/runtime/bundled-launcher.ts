@@ -93,8 +93,6 @@ export async function runBundledServer(archive: string, manifest: ServerBundleMa
       if (!child.send({ type: "bundle-shutdown", token: readyToken })) child.kill(signal);
     } else child.kill(signal);
     forceStop ??= setTimeout(() => {
-      if (process.platform !== "win32") { try { process.kill(-child!.pid, "SIGKILL"); } catch {} }
-      else { try { Bun.spawnSync(["taskkill", "/PID", String(child!.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" }); } catch {} }
       child!.kill("SIGKILL");
     }, 20_000);
     forceStop.unref();

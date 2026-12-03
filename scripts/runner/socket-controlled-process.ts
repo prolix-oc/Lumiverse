@@ -1,5 +1,6 @@
 import { createRunnerControlHost } from "../../src/services/runner-control-transport.js";
 import type { ServerProcessOutput } from "./server-process-output.js";
+import { OWNED_BUN_ENV } from "../../src/utils/subprocess-supervisor";
 
 /**
  * Launch a backend without asking Bun to manage child IPC or output pipes.
@@ -26,7 +27,8 @@ export function spawnSocketControlledProcess(options: {
     const proc = Bun.spawn({
       cmd: options.cmd,
       cwd: options.cwd,
-      env: { ...options.env, ...control.bootstrapEnv },
+      env: { ...options.env, ...control.bootstrapEnv, ...OWNED_BUN_ENV },
+      detached: process.platform !== "win32",
       stdin: "ignore",
       stdout: 2,
       stderr: 2,

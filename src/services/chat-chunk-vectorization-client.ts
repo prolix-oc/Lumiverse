@@ -1,6 +1,7 @@
 import { uuidv4 } from "../utils/uuid";
 import { join } from "node:path";
 import { bunCmd } from "../utils/bun-cmd";
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../utils/subprocess-supervisor";
 import {
   CHAT_CHUNK_VECTORIZATION_BATCH_TIMEOUT_MS,
   CHAT_CHUNK_VECTORIZATION_FORCE_KILL_GRACE_MS,
@@ -42,31 +43,8 @@ let inflight: PendingBatch | null = null;
 const queue: PendingBatch[] = [];
 let expectedExit = false;
 let shutdownRequested = false;
-let exitWaiters: Array<() => void> = [];
-
-function notifySubprocessExit(): void {
-  const waiters = exitWaiters;
-  exitWaiters = [];
-  for (const wake of waiters) wake();
-}
-
-function waitForSubprocessExit(timeoutMs: number): Promise<void> {
-  if (!subprocess) return Promise.resolve();
-  return new Promise<void>((resolve) => {
-    let done = false;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve();
-    };
-    exitWaiters.push(finish);
-    const timer = setTimeout(finish, Math.max(0, timeoutMs));
-    if (typeof (timer as { unref?: () => void }).unref === "function") {
-      (timer as { unref: () => void }).unref();
-    }
-  });
-}
+let stopped = false;
+let shutdownPromise: Promise<void> | null = null;
 
 function toCancellationError(reason: unknown): Error {
   if (reason instanceof Error) return reason;
@@ -170,7 +148,6 @@ function handleExit(exitCode: number | null, signalCode: number | NodeJS.Signals
   ready = false;
   expectedExit = false;
   shutdownRequested = false;
-  notifySubprocessExit();
   clearStarting(launchError);
   failInflight(launchError);
   if (!wasExpected) {
@@ -218,6 +195,7 @@ function handleMessage(message: SubprocessToHostMessage): void {
 }
 
 function ensureSubprocess(): Promise<void> {
+  if (stopped) return Promise.reject(new Error("Chat chunk vectorization subprocess is shutting down"));
   if (subprocess && ready) return Promise.resolve();
   if (subprocessUnavailableReason) {
     return Promise.reject(createStartupError(subprocessUnavailableReason));
@@ -241,11 +219,11 @@ function ensureSubprocess(): Promise<void> {
     clearStarting(err);
   }, READY_TIMEOUT_MS);
 
-  subprocess = Bun.spawn({
+  const launched = Bun.spawn({
     cmd: bunCmd(runtimePath),
     // The host owns the inference scheduler; child processes must not build a
     // parallel queue. Their embedding batch is leased by the host instead.
-    env: { ...process.env, LUMIVERSE_INFERENCE_SCHEDULER: "child" },
+    env: { ...process.env, ...OWNED_BUN_ENV, LUMIVERSE_INFERENCE_SCHEDULER: "child" },
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
@@ -263,6 +241,8 @@ function ensureSubprocess(): Promise<void> {
       handleExit(exitCode, signalCode, error);
     },
   });
+  subprocess = launched;
+  subprocessSupervisor.track(launched, "chat-chunk-vectorization", { shutdown: () => launched.send({ type: "shutdown" }) });
 
   return starting.finally(() => {
     clearTimeout(launchTimeout);
@@ -302,7 +282,7 @@ function dispatch(item: PendingBatch): void {
 }
 
 function pumpQueue(): void {
-  if (inflight || queue.length === 0) return;
+  if (stopped || inflight || queue.length === 0) return;
   void ensureSubprocess().then(
     () => {
       if (inflight || queue.length === 0 || !ready) return;
@@ -357,6 +337,7 @@ export function processChatChunkVectorizationBatchInSubprocess(
 ): Promise<ChatChunkVectorizationBatchResult> {
   const signal = options?.signal;
   return new Promise((resolve, reject) => {
+    if (stopped) { reject(new Error("Chat chunk vectorization subprocess is shutting down")); return; }
     let settled = false;
     let removeAbortListener = () => {};
 
@@ -392,9 +373,7 @@ export function processChatChunkVectorizationBatchInSubprocess(
             // Stop the child so the embedding work actually ends, and wait for
             // it to exit before the caller's admission lease is released.
             expectedExit = true;
-            const exited = waitForSubprocessExit(
-              CHAT_CHUNK_VECTORIZATION_FORCE_KILL_GRACE_MS + 500,
-            );
+            const exited = proc.exited;
             terminateSubprocess(proc, { forceAfterMs: CHAT_CHUNK_VECTORIZATION_FORCE_KILL_GRACE_MS });
             await exited;
           }
@@ -417,24 +396,20 @@ export function processChatChunkVectorizationBatchInSubprocess(
   });
 }
 
-export function shutdownChatChunkVectorizationSubprocess(): void {
+export function shutdownChatChunkVectorizationSubprocess(): Promise<void> {
+  if (shutdownPromise) return shutdownPromise;
+  stopped = true;
   const shutdownError = new Error("Chat chunk vectorization subprocess is shutting down");
   shutdownRequested = true;
   expectedExit = true;
   rejectQueued(shutdownError);
   failInflight(shutdownError);
+  clearStarting(shutdownError);
   if (!subprocess) {
     shutdownRequested = false;
     expectedExit = false;
-    return;
+    return Promise.resolve();
   }
-  try {
-    subprocess.send({ type: "shutdown" } satisfies HostToSubprocessMessage);
-  } catch {
-    try {
-      subprocess.kill("SIGTERM");
-    } catch {
-      /* noop */
-    }
-  }
+  shutdownPromise = subprocessSupervisor.stop(subprocess, CHAT_CHUNK_VECTORIZATION_FORCE_KILL_GRACE_MS);
+  return shutdownPromise;
 }

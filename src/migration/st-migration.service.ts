@@ -6,6 +6,7 @@ import { LocalFileSystem } from "../file-connections/providers/local";
 import { openFileSystem } from "../file-connections/factory";
 import { applyExternalDeferredImageProcessingStatus, setExternalThumbnailWorkActive } from "../services/images.service";
 import { bunCmd } from "../utils/bun-cmd";
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../utils/subprocess-supervisor";
 import type { HostToStMigration, StMigrationJob, StMigrationToHost } from "./st-ipc";
 import type { MigrationLogger } from "./st-reader";
 import { runStMigrationPipeline } from "./st-runner";
@@ -44,6 +45,7 @@ interface MigrationState {
 export interface IsolatedMigrationChild {
   send: (message: unknown) => void;
   kill: () => void;
+  stop?: () => Promise<void>;
 }
 
 export interface IsolatedSpawnOptions {
@@ -311,7 +313,8 @@ function isStartupError(err: unknown): err is Error {
 }
 
 function defaultIsolatedSpawn(options: IsolatedSpawnOptions): IsolatedMigrationChild {
-  return Bun.spawn(options);
+  const child = subprocessSupervisor.track(Bun.spawn({ ...options, env: { ...options.env, ...OWNED_BUN_ENV } }), "sillytavern-migration");
+  return { send: message => child.send(message), kill: () => { child.kill(); }, stop: () => subprocessSupervisor.stop(child) };
 }
 
 async function runIsolatedMigration(job: StMigrationJob, deps?: IsolatedLaunchDeps): Promise<void> {
@@ -324,6 +327,7 @@ async function runIsolatedMigration(job: StMigrationJob, deps?: IsolatedLaunchDe
   let importedCharacterCount = 0;
   let characterImportAttempted = false;
   let child: IsolatedMigrationChild | null = null;
+  let readyTimer: ReturnType<typeof setTimeout> | undefined;
 
   const settle = async (error?: string) => {
     if (settled) return;
@@ -333,13 +337,14 @@ async function runIsolatedMigration(job: StMigrationJob, deps?: IsolatedLaunchDe
     emitCharacterLibraryChange(state, importedCharacterCount, characterImportAttempted);
     currentMigrationId = null;
     if (child) {
-      try { child.kill(); } catch { /* ignore */ }
+      if (child.stop) await child.stop();
+      else { try { child.kill(); } catch { /* ignore */ } }
     }
   };
 
   try {
     await new Promise<void>((resolve, reject) => {
-      const readyTimer = setTimeout(() => {
+      readyTimer = setTimeout(() => {
         isolatedUnavailableReason = `did not become ready within ${ISOLATED_READY_TIMEOUT_MS}ms`;
         reject(createStartupError(isolatedUnavailableReason));
       }, ISOLATED_READY_TIMEOUT_MS);
@@ -424,7 +429,7 @@ async function runIsolatedMigration(job: StMigrationJob, deps?: IsolatedLaunchDe
       throw err;
     }
     await settle(err instanceof Error ? err.message : String(err));
-  }
+  } finally { clearTimeout(readyTimer); }
 }
 
 export async function startStMigration(

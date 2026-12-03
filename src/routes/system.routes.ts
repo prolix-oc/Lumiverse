@@ -4,6 +4,7 @@ import { join } from "path";
 import { statfsSync } from "node:fs";
 import { env } from "../env";
 import { getGitMetadata } from "../utils/git-metadata";
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 
 const app = new Hono();
 
@@ -59,6 +60,7 @@ app.get("/info", async (c) => {
       ? { total: totalmem(), free: freemem() }
       : { total: 0, free: 0 },
     disk: privileged ? disk : null,
+    subprocesses: privileged ? { parentPid: process.pid, processes: subprocessSupervisor.status } : undefined,
     backend: {
       version: await getBackendVersion(),
       runtime: `Bun ${Bun.version}`,

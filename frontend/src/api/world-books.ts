@@ -27,13 +27,13 @@ export const worldBooksApi = {
     return get<PaginatedResult<WorldBook>>('/world-books', params)
   },
 
-  async listAll() {
+  async listAll(options?: RequestOptions) {
     const pageSize = 200
     const data: WorldBook[] = []
     let offset = 0
     let total = Number.POSITIVE_INFINITY
     while (offset < total) {
-      const page = await get<PaginatedResult<WorldBook>>('/world-books', { limit: pageSize, offset })
+      const page = await get<PaginatedResult<WorldBook>>('/world-books', { limit: pageSize, offset }, options)
       data.push(...page.data)
       total = page.total
       if (page.data.length === 0) break

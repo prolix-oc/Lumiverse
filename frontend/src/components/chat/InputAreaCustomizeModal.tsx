@@ -6,6 +6,7 @@ import {
   GripVertical,
   Home,
   Layers,
+  Library,
   Link2,
   ListChecks,
   MessageSquare,
@@ -69,6 +70,7 @@ export const COMPOSER_ACTION_IDS = [
   'connectionsPicker',
   'altFields',
   'addons',
+  'lorebook',
   'guides',
   'quickReplies',
   'promptVariables',
@@ -107,6 +109,7 @@ export const COMPOSER_ACTION_CATALOG: ComposerActionItem[] = [
   { id: 'connectionsPicker', label: 'Connections Picker', description: 'Open the Waypoints connections picker', icon: Waypoints },
   { id: 'altFields', label: 'Alternate fields', description: 'Bind alternate character fields', icon: Layers },
   { id: 'addons', label: 'Addons', description: 'Persona addons for this chat', icon: IconPlaylistAdd },
+  { id: 'lorebook', label: 'Lorebook', description: 'Search and select lorebooks for this chat', icon: Library, keywords: ['world books', 'world info'] },
   { id: 'guides', label: 'Guides', description: 'Guided generations', icon: Compass },
   { id: 'quickReplies', label: 'Quick replies', description: 'Insert a saved quick reply', icon: MessageSquareQuote },
   { id: 'promptVariables', label: 'Prompt variables', description: 'Configure prompt variables for the active preset', icon: Sliders },
@@ -123,7 +126,7 @@ export const COMPOSER_ACTION_CATALOG: ComposerActionItem[] = [
 
 const DEFAULT_STATE: ComposerActionBarState = {
   order: [...COMPOSER_ACTION_IDS],
-  hidden: ['selectMessages'],
+  hidden: ['selectMessages', 'lorebook'],
 }
 
 export function runComposerSelectMessages(): void {
@@ -202,6 +205,8 @@ function currentExtensionActionCatalog(): ExtensionActionCatalog {
 
 /** Prefix QT catalog ids that would collide with a native composer action. */
 export function toComposerExtraId(qtId: string): string {
+  // The native picker takes over the existing Lorebook drawer shortcut, including its saved position.
+  if (qtId === 'lorebook') return qtId
   return isComposerActionId(qtId) ? `${COMPOSER_QT_PREFIX}${qtId}` : qtId
 }
 
@@ -254,8 +259,6 @@ export function normalizeComposerActionBarState(
   catalog: ExtensionActionCatalog = currentExtensionActionCatalog(),
 ): ComposerActionBarState {
   const source = raw && typeof raw === 'object' ? raw as { order?: unknown; hidden?: unknown } : {}
-  const sourceHasSelectMessages = Array.isArray(source.order)
-    && source.order.some((id) => id === 'selectMessages')
   const seen = new Set<string>()
   const order: string[] = []
   if (Array.isArray(source.order)) {
@@ -265,16 +268,14 @@ export function normalizeComposerActionBarState(
       order.push(id)
     }
   }
+  const hidden = Array.isArray(source.hidden)
+    ? source.hidden.filter((id): id is string => isPersistedActionId(id))
+    : []
   for (const id of COMPOSER_ACTION_IDS) {
     if (seen.has(id)) continue
     seen.add(id)
     order.push(id)
-  }
-  const hidden = Array.isArray(source.hidden)
-    ? source.hidden.filter((id): id is string => isPersistedActionId(id))
-    : []
-  if (!sourceHasSelectMessages && order.includes('selectMessages') && !hidden.includes('selectMessages')) {
-    hidden.push('selectMessages')
+    if (DEFAULT_STATE.hidden.includes(id) && !hidden.includes(id)) hidden.push(id)
   }
   // Canonicalize both arrays together before any membership filter can drop a
   // hidden alias that only exists in its legacy form; the shared normalizer also

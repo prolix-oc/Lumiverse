@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { extname, join } from "path";
@@ -344,10 +345,10 @@ export interface MediaExecutionOptions {
 
 async function runMediaProcess(ffmpeg: string, args: string[], signal?: AbortSignal): Promise<{ ok: boolean; stderr: string }> {
   signal?.throwIfAborted();
-  const proc = Bun.spawn([ffmpeg, ...args], {
+  const proc = subprocessSupervisor.track(Bun.spawn([ffmpeg, ...args], {
     stdout: "ignore",
     stderr: "pipe",
-  });
+  }), "media-conversion");
   const abort = () => { proc.kill("SIGKILL"); };
   signal?.addEventListener("abort", abort, { once: true });
   if (signal?.aborted) abort();

@@ -5,6 +5,21 @@
   padding: 6px;
 }
 
+.scrollPicker {
+  min-height: 0;
+}
+
+.results {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.scope {
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  font-weight: 600;
+}
+
 .row {
   display: flex;
   align-items: center;
@@ -21,6 +36,15 @@
 
 .row:hover:not(.active) {
   background: var(--lumiverse-fill-subtle);
+}
+
+.scrollPicker .row > svg {
+  flex-shrink: 0;
+}
+
+.row:disabled {
+  opacity: 0.65;
+  cursor: progress;
 }
 
 .active {

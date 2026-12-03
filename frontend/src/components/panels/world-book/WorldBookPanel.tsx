@@ -5,7 +5,7 @@ import { Plus, Trash2, Maximize2, ChevronDown, ChevronRight, Upload, Download, G
 import { useStore } from '@/store'
 import useIsMobile from '@/hooks/useIsMobile'
 import { worldBooksApi } from '@/api/world-books'
-import { chatsApi } from '@/api/chats'
+import { chatLorebookIds, setChatLorebookAttached } from '@/lib/chatLorebookAttachments'
 import WorldBookEntriesSection from '@/components/shared/WorldBookEntriesSection'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import ImportWorldBookModal, { type WorldBookImportResult } from '@/components/modals/ImportWorldBookModal'
@@ -190,8 +190,7 @@ export default function WorldBookPanel() {
   // Load books
   const loadBooks = useCallback(async () => {
     try {
-      const res = await worldBooksApi.list({ limit: 1000 })
-      setBooks(res.data)
+      setBooks(await worldBooksApi.listAll())
     } catch {}
   }, [])
 
@@ -486,39 +485,14 @@ export default function WorldBookPanel() {
   }, [selectedBook, t])
 
   // Chat-scoped world books
-  const [chatWorldBookIds, setChatWorldBookIds] = useState<string[]>([])
-  const activeChatMetadata = useStore(s => s.activeChatMetadata)
+  const chatWorldBookIds = useStore(s => chatLorebookIds(s.activeChatMetadata))
 
-  useEffect(() => {
-    if (!activeChatId) {
-      setChatWorldBookIds([])
-      return
+  const handleChatBooksChange = (next: string[]) => {
+    if (!activeChatId) return
+    for (const book of books) {
+      const attached = next.includes(book.id)
+      if (attached !== chatWorldBookIds.includes(book.id)) void setChatLorebookAttached(activeChatId, book, attached)
     }
-    setChatWorldBookIds((activeChatMetadata?.chat_world_book_ids as string[]) ?? [])
-  }, [activeChatId, activeChatMetadata])
-
-  // Atomic partial merge so concurrent server-side writers (post-generation
-  // expression detection, council caching, etc.) can't clobber this change.
-  const setChatBooks = useCallback(
-    (next: string[]) => {
-      setChatWorldBookIds(next)
-      if (activeChatId) chatsApi.patchMetadata(activeChatId, { chat_world_book_ids: next }).catch(() => {})
-    },
-    [activeChatId],
-  )
-
-  const handleChatBooksChange = useCallback(
-    async (next: string[]) => {
-      const allowedAddedIds = await filterWorldBooksForChatContextAttachment(
-        books.filter((book) => next.includes(book.id) && !chatWorldBookIds.includes(book.id)),
-      )
-      setChatBooks(next.filter((id) => chatWorldBookIds.includes(id) || allowedAddedIds.includes(id)))
-    },
-    [books, chatWorldBookIds, setChatBooks],
-  )
-
-  const removeChatBook = (id: string) => {
-    setChatBooks(chatWorldBookIds.filter((x) => x !== id))
   }
 
   const activeChatBooks = books.filter((b) => chatWorldBookIds.includes(b.id))
@@ -881,7 +855,7 @@ export default function WorldBookPanel() {
                   multi
                   value={chatWorldBookIds}
                   ariaLabel={t('worldBookPanel.addChatBooks')}
-                  onChange={(ids) => { void handleChatBooksChange(ids) }}
+                  onChange={handleChatBooksChange}
                   options={bookPickerOptions}
                   triggerLabel={t('worldBookPanel.add')}
                   triggerIcon={<Plus size={11} />}
@@ -911,7 +885,7 @@ export default function WorldBookPanel() {
                     <button
                       type="button"
                       className={styles.chatPillRemove}
-                      onClick={() => removeChatBook(book.id)}
+                      onClick={() => activeChatId && void setChatLorebookAttached(activeChatId, book, false)}
                       title={t('worldBookPanel.removeFromChat')}
                       aria-label={`${t('worldBookPanel.removeFromChat')}: ${book.name}`}
                     >
@@ -934,7 +908,7 @@ export default function WorldBookPanel() {
                   multi
                   value={chatWorldBookIds}
                   ariaLabel={t('worldBookPanel.addChatBooks')}
-                  onChange={(ids) => { void handleChatBooksChange(ids) }}
+                  onChange={handleChatBooksChange}
                   options={bookPickerOptions}
                   triggerLabel={t('worldBookPanel.add')}
                   triggerIcon={<Plus size={11} />}
@@ -964,7 +938,7 @@ export default function WorldBookPanel() {
                     <button
                       type="button"
                       className={styles.chatPillRemove}
-                      onClick={() => removeChatBook(book.id)}
+                      onClick={() => activeChatId && void setChatLorebookAttached(activeChatId, book, false)}
                       title={t('worldBookPanel.removeFromChat')}
                       aria-label={`${t('worldBookPanel.removeFromChat')}: ${book.name}`}
                     >

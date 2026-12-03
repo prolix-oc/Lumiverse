@@ -42,6 +42,7 @@ fn read_output(
 type Reply = Result<Value, String>;
 struct Running {
     child: Arc<Mutex<Child>>,
+    tree: Arc<crate::process_tree::ProcessTree>,
     stdin: ChildStdin,
     token: String,
 }
@@ -325,7 +326,6 @@ pub fn bundled_server_start(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    crate::runner::isolate_process_group(&mut command);
     let logs = Arc::new(Mutex::new(crate::runner::SessionLogs::new(&app)));
     logs.lock().unwrap().write_line(
         crate::runner::LogChannel::Stdout,
@@ -340,7 +340,7 @@ pub fn bundled_server_start(
             &format!("[desktop] Working directory: {}", directory.display()),
         );
     }
-    let mut child = command.spawn().map_err(|error| {
+    let (mut child, tree) = crate::process_tree::ProcessTree::spawn(&mut command).map_err(|error| {
         let message = format!("Could not launch bundled server: {error}");
         logs.lock()
             .unwrap()
@@ -362,6 +362,7 @@ pub fn bundled_server_start(
         .ok_or("Server error output unavailable")?;
     let child = Arc::new(Mutex::new(child));
     *running = Some(Running {
+        tree: Arc::clone(&tree),
         child: child.clone(),
         stdin,
         token: token.clone(),
@@ -429,6 +430,7 @@ pub fn bundled_server_start(
             }
             std::thread::sleep(Duration::from_millis(100));
         };
+        tree.terminate();
         let success = exit.as_ref().is_ok_and(|status| status.success());
         let message = match exit {
             Ok(status) => format!("[desktop] Bundled launcher exited: {status}"),
@@ -570,11 +572,12 @@ pub fn force_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         let deadline = Instant::now() + Duration::from_secs(25);
         while Instant::now() < deadline {
             if matches!(process.child.lock().unwrap().try_wait(), Ok(Some(_))) {
+                process.tree.terminate();
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        crate::runner::kill_tree(&mut process.child.lock().unwrap());
+        crate::runner::kill_tree(&mut process.child.lock().unwrap(), &process.tree);
     }
 }
 

@@ -12,6 +12,7 @@ import {
   desktopBuildEnv,
   dependencyInstallStampIsStale,
   frontendDependencyProbeCmd,
+  frontendBuildDependencyProbeCmd,
   hardSyncRefusalMessage,
   inspectDependencyTree,
   packageInstallInputsChanged,
@@ -190,8 +191,8 @@ test("validates backend and frontend dependencies with the same Termux runtime w
 
   const frontendProbe = frontendDependencyProbeCmd(env);
   expect(frontendProbe.slice(0, 2)).toEqual(["grun", env.LUMIVERSE_BUN_PATH]);
-  expect(frontendProbe.at(-1)).toContain("import('@better-auth/oauth-provider/client')");
-  expect(frontendProbe.at(-1)).not.toMatch(/\s/);
+  expect(frontendProbe.at(-2)).toEndWith("frontend-dependency-probe.mjs");
+  expect(frontendProbe.at(-1)).toBe("auth");
 });
 
 test("Better Auth validation detects a missing exported core subpath", () => {
@@ -277,6 +278,46 @@ test("frontend dependency validation detects a missing transitive Better Auth mo
   expect(runProbe().exitCode).toBe(0);
   rmSync(globalPath);
   expect(runProbe().exitCode).not.toBe(0);
+});
+
+test("frontend build validation detects missing nested Workbox dependencies even when direct packages exist", () => {
+  const dir = makeTempDir();
+  installEsmPackage(dir, "vite", "export const build = () => {};\n");
+  installEsmPackage(dir, "vite-plugin-pwa", "export const VitePWA = () => [];\n");
+  // Workbox may be nested under the plugin; root-level resolution must not be
+  // required. Its own dependencies must resolve from Workbox's package scope.
+  const pluginDir = join(dir, "node_modules", "vite-plugin-pwa");
+  installEsmPackage(pluginDir, "workbox-build", "import { betterAjvErrors } from '@apideck/better-ajv-errors'; export { betterAjvErrors };\n");
+  const workboxDir = join(pluginDir, "node_modules", "workbox-build");
+  installEsmPackage(workboxDir, "@apideck/better-ajv-errors", "export const betterAjvErrors = () => [];\n");
+  const runProbe = () => Bun.spawnSync({ cmd: frontendBuildDependencyProbeCmd({}), cwd: dir, stdout: "pipe", stderr: "pipe" });
+
+  expect(runProbe().exitCode).toBe(0);
+  rmSync(join(workboxDir, "node_modules", "@apideck", "better-ajv-errors", "index.js"));
+  const missing = runProbe();
+  expect(missing.exitCode).not.toBe(0);
+  expect(missing.stderr.toString()).toContain("@apideck/better-ajv-errors");
+});
+
+test("frontend build validation imports Vite and the PWA plugin, including their transitive modules", () => {
+  const dir = makeTempDir();
+  installEsmPackage(dir, "vite", "import './missing-native-loader.js';\n");
+  installEsmPackage(dir, "vite-plugin-pwa", "export {};\n");
+  installEsmPackage(dir, "workbox-build", "export {};\n");
+  const result = Bun.spawnSync({ cmd: frontendBuildDependencyProbeCmd({}), cwd: dir, stdout: "pipe", stderr: "pipe" });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("missing-native-loader.js");
+});
+
+test("frontend build probes use Vite's Node runtime on Termux and the selected Bun elsewhere", () => {
+  for (const env of [{ LUMIVERSE_IS_TERMUX: "true" }, { LUMIVERSE_IS_PROOT: "true" }]) {
+    const probe = frontendBuildDependencyProbeCmd(env, "/termux/bin/node");
+    expect(probe[0]).toBe("/termux/bin/node");
+    expect(probe[1]).toBe("--experimental-import-meta-resolve");
+    expect(probe[2]).toEndWith("frontend-dependency-probe.mjs");
+    expect(probe.at(-1)).toBe("build");
+  }
+  expect(frontendBuildDependencyProbeCmd({ LUMIVERSE_BUN_EXECUTABLE: "C:\\Lumiverse\\bun.exe" })[0]).toBe("C:\\Lumiverse\\bun.exe");
 });
 
 test("uses a longer install timeout only on Termux-like runtimes", () => {

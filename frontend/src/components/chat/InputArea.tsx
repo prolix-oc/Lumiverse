@@ -1,7 +1,7 @@
-import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect, Fragment, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
+import { useState, useCallback, useMemo, useRef, useEffect, useLayoutEffect, Fragment, lazy, Suspense, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
-import { Send, RotateCw, CornerDownLeft, Square, FilePlus, Eye, UserCircle, Compass, MessageSquareQuote, Wrench, UsersRound, UserPlus, Settings2, Home, MoreHorizontal, FolderOpen, Paperclip, X, StickyNote, Crown, ScrollText, MessageSquare, BrainCircuit, Drama, Layers, FileText, Braces, Globe, Plus, Mic, Link2, LoaderCircle, Sliders, SlidersHorizontal, Search, ListChecks, Waypoints } from 'lucide-react'
+import { Send, RotateCw, CornerDownLeft, Square, FilePlus, Eye, UserCircle, Compass, MessageSquareQuote, Wrench, UsersRound, UserPlus, Settings2, Home, MoreHorizontal, FolderOpen, Paperclip, X, StickyNote, Crown, ScrollText, MessageSquare, BrainCircuit, Drama, Layers, Library, FileText, Braces, Globe, Plus, Mic, Link2, LoaderCircle, Sliders, SlidersHorizontal, Search, ListChecks, Waypoints } from 'lucide-react'
 import { IconPlaylistAdd } from '@tabler/icons-react'
 import { useStore } from '@/store'
 import { sendConfirmedRoomMessage } from '@/ws/confirmedRoomMessage'
@@ -122,6 +122,11 @@ interface InputAreaProps {
   onOpenChatFind?: () => void
 }
 
+type ComposerPopover = 'guides' | 'quick' | 'persona' | 'tools' | 'extras' | 'altFields' | 'addons'
+  | 'databank' | 'groupMember' | 'connections' | 'lorebook'
+
+const LorebookQuickPicker = lazy(() => import('./LorebookQuickPicker'))
+
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform)
 const TEXTAREA_MAX_HEIGHT = 180
 const STT_VISUALIZER_BARS = 18
@@ -199,12 +204,12 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
   const enableToolbarIconReorder = useStore((state) => readProductivityFeature(state, 'enableToolbarIconReorder'))
   const showComposerCustomizeGear = useStore((state) => readProductivityFeature(state, 'showComposerCustomizeGear'))
   const hasLumiverseSuite = useStore((state) => hasEnabledFrontendExtension(state.extensions, 'lumiverse_suite'))
-  const [openPopover, setOpenPopover] = useState<null | 'guides' | 'quick' | 'persona' | 'tools' | 'extras' | 'altFields' | 'addons' | 'databank' | 'groupMember' | 'connections'>(null)
+  const [openPopover, setOpenPopover] = useState<ComposerPopover | null>(null)
   const openPopoverRef = useRef(openPopover)
   useEffect(() => {
     openPopoverRef.current = openPopover
   }, [openPopover])
-  const [renderPopover, setRenderPopover] = useState<null | 'guides' | 'quick' | 'persona' | 'tools' | 'extras' | 'altFields' | 'addons' | 'databank' | 'groupMember' | 'connections'>(null)
+  const [renderPopover, setRenderPopover] = useState<ComposerPopover | null>(null)
   const [popoverClosing, setPopoverClosing] = useState(false)
   const [personaSearch, setPersonaSearch] = useState('')
   const [personaList, setPersonaList] = useState<Array<{
@@ -3222,6 +3227,18 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
               <Link2 size={14} />
             </button>
           ),
+          lorebook: (
+            <button
+              type="button"
+              className={clsx(styles.actionBtn, openPopover === 'lorebook' && styles.actionBtnActive)}
+              onClick={() => setOpenPopover((p) => p === 'lorebook' ? null : 'lorebook')}
+              title={t('quickMenu.chatLorebooks')}
+              aria-label={t('quickMenu.chatLorebooks')}
+              aria-expanded={openPopover === 'lorebook'}
+            >
+              <Library size={14} />
+            </button>
+          ),
           connectionsPicker: hasLumiverseSuite ? (() => {
             const picker = qtActionById.get('lumiverse_suite.connections_picker.open')
             return (
@@ -3574,6 +3591,18 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
                 setOpenPopover(null)
                 useStore.getState().openDrawer('connections')
               }}>{t('quickMenu.manageConnections')}</button>
+            </div>
+          )}
+
+          {renderPopover === 'lorebook' && (
+            <div className={clsx(styles.popover, styles.lorebookPopover, popoverClosing && styles.popoverClosing)}>
+              <Suspense fallback={<div role="status" className={styles.popEmpty}>{t('common:actions.loading')}</div>}>
+                <LorebookQuickPicker chatId={chatId} />
+              </Suspense>
+              <button type="button" className={styles.popLink} onClick={() => {
+                setOpenPopover(null)
+                useStore.getState().openDrawer('lorebook')
+              }}>{t('quickMenu.manageLorebooks')}</button>
             </div>
           )}
 

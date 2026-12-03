@@ -208,12 +208,24 @@ export function backendDependencyProbeCmd(
   return bunRuntimeCmd(["-e", BACKEND_DEPENDENCY_PROBE], env);
 }
 
-const FRONTEND_DEPENDENCY_PROBE = "await(import('@better-auth/oauth-provider/client'))";
+const FRONTEND_DEPENDENCY_PROBE = join(import.meta.dir, "../frontend-dependency-probe.mjs");
 
 export function frontendDependencyProbeCmd(
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  return bunRuntimeCmd(["-e", FRONTEND_DEPENDENCY_PROBE], env);
+  return bunRuntimeCmd(["--no-env-file", "--no-install", FRONTEND_DEPENDENCY_PROBE, "auth"], env);
+}
+
+export function frontendBuildDependencyProbeCmd(
+  env: Record<string, string | undefined> = process.env,
+  nodeExecutable: string = Bun.which("node") ?? "node",
+): string[] {
+  // Match resolveViteRuntime in frontend/scripts/build-frontend.ts: native
+  // Termux's Node reports Android correctly when loading the build bindings.
+  if (env.LUMIVERSE_IS_TERMUX === "true" || env.LUMIVERSE_IS_PROOT === "true") {
+    return [nodeExecutable, "--experimental-import-meta-resolve", FRONTEND_DEPENDENCY_PROBE, "build"];
+  }
+  return bunRuntimeCmd(["--no-env-file", "--no-install", FRONTEND_DEPENDENCY_PROBE, "build"], env);
 }
 
 export function bunInstallTimeoutMs(
@@ -895,6 +907,11 @@ async function verifyFrontendDependencies(dir: string): Promise<void> {
       cwd: dir,
       timeoutMs: 60_000,
       label: "frontend dependency validation",
+    });
+    await runCommandOrThrow(frontendBuildDependencyProbeCmd(), {
+      cwd: dir,
+      timeoutMs: 60_000,
+      label: "frontend build dependency validation",
     });
   } catch (error) {
     throw new DependencyValidationError("frontend", errorMessage(error));

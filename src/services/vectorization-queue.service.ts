@@ -558,6 +558,6 @@ export function stopWorldBookVectorizationSweep(): void {
   }
 }
 
-export function stopChatChunkVectorizationWorker(): void {
-  shutdownChatChunkVectorizationSubprocess();
+export function stopChatChunkVectorizationWorker(): Promise<void> {
+  return shutdownChatChunkVectorizationSubprocess();
 }

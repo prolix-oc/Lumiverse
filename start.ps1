@@ -460,11 +460,11 @@ function Test-DependencyLoad {
 
     if ($Name -eq "backend") {
         $probeScript = "await import('better-auth'); await import('@better-auth/oauth-provider'); await import('./src/services/databank/web-page-parser.ts'); await import('./src/utils/remote-image-page.ts')"
+        $probeArgs = @("-e", $probeScript)
     } elseif ($Name -eq "frontend") {
-        # Exercise the browser-facing import that reaches Better Auth's
-        # transitive core files. A package.json-only check misses partial
-        # package extraction such as a missing dist/context/global.mjs.
-        $probeScript = "await import('@better-auth/oauth-provider/client')"
+        # Share the runner's complete auth/build probe so missing Workbox/AJV
+        # files trigger a clean reinstall here too, before the Vite build.
+        $probeArgs = @("--no-env-file", "--no-install", (Join-Path $BackendDir "scripts\frontend-dependency-probe.mjs"), "all")
     } else {
         return [pscustomobject]@{ Success = $true; Output = "" }
     }
@@ -475,7 +475,7 @@ function Test-DependencyLoad {
         # PowerShell 5 promotes redirected native stderr to error records. Keep
         # collecting it for the diagnostic, but judge success by the exit code.
         $ErrorActionPreference = "Continue"
-        $output = (& bun -e $probeScript 2>&1 | Out-String).Trim()
+        $output = (& bun @probeArgs 2>&1 | Out-String).Trim()
         $exitCode = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -532,7 +532,13 @@ function Build-Frontend {
 
     Write-Info "Building frontend..."
     Push-Location $FrontendPath
-    try { & bun run build } finally { Pop-Location }
+    try {
+        & bun run build
+        $exitCode = $LASTEXITCODE
+    } finally { Pop-Location }
+    if ($exitCode -ne 0) {
+        throw "Frontend build failed with exit code $exitCode"
+    }
 
     $distDir = Join-Path $FrontendPath "dist"
     Write-Ok "Frontend built -> $distDir"

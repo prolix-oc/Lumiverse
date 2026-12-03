@@ -1,5 +1,5 @@
 import { initIdentity } from "../crypto/init";
-import { initDatabase } from "../db/connection";
+import { closeDatabase, initDatabase } from "../db/connection";
 import { createChatChunkVectorizationBatchTimeoutError } from "./chat-chunk-vectorization-timeouts";
 import {
   processChatChunkVectorizationBatch,
@@ -97,6 +97,7 @@ if (typeof process.send !== "function") {
 process.on("message", (message) => {
   handleMessage(message as HostToSubprocessMessage);
 });
+process.once("disconnect", () => { closeDatabase(); process.exit(0); });
 
 void ensureInitialized().then(
   () => send({ type: "ready" }),

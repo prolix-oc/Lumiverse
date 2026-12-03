@@ -275,6 +275,10 @@
   animation: popover-fade-out 200ms cubic-bezier(0.4, 0, 0.2, 1) both;
 }
 
+.lorebookPopover {
+  overflow: hidden;
+}
+
 @keyframes popover-fade {
   from {
     opacity: 0;

@@ -38,7 +38,9 @@ function request(role: string) {
 test.each(["owner", "admin"])("%s diagnostics report the filesystem containing DATA_DIR", async (role) => {
   const response = await request(role);
   expect(response.status).toBe(200);
-  expect((await response.json()).disk).toEqual({ total: 4096000, used: 1024000 });
+  const info = await response.json();
+  expect(info.disk).toEqual({ total: 4096000, used: 1024000 });
+  expect(info.subprocesses).toEqual({ parentPid: process.pid, processes: [] });
   expect(statfs).toHaveBeenCalledWith("/srv/Lumiverse/data");
   expect(statfs).not.toHaveBeenCalledWith("/");
 });
@@ -55,7 +57,9 @@ test("diagnostics stay available when the data filesystem cannot be queried", as
 test("ordinary users do not receive disk or other operator diagnostics", async () => {
   const response = await request("user");
   expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({
+  const info = await response.json();
+  expect(info).not.toHaveProperty("subprocesses");
+  expect(info).toMatchObject({
     disk: null,
     os: { release: "", hostname: "" },
     cpu: { model: "", cores: 0 },

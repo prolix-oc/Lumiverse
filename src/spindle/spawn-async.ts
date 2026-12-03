@@ -1,3 +1,5 @@
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../utils/subprocess-supervisor";
+import { ownSubprocessTree } from "../utils/subprocess-tree";
 /**
  * Async wrapper around Bun.spawn() that mirrors the Bun.spawnSync result
  * shape ({ exitCode, stdout, stderr }) but does NOT block the event loop
@@ -99,15 +101,17 @@ export async function spawnAsync(
   // Bun enforces this deadline in its subprocess implementation. This is
   // important for network commands such as `git pull`: a JS-side abort can
   // leave a stalled child alive on older Bun releases.
-  const proc = Bun.spawn({
+  const proc = subprocessSupervisor.track(Bun.spawn({
     cmd,
     cwd: opts.cwd,
-    env: opts.env,
+    env: { ...(opts.env ?? process.env), ...OWNED_BUN_ENV },
+    detached: process.platform !== "win32",
     stdin: "ignore",
     stdout: opts.ignoreStdout ? "ignore" : "pipe",
     stderr: "pipe",
     ...(timeoutMs !== null ? { timeout: timeoutMs } : {}),
-  });
+  }), "extension-command");
+  const tree = ownSubprocessTree(proc);
 
   // Bun's `killed` property means that the process has exited, not that its
   // native timeout killed it. A timeout is instead a signal termination that
@@ -126,7 +130,7 @@ export async function spawnAsync(
     const stderr = startStreamDrain(
       proc.stderr as ReadableStream<Uint8Array> | null
     );
-    const exitCode = await proc.exited;
+    const exitCode = await tree.exited;
 
     if (didTimeOut()) {
       // Killing the direct child does not guarantee that its descendants have
@@ -163,5 +167,8 @@ export async function spawnAsync(
       stderr,
       timedOut,
     };
+  } finally {
+    tree.kill("SIGKILL");
+    await tree.exited;
   }
 }

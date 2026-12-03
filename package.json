@@ -58,6 +58,7 @@
     "sharp": "0.35.5"
   },
   "scripts": {
+    "preview:year-in-review": "bun run scripts/preview-year-in-review.ts",
     "test": "bun test --isolate",
     "test:parallel": "bun test --parallel=4",
     "test:changed": "bun test --isolate --changed",

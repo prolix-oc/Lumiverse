@@ -346,7 +346,6 @@
 }
 
 .dockResizeHandle {
-  composes: resizeHandle from '../../panels/ViewportDrawer.module.css';
   left: 0;
 }
 

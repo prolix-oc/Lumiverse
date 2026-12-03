@@ -116,6 +116,9 @@
     "clearOneShotPersona": "チャットのペルソナをクリア",
     "noPersonas": "利用可能なペルソナはありません。",
     "manageChats": "チャットを管理",
+    "chatLorebooks": "このチャットのロアブック",
+    "manageLorebooks": "ロアブックを管理",
+    "failedLoadLorebooks": "ロアブックを読み込めませんでした。",
     "manageConnections": "接続を管理",
     "noConnections": "利用可能な接続はありません。",
     "groupSettings": "グループ設定",
@@ -227,6 +230,7 @@
     "failedRecompileMemories": "メモリの再コンパイルに失敗しました",
     "chatDocuments": "チャットドキュメント",
     "chatDocumentsNamed": "{{name}}チャット",
+    "failedSaveChatLorebook": "このチャットへの「{{name}}」の紐付けを変更できませんでした。",
     "failedSaveChatPersona": "このチャットのペルソナを保存できませんでした"
   },
   "addGroupMember": {

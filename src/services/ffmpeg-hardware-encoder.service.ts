@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import type { NormalizedVideoCodec } from "./silent-video.service";
 
 export type HardwareEncoderBackend = "videotoolbox" | "nvenc" | "qsv" | "amf" | "mediafoundation";
@@ -96,10 +97,10 @@ async function listVideoEncoders(ffmpeg: string): Promise<Set<string>> {
   if (!pending) {
     pending = (async () => {
       try {
-        const proc = Bun.spawn([ffmpeg, "-hide_banner", "-encoders"], {
+        const proc = subprocessSupervisor.track(Bun.spawn([ffmpeg, "-hide_banner", "-encoders"], {
           stdout: "pipe",
           stderr: "ignore",
-        });
+        }), "ffmpeg-encoder-probe");
         const stdout = proc.stdout ? await Bun.readableStreamToText(proc.stdout as ReadableStream) : "";
         if (await proc.exited !== 0) return new Set<string>();
         const names = new Set<string>();
@@ -119,7 +120,7 @@ async function listVideoEncoders(ffmpeg: string): Promise<Set<string>> {
 
 async function smokeTestEncoder(ffmpeg: string, candidate: HardwareVideoEncoder): Promise<boolean> {
   try {
-    const proc = Bun.spawn([
+    const proc = subprocessSupervisor.track(Bun.spawn([
       ffmpeg,
       "-hide_banner",
       "-loglevel", "error",
@@ -134,7 +135,7 @@ async function smokeTestEncoder(ffmpeg: string, candidate: HardwareVideoEncoder)
     ], {
       stdout: "ignore",
       stderr: "ignore",
-    });
+    }), "ffmpeg-encoder-probe");
     return await proc.exited === 0;
   } catch {
     return false;

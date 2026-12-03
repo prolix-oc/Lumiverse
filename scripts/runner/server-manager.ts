@@ -277,7 +277,9 @@ export async function stopServer(): Promise<void> {
 
   // Graceful: SIGTERM triggers src/index.ts gracefulShutdown() (MCP,
   // extensions, DB close).
-  try { proc.kill("SIGTERM"); } catch { /* already dead */ }
+  if (!instance.control?.send({ type: "runner-shutdown" })) {
+    try { proc.kill("SIGTERM"); } catch { /* already dead */ }
+  }
 
   // Escalation: if the shutdown hooks hang (wedged extension worker,
   // blocked MCP disconnect, stuck WAL close), SIGKILL after the grace

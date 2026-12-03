@@ -5,6 +5,7 @@ import { join, resolve } from "path";
 import { env } from "../env";
 import { bunCmd } from "../utils/bun-cmd";
 import { encodeSubprocessMessage, readSubprocessMessages } from "../utils/subprocess-messages";
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../utils/subprocess-supervisor";
 
 export type RuntimeTransportMode = "worker" | "process" | "sandbox";
 
@@ -170,7 +171,7 @@ function createSubprocessTransport(
   let outputDrained: Promise<void> = Promise.resolve();
   const launch = {
     cmd,
-    env: buildRestrictedEnv(),
+    env: { ...buildRestrictedEnv(), ...OWNED_BUN_ENV },
     stderr: "inherit" as const,
     onExit(_subprocess: ReturnType<typeof Bun.spawn>, exitCode: number | null, signalCode: number | null, error?: Error) {
       if (pipes) void outputDrained.then(() => opts.onExit(exitCode, signalCode, error));
@@ -180,6 +181,7 @@ function createSubprocessTransport(
   const proc = pipes
     ? Bun.spawn({ ...launch, stdin: "pipe", stdout: "pipe" })
     : Bun.spawn({ ...launch, stdin: "ignore", stdout: "inherit", serialization: "advanced", ipc: opts.onMessage });
+  subprocessSupervisor.track(proc, "spindle-runtime", { owner: opts.extensionIdentifier });
   if (pipes) {
     outputDrained = readSubprocessMessages(proc.stdout as ReadableStream<Uint8Array>, opts.onMessage).catch((error) => {
       opts.onError(`Extension transport failed: ${String(error)}`);

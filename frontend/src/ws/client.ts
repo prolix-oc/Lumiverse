@@ -4,6 +4,7 @@ import { uuidv4 } from '@/lib/uuid'
 import { EventType } from './events'
 import { BASE_URL } from '@/api/client'
 import { frontendSessionId } from '@/lib/frontend-session'
+import { recordConnectionDiagnostic } from '@/lib/connectionDiagnostics'
 import { getIOSAppState, subscribeIOSAppState, type IOSAppState } from '@/lib/ios-app-state'
 import {
   getDesktopPresence,
@@ -63,7 +64,7 @@ export function shouldUseHeartbeatWorker(platform: MobilePlatform = navigator): 
 
 type HeartbeatWorkerMessage =
   | { type: 'ping'; generation: number; timeoutMs: number; resumeProof?: boolean }
-  | { type: 'timeout'; generation: number }
+  | { type: 'timeout'; generation: number; probeId: number }
 
 export class WebSocketClient {
   private ws: WebSocket | null = null
@@ -74,6 +75,8 @@ export class WebSocketClient {
   private heartbeatWorker: Worker | null = null
   private heartbeatWorkerUnavailable = false
   private heartbeatGeneration = 0
+  private heartbeatProbeSequence = 0
+  private pendingHeartbeatProbe: number | null = null
   private fallbackPingTimer: ReturnType<typeof setInterval> | null = null
   private fallbackPongWatchdog: ReturnType<typeof setTimeout> | null = null
   private url: string
@@ -273,6 +276,12 @@ export class WebSocketClient {
   }
 
   private emit(event: string, payload: any, metadata?: EventMetadata) {
+    // Record transitions only; pings and streamed message content stay out of
+    // the durable report so diagnostics add no periodic storage work.
+    if (event === WS_OPEN) recordConnectionDiagnostic('open')
+    else if (event === WS_CLOSE) recordConnectionDiagnostic('close', payload)
+    else if (event === WS_AUTH_ERROR) recordConnectionDiagnostic('auth-error')
+    else if (event === EventType.CONNECTED && payload?.role) recordConnectionDiagnostic('authenticated')
     if (event === EventType.CONNECTED || /(?:CHANGED|DELETED|EDITED|CREATED|UPDATED|MESSAGE_SENT|GENERATION_ENDED)$/.test(event)) invalidateSharedReads()
     this.handlers.get(event)?.forEach(handler => {
       try {
@@ -301,6 +310,7 @@ export class WebSocketClient {
 
   private stopPing() {
     const generation = ++this.heartbeatGeneration
+    this.pendingHeartbeatProbe = null
     this.heartbeatWorker?.postMessage({ type: 'stop', generation })
     if (this.fallbackPingTimer) {
       clearInterval(this.fallbackPingTimer)
@@ -330,6 +340,7 @@ export class WebSocketClient {
       const id = resumeProof ? uuidv4() : undefined
       if (id) this.resumeProbeId = id
       this.ws.send(JSON.stringify({ type: 'ping', ...(id ? { id } : {}) }))
+      this.pendingHeartbeatProbe = ++this.heartbeatProbeSequence
       return true
     } catch {
       return false
@@ -354,10 +365,11 @@ export class WebSocketClient {
               type: 'arm',
               generation: message.generation,
               timeoutMs: message.timeoutMs,
+              probeId: this.pendingHeartbeatProbe,
             })
           }
         } else if (message.type === 'timeout') {
-          this.handleHeartbeatTimeout(message.generation)
+          this.handleHeartbeatTimeout(message.generation, message.probeId)
         }
       }
       worker.onerror = (event) => {
@@ -388,9 +400,11 @@ export class WebSocketClient {
 
   private armFallbackPongWatchdog(generation: number, timeoutMs: number): void {
     this.clearFallbackPongWatchdog()
+    const probeId = this.pendingHeartbeatProbe
+    if (probeId === null) return
     this.fallbackPongWatchdog = setTimeout(() => {
       this.fallbackPongWatchdog = null
-      this.handleHeartbeatTimeout(generation)
+      this.handleHeartbeatTimeout(generation, probeId)
     }, timeoutMs)
   }
 
@@ -403,6 +417,7 @@ export class WebSocketClient {
 
   private ackHeartbeat(): void {
     this.reconnectAttempts = 0
+    this.pendingHeartbeatProbe = null
     this.clearFallbackPongWatchdog()
     this.heartbeatWorker?.postMessage({
       type: 'ack',
@@ -410,8 +425,11 @@ export class WebSocketClient {
     })
   }
 
-  private handleHeartbeatTimeout(generation: number): void {
+  private handleHeartbeatTimeout(generation: number, probeId: number): void {
     if (generation !== this.heartbeatGeneration) return
+    // Worker messages can queue while the page is busy. A pong may already
+    // have cleared this probe, or a newer ping may now own the deadline.
+    if (probeId !== this.pendingHeartbeatProbe) return
     // A deadline created before a PWA/tab suspension is not evidence of a
     // dead server. Lifecycle handlers invalidate timers before suspension,
     // but this guard also covers an already-queued worker message on resume.

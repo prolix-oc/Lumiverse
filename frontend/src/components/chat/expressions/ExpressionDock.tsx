@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEventHandler, type PointerEvent, type ReactNode } from 'react'
 import { MIN_EXPRESSION_DOCK_PERCENT } from '@/types/expressions'
+import drawerStyles from '../../panels/ViewportDrawer.module.css'
 import styles from './ExpressionDisplay.module.css'
 
 interface ExpressionDockProps {
@@ -121,7 +122,7 @@ export default function ExpressionDock({
         {children}
       </div>
       <div
-        className={styles.dockResizeHandle}
+        className={`${drawerStyles.resizeHandle} ${styles.dockResizeHandle}`}
         role="separator"
         tabIndex={0}
         aria-label={resizeLabel}

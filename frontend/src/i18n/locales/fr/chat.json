@@ -116,6 +116,9 @@
     "clearOneShotPersona": "Effacer la persona du chat",
     "noPersonas": "Aucun personnage disponible.",
     "manageChats": "Gérer les discussions",
+    "chatLorebooks": "Livres de lore de cette discussion",
+    "manageLorebooks": "Gérer les livres de lore",
+    "failedLoadLorebooks": "Impossible de charger les livres de lore.",
     "manageConnections": "Gérer les connexions",
     "noConnections": "Aucune connexion disponible.",
     "groupSettings": "Paramètres de groupe",
@@ -228,6 +231,7 @@
     "failedRecompileMemories": "Échec de la recompilation des souvenirs",
     "chatDocuments": "Documents de discussion",
     "chatDocumentsNamed": "{{name}} Bavarder",
+    "failedSaveChatLorebook": "Impossible de modifier le rattachement de « {{name}} » à cette discussion.",
     "failedSaveChatPersona": "Impossible d’enregistrer la persona pour ce chat"
   },
   "addGroupMember": {

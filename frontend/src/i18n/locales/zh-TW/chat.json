@@ -116,6 +116,9 @@
     "clearOneShotPersona": "清除此聊天的人設",
     "noPersonas": "暫無可用人設。",
     "manageChats": "管理聊天",
+    "chatLorebooks": "此聊天的世界書",
+    "manageLorebooks": "管理世界書",
+    "failedLoadLorebooks": "無法載入世界書。",
     "manageConnections": "管理連接",
     "noConnections": "暫無可用連接。",
     "groupSettings": "群組設置",
@@ -227,6 +230,7 @@
     "failedRecompileMemories": "重新編譯記憶失敗",
     "chatDocuments": "聊天文檔",
     "chatDocumentsNamed": "{{name}} 聊天",
+    "failedSaveChatLorebook": "無法更新「{{name}}」與此聊天的關聯。",
     "failedSaveChatPersona": "無法儲存此聊天的人設"
   },
   "addGroupMember": {

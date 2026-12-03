@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeAll, describe, expect, mock, spyOn, test } from 'bun:test'
 import { act, createElement, useState } from 'react'
 import type { Root } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
@@ -35,6 +35,7 @@ beforeAll(async () => {
 })
 afterEach(() => {
   act(() => root?.unmount())
+  mock.restore()
   host?.remove()
   root = null
   host = null
@@ -110,6 +111,41 @@ describe('SearchableSelect screen reader and keyboard behavior', () => {
   })
 
   for (const portal of [false, true]) {
+    test(`can open searchable multiselects on an option without focusing search (portal=${portal})`, async () => {
+      const focus = spyOn(dom.window.HTMLElement.prototype, 'focus')
+      const trigger = await renderPicker({ portal, forceSearch: true, autoFocusSearch: false })
+      const input = document.querySelector<HTMLInputElement>('input')!
+      expect(document.activeElement === option('Alpha')).toBe(true)
+      expect(focus.mock.calls.at(-1)).toEqual([{ preventScroll: true }])
+      focus.mockRestore()
+
+      press(option('Alpha'), 'ArrowDown')
+      expect(document.activeElement === option('Beta')).toBe(true)
+      act(() => option('Beta').click())
+      expect(option('Beta').getAttribute('aria-selected')).toBe('true')
+      expect(document.querySelector('[role="listbox"]')).not.toBeNull()
+
+      // Search remains available when explicitly focused.
+      act(() => {
+        input.focus()
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'beta')
+        input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+      })
+      expect(document.activeElement === input).toBe(true)
+      expect(document.querySelectorAll('[role="option"]').length).toBe(1)
+      press(input, 'Escape')
+      expect(input.value).toBe('')
+      expect(document.querySelector('[role="listbox"]')).not.toBeNull()
+      press(input, 'Escape')
+      expect(document.activeElement === trigger).toBe(true)
+      expect(document.querySelector('[role="listbox"]')).toBeNull()
+
+      // Reopening starts on the selected option, without opening an editor.
+      act(() => trigger.click())
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 40)) })
+      expect(document.activeElement === option('Beta')).toBe(true)
+    })
+
     test(`names the list, exposes groups, and moves option focus (portal=${portal})`, async () => {
       const trigger = await renderPicker({ portal })
       const list = document.querySelector('[role="listbox"]')!

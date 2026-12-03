@@ -5248,3 +5248,12 @@ export async function removeGroupMemberAsync(userId: string, chatId: string, cha
   const result = await executeDatabaseOperation<ChatUpdateResult | null>({ kind: "chat-mutation", mutation: { action: "remove-group-member", userId, id: chatId, characterId } });
   return finishChatUpdate(userId, chatId, result);
 }
+
+export async function setWorldBookAttachmentAsync(userId: string, chatId: string, bookId: string, attached: boolean) {
+  const result = await executeDatabaseOperation<ChatUpdateResult | null>({
+    kind: "chat-mutation", mutation: { action: "set-world-book-attachment", userId, id: chatId, bookId, attached },
+  });
+  if (!result) return null;
+  finishChatUpdate(userId, chatId, result);
+  return { chat: result.after, changed: result.changed };
+}

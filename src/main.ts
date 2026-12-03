@@ -19,7 +19,8 @@ import {
   stopExtensionUpdateMonitor,
 } from "./spindle/update-check.service";
 import { onRunnerDisconnect, onRunnerMessage, runnerChannelAvailable, sendRunnerMessage } from "./services/runner-channel";
-import { scheduleLanceDbStartupMaintenance } from "./services/lancedb-maintenance-supervisor";
+import { scheduleLanceDbStartupMaintenance, stopLanceDbMaintenance } from "./services/lancedb-maintenance-supervisor";
+import { subprocessSupervisor } from "./utils/subprocess-supervisor";
 
 // TLS terminates at Bun, before Hono receives a Request. Resolve and validate
 // certificate material before performing the rest of the (potentially lengthy)
@@ -416,6 +417,7 @@ let shutdownInProgress = false;
 async function gracefulShutdown(signal: string) {
   if (shutdownInProgress) return;
   shutdownInProgress = true;
+  subprocessSupervisor.beginShutdown();
   console.log(`[Shutdown] Received ${signal}, shutting down...`);
   const { interruptActiveImports } = await import("./services/user-data/import.service");
   interruptActiveImports();
@@ -461,7 +463,7 @@ async function gracefulShutdown(signal: string) {
   stopPkceSweep();
   stopIllarinSweeps();
   stopAllDeliveryWorkers();
-  stopChatChunkVectorizationWorker();
+  await Promise.all([stopChatChunkVectorizationWorker(), stopLanceDbMaintenance()]);
   stopQueryCacheCleanup();
   stopWorldBookVectorizationSweep();
   stopVersionCheckCleanup();
@@ -492,6 +494,7 @@ async function gracefulShutdown(signal: string) {
   // 7.5 Stop maintenance and its subprocess before closing SQLite.
   stopAutomaticDatabaseMaintenance();
   await stopDatabaseExecution();
+  await subprocessSupervisor.shutdown();
   const { stopDiskMonitor } = await import("./services/disk-monitor.service");
   stopDiskMonitor();
   const { stopSmartctlMonitor } = await import("./services/smartctl.service");
@@ -517,4 +520,11 @@ if (process.env.LUMIVERSE_BUNDLE_READY_TOKEN && runnerChannelAvailable) {
   const ready = { type: "bundle-ready", token: process.env.LUMIVERSE_BUNDLE_READY_TOKEN };
   sendRunnerMessage(ready);
   onRunnerDisconnect(() => { void gracefulShutdown("launcher disconnected"); });
+}
+// The checkout runner uses the private channel for graceful shutdown on
+// Windows, where sending SIGTERM terminates the process immediately.
+if (process.env.LUMIVERSE_RUNNER_IPC === "1" && runnerChannelAvailable) {
+  onRunnerMessage((message: unknown) => {
+    if ((message as { type?: string } | null)?.type === "runner-shutdown") void gracefulShutdown("runner requested shutdown");
+  });
 }

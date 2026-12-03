@@ -2,7 +2,7 @@ type HeartbeatCommand =
   | { type: 'start'; generation: number; intervalMs: number; timeoutMs: number }
   | { type: 'stop'; generation: number }
   | { type: 'ping-now'; generation: number; timeoutMs: number; resumeProof?: boolean }
-  | { type: 'arm'; generation: number; timeoutMs: number }
+  | { type: 'arm'; generation: number; timeoutMs: number; probeId: number }
   | { type: 'ack'; generation: number }
 
 let activeGeneration = 0
@@ -29,17 +29,18 @@ function stop(): void {
   stopTimers()
 }
 
-function reportFailure(generation: number): void {
+function reportFailure(generation: number, probeId: number): void {
   if (generation !== activeGeneration) return
-  stop()
-  self.postMessage({ type: 'timeout', generation })
+  // The page decides whether this probe is still outstanding. Keep scheduling
+  // until it sends stop: a late timeout can arrive after a healthy pong.
+  self.postMessage({ type: 'timeout', generation, probeId })
 }
 
-function armWatchdog(generation: number, timeoutMs: number): void {
+function armWatchdog(generation: number, timeoutMs: number, probeId: number): void {
   clearPongTimer()
   pongTimer = setTimeout(() => {
     pongTimer = null
-    reportFailure(generation)
+    reportFailure(generation, probeId)
   }, timeoutMs)
 }
 
@@ -75,7 +76,7 @@ self.onmessage = (event: MessageEvent<HeartbeatCommand>) => {
       break
     case 'arm':
       if (command.generation === activeGeneration) {
-        armWatchdog(command.generation, command.timeoutMs)
+        armWatchdog(command.generation, command.timeoutMs, command.probeId)
       }
       break
     case 'ack':

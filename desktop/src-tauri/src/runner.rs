@@ -126,6 +126,7 @@ try {
 
 struct Running {
     child: Arc<Mutex<Child>>,
+    tree: Arc<crate::process_tree::ProcessTree>,
     stdin: Mutex<ChildStdin>,
 }
 
@@ -483,35 +484,9 @@ pub(crate) fn suppress_console(cmd: &mut Command) {
 #[cfg(not(windows))]
 pub(crate) fn suppress_console(_cmd: &mut Command) {}
 
-/// Put the runner in its own process group so a forced kill can take out
-/// the whole tree (runner + server child), not just the runner.
-#[cfg(unix)]
-pub(crate) fn isolate_process_group(cmd: &mut Command) {
-    use std::os::unix::process::CommandExt;
-    cmd.process_group(0);
-}
-
-#[cfg(not(unix))]
-pub(crate) fn isolate_process_group(_cmd: &mut Command) {}
-
 /// Force-kill the runner and every process it spawned.
-pub(crate) fn kill_tree(child: &mut Child) {
-    let pid = child.id();
-    #[cfg(unix)]
-    {
-        // The runner is its own group leader (process_group(0) at spawn),
-        // so signalling -pid reaches the server child too.
-        let mut kill = Command::new("kill");
-        kill.args(["-KILL", "--", &format!("-{pid}")]);
-        let _ = kill.status();
-    }
-    #[cfg(windows)]
-    {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &pid.to_string(), "/T", "/F"]);
-        suppress_console(&mut kill);
-        let _ = kill.status();
-    }
+pub(crate) fn kill_tree(child: &mut Child, tree: &crate::process_tree::ProcessTree) {
+    tree.terminate();
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -562,14 +537,13 @@ pub fn runner_start(
     cmd.env(LOG_SESSION_TOKEN_ENV, &log_session_token);
     prepend_bun_dir_to_path(&mut cmd, &bun_path);
     suppress_console(&mut cmd);
-    isolate_process_group(&mut cmd);
 
     let logs = Arc::new(Mutex::new(SessionLogs::new(&app)));
     logs.lock().unwrap().write_line(
         LogChannel::Stdout,
         &format!("[desktop] Launching checkout runner via '{bun_path}' in '{repo_dir}'."),
     );
-    let mut child = cmd.spawn().map_err(|error| {
+    let (mut child, tree) = crate::process_tree::ProcessTree::spawn(&mut cmd).map_err(|error| {
         let message = format!("Failed to start runner via '{bun_path}': {error}");
         logs.lock().unwrap().write_line(LogChannel::Stderr, &message);
         message
@@ -586,6 +560,7 @@ pub fn runner_start(
     let child = Arc::new(Mutex::new(child));
     *guard = Some(Running {
         child: Arc::clone(&child),
+        tree: Arc::clone(&tree),
         stdin: Mutex::new(stdin),
     });
     drop(guard);
@@ -668,8 +643,17 @@ pub fn runner_start(
             }
             std::thread::sleep(std::time::Duration::from_millis(300));
         };
+        tree.terminate();
         let state: State<'_, RunnerState> = app.state();
-        state.inner.lock().unwrap().take();
+        let mut running = state.inner.lock().unwrap();
+        if running
+            .as_ref()
+            .is_some_and(|current| !Arc::ptr_eq(&current.child, &child))
+        {
+            return;
+        }
+        running.take();
+        drop(running);
         let _ = app.emit("runner-exit", code);
     });
 
@@ -699,7 +683,7 @@ pub fn runner_alive(state: State<'_, RunnerState>) -> bool {
 #[tauri::command]
 pub fn runner_kill(state: State<'_, RunnerState>) {
     if let Some(running) = state.inner.lock().unwrap().take() {
-        kill_tree(&mut running.child.lock().unwrap());
+        kill_tree(&mut running.child.lock().unwrap(), &running.tree);
     }
 }
 
@@ -711,7 +695,7 @@ pub fn force_stop<R: tauri::Runtime>(app: &AppHandle<R>) {
     let state: State<'_, RunnerState> = app.state();
     let running = state.inner.lock().unwrap().take();
     if let Some(running) = running {
-        kill_tree(&mut running.child.lock().unwrap());
+        kill_tree(&mut running.child.lock().unwrap(), &running.tree);
     }
 }
 

@@ -116,6 +116,9 @@
     "clearOneShotPersona": "Cancella la persona della chat",
     "noPersonas": "Nessuna persona disponibile.",
     "manageChats": "Gestisci conversazioni",
+    "chatLorebooks": "Lorebook per questa chat",
+    "manageLorebooks": "Gestisci lorebook",
+    "failedLoadLorebooks": "Impossibile caricare i lorebook.",
     "manageConnections": "Gestisci connessioni",
     "noConnections": "Nessuna connessione disponibile.",
     "groupSettings": "Impostazioni gruppo",
@@ -228,6 +231,7 @@
     "failedRecompileMemories": "Ricompilazione memorie fallita",
     "chatDocuments": "Documenti chat",
     "chatDocumentsNamed": "{{name}} Chat",
+    "failedSaveChatLorebook": "Impossibile aggiornare il collegamento di «{{name}}» a questa chat.",
     "failedSaveChatPersona": "Impossibile salvare la persona per questa chat"
   },
   "addGroupMember": {
