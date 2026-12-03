@@ -92,6 +92,21 @@ describe("lancedb empty index directory cleanup", () => {
 });
 
 describe("lancedb index maintenance", () => {
+  test("shutdown can cancel maintenance waiting for a reader without leaving its gate closed", async () => {
+    const reading = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const read = raceWithSignal(async () => { started.resolve(); return reading.promise; }, undefined);
+    await started.promise;
+    const controller = new AbortController();
+    const maintenance = pauseLanceDbForExternalMaintenance(controller.signal);
+    const rejected = maintenance.catch(error => error);
+    controller.abort(new Error("shutting down"));
+    expect((await rejected).message).toBe("shutting down");
+    reading.resolve("done");
+    await read;
+    await expect(raceWithSignal(async () => "gate released", undefined)).resolves.toBe("gate released");
+  });
+
   test("blocks native reads while an external maintenance child owns the gate", async () => {
     const release = await pauseLanceDbForExternalMaintenance();
     let started = false;

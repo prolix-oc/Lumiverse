@@ -57,6 +57,7 @@ windows = { version = "0.61", features = [
   "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Media_Core",
   "Media_MediaProperties", "Media_Playback", "Media_Transcoding", "Storage_Streams", "System",
   "Win32_Foundation", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
+  "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_System_Diagnostics_ToolHelp",
   "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi",
   "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_LibraryLoader", "Win32_System_RemoteDesktop",
   "Win32_System_WinRT", "Win32_System_WinRT_Direct3D11", "Win32_System_SystemServices", "Win32_UI_Shell",

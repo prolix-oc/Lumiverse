@@ -4,6 +4,7 @@ import { getYearInReviewWithDb } from '../db/year-in-review';
 import { bunCmd } from '../utils/bun-cmd';
 import { configuredBunExecutable } from '../runtime/bun-runtime';
 import type { YearInReview } from '../shared/year-in-review';
+import { OWNED_BUN_ENV, subprocessSupervisor } from '../utils/subprocess-supervisor';
 
 export interface ReviewReportInput { path: string; userId: string; year: number; timeZone: string; now?: number }
 type ReportRunner = (input: ReviewReportInput, signal: AbortSignal) => Promise<YearInReview>;
@@ -18,7 +19,7 @@ export async function runReviewReport(input: ReviewReportInput, signal: AbortSig
   const args = [entrypoint];
   const cmd = process.env.LUMIVERSE_BUN_METHOD && process.env.LUMIVERSE_BUN_PATH
     ? bunCmd(...args) : [configuredBunExecutable(), ...args];
-  const child = Bun.spawn({ cmd, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true });
+  const child = subprocessSupervisor.track(Bun.spawn({ cmd, env: { ...process.env, ...OWNED_BUN_ENV }, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe', windowsHide: true }), 'year-in-review');
   const abort = () => { child.kill('SIGKILL'); };
   signal.addEventListener('abort', abort, { once: true });
   try {

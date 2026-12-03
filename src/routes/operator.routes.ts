@@ -48,6 +48,7 @@ import {
   SYSTEM_SECRET_PRINCIPAL,
 } from "../services/secrets.service";
 import { parsePagination } from "../services/pagination";
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 
 const app = new Hono();
 const CHECKPOINT_MODES = new Set(["PASSIVE", "FULL", "RESTART", "TRUNCATE"]);
@@ -61,6 +62,8 @@ app.get("/status", async (c) => {
   const status = await operatorService.getFullStatus();
   return c.json(status);
 });
+
+app.get("/subprocesses", (c) => c.json({ parentPid: process.pid, processes: subprocessSupervisor.status }));
 
 app.get("/database", async (c) => {
   const userId = c.get("userId");

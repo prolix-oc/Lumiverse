@@ -1,4 +1,5 @@
 import { uuidv4 } from "../utils/uuid";
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { stat } from "node:fs/promises";
 import { join } from "node:path";
 import { bunCmd } from "../utils/bun-cmd";
@@ -203,7 +204,7 @@ export class DatabaseExecutor {
       this.childRuntime = cmd[0]!;
       const launch = {
         cmd,
-        ...(socket ? { env: { ...process.env, ...socket.env } } : {}),
+        env: { ...process.env, ...socket?.env, ...OWNED_BUN_ENV },
         stderr: "inherit" as const,
         windowsHide: true,
         onExit: (child: ReturnType<typeof Bun.spawn>) => {
@@ -218,6 +219,7 @@ export class DatabaseExecutor {
           if (this.process === child) this.receive(message as DatabaseChildMessage);
         } });
       this.process = proc;
+      subprocessSupervisor.track(proc, "database-executor");
       this.sendMessage = socket ? (message) => socket.send(message) : pipes ? (message) => {
         const input = proc.stdin as Bun.FileSink;
         input.write(encodeDatabaseMessage(message));

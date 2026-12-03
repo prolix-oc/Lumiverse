@@ -529,10 +529,11 @@ function raceMaintenanceGate(gate: Promise<void>, signal?: AbortSignal): Promise
   });
 }
 
-async function waitForReadsToDrain(timeoutMs?: number): Promise<void> {
+async function waitForReadsToDrain(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
   if (_activeReadCount === 0) return;
   const startedAt = Date.now();
   while (_activeReadCount > 0) {
+    signal?.throwIfAborted();
     if (timeoutMs !== undefined && Date.now() - startedAt >= timeoutMs) {
       console.warn(
         `[embeddings] Compaction proceeding with ${_activeReadCount} read(s) still in flight (drain wait timed out after ${timeoutMs}ms)`,
@@ -572,24 +573,28 @@ async function withMaintenanceExclusive<T>(fn: () => Promise<T>, drainAllReads =
  * The child separately takes the existing cross-process write lock, which also
  * serializes it with any write that was already underway when this gate closed.
  */
-export async function pauseLanceDbForExternalMaintenance(): Promise<() => void> {
+export async function pauseLanceDbForExternalMaintenance(signal?: AbortSignal): Promise<() => void> {
   // Do not overwrite an active in-process gate. This is normally unreachable
   // because the supervisor serializes jobs, but waiting here keeps the helper
   // safe if a manual optimize is already finishing.
-  await awaitMaintenanceGate();
+  await awaitMaintenanceGate(signal);
+  signal?.throwIfAborted();
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   _maintenanceGate = gate;
-  await waitForReadsToDrain();
-
   let released = false;
-  return () => {
+  const releaseGate = () => {
     if (released) return;
     released = true;
     if (_maintenanceGate === gate) _maintenanceGate = null;
     release();
   };
+  try {
+    await waitForReadsToDrain(undefined, signal);
+    signal?.throwIfAborted();
+    return releaseGate;
+  } catch (error) { releaseGate(); throw error; }
 }
 
 /**

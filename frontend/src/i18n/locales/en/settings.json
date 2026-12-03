@@ -935,6 +935,7 @@
     "branch": "Branch",
     "commit": "Commit",
     "runtime": "Runtime",
+    "backgroundProcesses": "Background processes",
     "os": "OS",
     "host": "Host",
     "cpu": "CPU",

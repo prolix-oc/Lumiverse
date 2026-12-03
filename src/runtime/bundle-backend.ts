@@ -1,4 +1,6 @@
 import { createRunnerControlHost, type RunnerControlHost } from "../services/runner-control-transport";
+import { OWNED_BUN_ENV } from "../utils/subprocess-supervisor";
+import { ownSubprocessTree } from "../utils/subprocess-tree";
 
 /** Windows must use the same control transport as the checkout runner. */
 export function spawnBundleBackend(options: {
@@ -19,18 +21,17 @@ export function spawnBundleBackend(options: {
   try {
     const proc = Bun.spawn({
       cmd: options.cmd,
-      env: { ...options.env, ...control?.bootstrapEnv },
+      env: { ...options.env, ...control?.bootstrapEnv, ...OWNED_BUN_ENV },
       stdin: options.desktop ? "ignore" : "inherit", stdout: "inherit", stderr: "inherit",
-      detached: !options.desktop && !windows,
+      detached: process.platform !== "win32",
       windowsHide: options.desktop,
       // Bun IPC has Windows-specific exit/disconnect gaps. The packaged
       // launcher needs the socket workaround just as the checkout does.
       ...(windows ? {} : { ipc: options.onMessage }),
     });
+    const owned = ownSubprocessTree(proc);
     return {
-      pid: proc.pid,
-      exited: proc.exited,
-      kill: (signal: NodeJS.Signals) => proc.kill(signal),
+      ...owned,
       send(message: unknown): boolean {
         if (control) return control.send(message);
         try { proc.send(message); return true; } catch { return false; }

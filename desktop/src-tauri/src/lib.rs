@@ -12,6 +12,7 @@ mod linux_runtime;
 mod linux_smoke;
 mod notifications;
 mod profile;
+mod process_tree;
 #[cfg(test)]
 #[path = "../release_config.rs"]
 mod release_config;
