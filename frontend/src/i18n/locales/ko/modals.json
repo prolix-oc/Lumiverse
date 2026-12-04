@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "모든 채팅 검색",
+    "scope": "검색 대상",
+    "chats": "채팅",
+    "messages": "메시지",
+    "findChats": "채팅 이름 검색…",
+    "findMessages": "메시지 검색…",
+    "showing": "이 페이지의 검색 결과: {{count}}개",
+    "shortQuery": "한두 글자를 검색하려면 Enter 키를 누르세요.",
+    "failed": "검색 결과를 불러올 수 없습니다.",
+    "context": "메시지 기록",
+    "live": "채팅으로 돌아가기",
+    "missing": "이 메시지는 더 이상 볼 수 없습니다."
+  },
   "confirm": {
     "title": "작업 확인",
     "message": "정말 진행하시겠습니까?",

@@ -1,4 +1,7 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { HistoryReadError, readChatHistory } from "../services/chat-history.service";
+import type { HistoryRequest } from "../db/chat-history-search";
+import type { ChatHistoryScope } from "../shared/chat-history-search";
 import { getDb } from "../db/connection";
 import { remapSwipeVariableOwnerWithDb } from "../db/swipe-variable-state";
 import * as svc from "../services/chats.service";
@@ -206,6 +209,38 @@ app.get("/hidden-from-recent", (c) => {
   const userId = c.get("userId");
   return c.json(svc.listHiddenRecentChats(userId));
 });
+
+async function historyResponse(c: Context, request: HistoryRequest) {
+  try {
+    const page = await readChatHistory(request, c.req.raw.signal);
+    c.header("Cache-Control", "private, no-store");
+    return page ? c.json(page) : c.json({ error: "Message no longer available" }, 404);
+  } catch (error) {
+    if (error instanceof HistoryReadError) return c.json({ error: error.message }, error.status);
+    if (c.req.raw.signal.aborted) return c.body(null, 408);
+    throw error;
+  }
+}
+
+app.get("/history-search", async (c) => {
+  const { q, mode, character, members, all, cursor } = c.req.query();
+  const query = q?.trim();
+  if (!query || query.length > 500 || (mode !== "messages" && mode !== "chats") ||
+      [!!character, !!members, all === "true"].filter(Boolean).length !== 1 || (cursor && cursor.length > 4096)) {
+    return c.json({ error: "Invalid search query or scope" }, 400);
+  }
+  let scope: ChatHistoryScope;
+  if (members) {
+    const ids = [...new Set(members.split(",").map(id => id.trim()).filter(Boolean))].sort();
+    if (!ids.length || ids.length > 256) return c.json({ error: "Invalid group members" }, 400);
+    scope = { memberIds: ids };
+  } else scope = character ? { characterId: character } : { all: true };
+  return historyResponse(c, { kind: "search", userId: c.get("userId"), mode, query, scope, cursor });
+});
+
+app.get("/:chatId/history/:messageId", (c) => historyResponse(c, {
+  kind: "window", userId: c.get("userId"), chatId: c.req.param("chatId"), messageId: c.req.param("messageId"),
+}));
 
 app.get("/character-chats/:characterId", (c) => {
   const userId = c.get("userId");

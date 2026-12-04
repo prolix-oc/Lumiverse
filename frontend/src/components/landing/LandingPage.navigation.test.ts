@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import ts from 'typescript'
+import { chatHistoryPath } from '../../lib/chatHistoryPath'
 
 // Exercise the owning callbacks with controlled animation completion and IO.
 const source = await Bun.file(new URL('./LandingPage.tsx', import.meta.url)).text()
@@ -32,14 +33,19 @@ function create(name: string, deps: Record<string, unknown>) {
 
 function harness(reducedMotion = false) {
   const navigations: string[] = []
+  const navigationStates: unknown[] = []
   const timers = new Map<number, () => void>()
   const chatReturnInitial = { opacity: 0, y: 10, scale: 0.985 }
   let sequence = 0
   const deps = {
     authUser: null,
-    pendingChatNavigationRef: { current: null as string | null },
+    pendingChatNavigationRef: { current: null as { chatId: string; messageId?: string; query?: string } | null },
     chatNavigationTimerRef: { current: null as number | null },
-    navigate: (route: string) => navigations.push(route),
+    chatHistoryPath,
+    navigate: (route: string, options?: { state: unknown }) => {
+      navigations.push(route)
+      navigationStates.push(options?.state)
+    },
     setNavigatingToChat: () => {},
     chatReturnInitial,
     landingEntryAnimating: true,
@@ -54,7 +60,7 @@ function harness(reducedMotion = false) {
   }
   deps.finishChatNavigation = create('finishChatNavigation', deps)
   return {
-    deps, navigations, timers,
+    deps, navigations, navigationStates, timers,
     open: create('navigateToChat', deps),
     complete: create('complete', deps),
     unmount: create('unmount', deps)(),
@@ -62,6 +68,14 @@ function harness(reducedMotion = false) {
 }
 
 describe('landing route animation completion', () => {
+  test('opens the selected message after the landing animation and retains the search term', () => {
+    const h = harness()
+    h.open('chat-A', 'message/42', 'harbor')
+    h.complete(h.deps.chatReturnInitial)
+    expect(h.navigations).toEqual(['/chat/chat-A/history/message%2F42'])
+    expect(h.navigationStates).toEqual([{ historyQuery: 'harbor' }])
+  })
+
   test('waits for the exit completion and ignores an entrance that finishes during navigation', () => {
     const h = harness()
     h.open('chat-A')

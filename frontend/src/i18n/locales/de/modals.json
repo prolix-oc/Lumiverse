@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "Alle Chats durchsuchen",
+    "scope": "Suchen in",
+    "chats": "Chats",
+    "messages": "Nachrichten",
+    "findChats": "Chatnamen suchen…",
+    "findMessages": "Nachrichten suchen…",
+    "showing": "Ergebnisse auf dieser Seite: {{count}}",
+    "shortQuery": "Zum Suchen nach einem oder zwei Zeichen die Eingabetaste drücken.",
+    "failed": "Die Suchergebnisse konnten nicht geladen werden.",
+    "context": "Nachrichtenverlauf",
+    "live": "Zum Live-Chat",
+    "missing": "Diese Nachricht ist nicht mehr verfügbar."
+  },
   "confirm": {
     "title": "Aktion bestätigen",
     "message": "Möchtest du wirklich fortfahren?",

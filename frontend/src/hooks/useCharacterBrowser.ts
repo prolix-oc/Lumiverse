@@ -1,3 +1,4 @@
+import { chatHistoryPath } from '@/lib/chatHistoryPath'
 import { isCharacterContentSearchValid } from '@/lib/characterSearch'
 import { loadCharacterIndex, refreshCachedCharacters, useCharacterCatalog } from './useCharacterCatalog'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
@@ -727,7 +728,7 @@ export function useCharacterBrowser() {
           openModal('chatPicker', {
             characterId: character.id,
             characterName: character.name,
-            onSelect: (chatId: string) => navigate(`/chat/${chatId}`)
+            onSelect: (chatId: string, messageId?: string, query?: string) => navigate(chatHistoryPath(chatId, messageId), { state: messageId ? { historyQuery: query } : null })
           })
           return
         }

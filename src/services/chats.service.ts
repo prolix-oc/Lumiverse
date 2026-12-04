@@ -1,3 +1,5 @@
+import { searchableMessageText } from "../db/searchable-message";
+import { groupMembershipPredicate, safeChatMetadata } from "../db/chat-history-scope";
 import { uuidv4 } from "../utils/uuid";
 import { isDeepStrictEqual } from "node:util";
 import { mutateChatWithDb, rowToChat, parseMetadataObject, type ChatUpdateResult, type ChatMetadataMergeOptions } from "../db/chat-operations";
@@ -1096,13 +1098,13 @@ export function listChatSummaries(userId: string, characterId: string): ChatSumm
       c.created_at,
       c.updated_at,
       (SELECT COUNT(*) FROM messages WHERE chat_id = c.id) as message_count,
-      json_extract(c.metadata, '$.multiplayer') as multiplayer,
+      json_extract(${safeChatMetadata}, '$.multiplayer') as multiplayer,
       (SELECT substr(content, 1, 280) FROM messages
          WHERE chat_id = c.id
          ORDER BY index_in_chat DESC LIMIT 1) as last_message_preview
     FROM chats c
     WHERE c.user_id = ? AND c.character_id = ?
-      AND COALESCE(json_extract(c.metadata, '$.group'), 0) != 1
+      AND COALESCE(json_extract(${safeChatMetadata}, '$.group'), 0) != 1
     ORDER BY c.updated_at DESC
   `).all(userId, characterId) as any[];
 
@@ -1129,9 +1131,9 @@ export function listChatSummaries(userId: string, characterId: string): ChatSumm
  */
 export function deleteAllChatsForCharacter(userId: string, characterId: string): number {
   const rows = getDb().query(`
-    SELECT id FROM chats
-    WHERE user_id = ? AND character_id = ?
-      AND COALESCE(json_extract(metadata, '$.group'), 0) != 1
+    SELECT c.id FROM chats c
+    WHERE c.user_id = ? AND c.character_id = ?
+      AND COALESCE(json_extract(${safeChatMetadata}, '$.group'), 0) != 1
   `).all(userId, characterId) as { id: string }[];
 
   let deleted = 0;
@@ -1154,7 +1156,7 @@ export function listGroupChatSummaries(userId: string, characterIds?: string[]):
       c.created_at,
       c.updated_at,
       (SELECT COUNT(*) FROM messages WHERE chat_id = c.id) as message_count,
-      json_extract(c.metadata, '$.multiplayer') as multiplayer,
+      json_extract(${safeChatMetadata}, '$.multiplayer') as multiplayer,
       (SELECT substr(content, 1, 280) FROM messages
          WHERE chat_id = c.id
          ORDER BY index_in_chat DESC LIMIT 1) as last_message_preview
@@ -1165,19 +1167,14 @@ export function listGroupChatSummaries(userId: string, characterIds?: string[]):
     ? db.query(`
         ${selectClause}
         WHERE c.user_id = ?
-          AND json_extract(c.metadata, '$.group') = 1
-          AND json_array_length(c.metadata, '$.character_ids') = ?
-          AND NOT EXISTS (
-            SELECT 1
-            FROM json_each(c.metadata, '$.character_ids') AS member
-            WHERE member.value NOT IN (${normalizedIds.map(() => "?").join(", ")})
-          )
+          AND json_extract(${safeChatMetadata}, '$.group') = 1
+          AND ${groupMembershipPredicate(normalizedIds.length)}
         ORDER BY c.updated_at DESC
       `).all(userId, normalizedIds.length, ...normalizedIds) as any[]
     : db.query(`
         ${selectClause}
         WHERE c.user_id = ?
-          AND json_extract(c.metadata, '$.group') = 1
+          AND json_extract(${safeChatMetadata}, '$.group') = 1
         ORDER BY c.updated_at DESC
       `).all(userId) as any[];
 
@@ -2275,37 +2272,6 @@ export async function listMessagesBefore(
 
 const CHAT_FIND_MAX_RESULTS = 10_000;
 
-function visibleMessageTextForSearch(row: { content?: unknown; swipes?: unknown; swipe_id?: unknown }): string {
-  let swipes: unknown[] | null = null;
-  try {
-    const parsed = typeof row.swipes === "string" ? JSON.parse(row.swipes) : row.swipes;
-    if (Array.isArray(parsed)) swipes = parsed;
-  } catch {
-    // Fall back to content below. Legacy and partially-written rows can carry
-    // malformed swipe JSON, but their active content is still searchable.
-  }
-
-  const swipeId = typeof row.swipe_id === "number" && Number.isInteger(row.swipe_id)
-    ? row.swipe_id
-    : 0;
-  const activeSwipe = swipes?.[swipeId];
-  return typeof activeSwipe === "string"
-    ? activeSwipe
-    : typeof row.content === "string"
-      ? row.content
-      : "";
-}
-
-function isLoomInjectedMessageForSearch(extra: unknown): boolean {
-  try {
-    const parsed = typeof extra === "string" ? JSON.parse(extra) : extra;
-    return !!parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      && !!(parsed as Record<string, unknown>)._loom_inject;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Find visible, active-swipe message text without loading the whole chat into
  * the browser. The response includes a stable persisted offset so the
@@ -2319,38 +2285,28 @@ export function searchMessages(userId: string, chatId: string, query: string): C
 
   const rows = getDb()
     .query(`
-      SELECT m.id, m.index_in_chat, m.content, m.swipes, m.swipe_id, m.extra
+      SELECT m.id, m.index_in_chat, ${searchableMessageText} AS text
       FROM messages m
       JOIN chats c ON m.chat_id = c.id
       WHERE m.chat_id = ? AND c.user_id = ?
       ORDER BY m.index_in_chat ASC
     `)
-    .all(chatId, userId) as Array<{
-      id: string;
-      index_in_chat: number;
-      content: string;
-      swipes: string;
-      swipe_id: number;
-      extra: string;
-    }>;
+    .iterate(chatId, userId) as Iterable<{ id: string; index_in_chat: number; text: string | null }>;
 
   const data: ChatMessageSearchResult["data"] = [];
   let total = 0;
-
-  rows.forEach((row, offset) => {
-    if (isLoomInjectedMessageForSearch(row.extra)) return;
-    if (!visibleMessageTextForSearch(row).toLocaleLowerCase().includes(needle)) return;
-
-    total += 1;
-    if (data.length < CHAT_FIND_MAX_RESULTS) {
-      data.push({ id: row.id, index_in_chat: row.index_in_chat, offset });
-    }
-  });
+  let messageTotal = 0;
+  for (const row of rows) {
+    const offset = messageTotal++;
+    if (!row.text?.toLocaleLowerCase().includes(needle)) continue;
+    total++;
+    if (data.length < CHAT_FIND_MAX_RESULTS) data.push({ id: row.id, index_in_chat: row.index_in_chat, offset });
+  }
 
   return {
     data,
     total,
-    message_total: rows.length,
+    message_total: messageTotal,
     truncated: total > data.length,
   };
 }

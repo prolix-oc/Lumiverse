@@ -1391,3 +1391,10 @@
     grid-template-columns: 1fr;
   }
 }
+
+.historySearchBtn {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center;
+  width: 34px; min-height: 32px; position: relative; cursor: pointer;
+  color: var(--lumiverse-text-muted); background: transparent; border: 0;
+}
+.historySearchBtn svg:last-child { background: var(--lumiverse-bg); margin: 7px 0 0 -5px; }

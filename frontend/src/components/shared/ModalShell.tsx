@@ -28,6 +28,7 @@ interface ModalShellProps {
   /** Allow a modal body with form controls to scroll when the viewport is short. */
   scrollable?: boolean
   modalId?: string
+  'aria-label'?: string
   /** Stable theme scope for a caller whose content is portalled. */
   'data-component'?: string
 }
@@ -47,6 +48,7 @@ export function ModalShell({
   mobilePresentation = 'dialog',
   scrollable = false,
   modalId = 'shell',
+  'aria-label': label,
   'data-component': dataComponent,
 }: ModalShellProps) {
   const isMobile = useIsMobile()
@@ -120,6 +122,9 @@ export function ModalShell({
             className={clsx(styles.modal, fullscreen && styles.fullscreenModal, scrollable && styles.scrollable, className)}
             data-component={dataComponent}
             data-liquid-glass-surface=""
+            role={label ? 'dialog' : undefined}
+            aria-modal={label ? true : undefined}
+            aria-label={label}
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}

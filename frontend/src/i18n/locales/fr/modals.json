@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "Rechercher dans toutes les discussions",
+    "scope": "Rechercher dans",
+    "chats": "Discussions",
+    "messages": "Messages",
+    "findChats": "Rechercher un nom de discussion…",
+    "findMessages": "Rechercher des messages…",
+    "showing": "Résultats sur cette page : {{count}}",
+    "shortQuery": "Appuyez sur Entrée pour rechercher un ou deux caractères.",
+    "failed": "Impossible de charger les résultats de recherche.",
+    "context": "Historique des messages",
+    "live": "Revenir à la discussion",
+    "missing": "Ce message n’est plus disponible."
+  },
   "confirm": {
     "title": "Confirmer l'action",
     "message": "Êtes-vous sûr de vouloir continuer ?",

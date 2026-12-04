@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "すべてのチャットを検索",
+    "scope": "検索対象",
+    "chats": "チャット",
+    "messages": "メッセージ",
+    "findChats": "チャット名を検索…",
+    "findMessages": "メッセージを検索…",
+    "showing": "このページの検索結果：{{count}} 件",
+    "shortQuery": "1〜2文字で検索するには Enter キーを押してください。",
+    "failed": "検索結果を読み込めませんでした。",
+    "context": "メッセージ履歴",
+    "live": "チャットに戻る",
+    "missing": "このメッセージは表示できません。"
+  },
   "confirm": {
     "title": "アクションの確認",
     "message": "続行してもよろしいですか?",

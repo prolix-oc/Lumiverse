@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "Search all chats",
+    "scope": "Search in",
+    "chats": "Chats",
+    "messages": "Messages",
+    "findChats": "Search chat names…",
+    "findMessages": "Search messages…",
+    "showing": "Results on this page: {{count}}",
+    "shortQuery": "Press Enter to search for one or two characters.",
+    "failed": "Couldn’t load search results.",
+    "context": "Message history",
+    "live": "Return to live chat",
+    "missing": "This message is no longer available."
+  },
   "confirm": {
     "title": "Confirm Action",
     "message": "Are you sure you want to proceed?",

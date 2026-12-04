@@ -1,3 +1,5 @@
+import type { ChatHistoryPage, ChatHistoryScope, ChatHistoryWindow } from '../../../src/shared/chat-history-search'
+export type { ChatHistoryHit, ChatHistoryScope, ChatHistoryPage } from '../../../src/shared/chat-history-search'
 import { get, post, put, patch, del, upload, type RequestOptions } from './client'
 import type {
   Chat, Character, CreateChatInput, CreateGroupChatInput, RecentChat, Message,
@@ -66,6 +68,16 @@ export const chatsApi = {
     hidden_character_ids?: string
   }) {
     return get<PaginatedResult<GroupedRecentChat>>('/chats/recent-grouped', params)
+  },
+
+  searchHistory(scope: ChatHistoryScope, mode: 'chats' | 'messages', q: string, cursor: string | null, options: RequestOptions) {
+    const params = 'characterId' in scope ? { character: scope.characterId }
+      : 'memberIds' in scope ? { members: scope.memberIds.join(',') } : { all: true }
+    return get<ChatHistoryPage>('/chats/history-search', { ...params, mode, q, cursor }, options)
+  },
+
+  historyWindow(chatId: string, messageId: string, options: RequestOptions) {
+    return get<ChatHistoryWindow>(`/chats/${encodeURIComponent(chatId)}/history/${encodeURIComponent(messageId)}`, undefined, options)
   },
 
   listHiddenFromRecent() {

@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "Cerca in tutte le chat",
+    "scope": "Cerca in",
+    "chats": "Chat",
+    "messages": "Messaggi",
+    "findChats": "Cerca nei nomi delle chat…",
+    "findMessages": "Cerca nei messaggi…",
+    "showing": "Risultati in questa pagina: {{count}}",
+    "shortQuery": "Premi Invio per cercare uno o due caratteri.",
+    "failed": "Impossibile caricare i risultati della ricerca.",
+    "context": "Cronologia dei messaggi",
+    "live": "Torna alla chat",
+    "missing": "Questo messaggio non è più disponibile."
+  },
   "confirm": {
     "title": "Conferma azione",
     "message": "Sei sicuro di voler continuare?",

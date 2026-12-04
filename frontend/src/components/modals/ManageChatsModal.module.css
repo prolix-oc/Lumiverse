@@ -44,59 +44,8 @@
   flex-shrink: 0;
 }
 
-.searchWrap {
-  position: relative;
-  flex: 1;
-}
-
-.searchInput {
-  width: 100%;
-  padding: 8px 34px 8px 32px;
-  border-radius: 8px;
-  border: 1px solid var(--lumiverse-border);
-  background: var(--lumiverse-bg-dark);
-  color: var(--lumiverse-text);
-  font-size: calc(13px * var(--lumiverse-font-scale, 1));
-  outline: none;
-  transition: border-color 180ms ease;
-}
-
-.searchInput:focus {
-  border-color: var(--lumiverse-primary-050);
-}
-
-.searchIcon {
-  position: absolute;
-  left: 10px;
-  top: 50%;
-  transform: translateY(-50%);
-  color: var(--lumiverse-text-dim);
-  pointer-events: none;
-}
-
-.searchClear {
-  position: absolute;
-  right: 8px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--lumiverse-text-dim);
-  cursor: pointer;
-}
-
-.searchClear:hover {
-  background: var(--lumiverse-fill-hover);
-  color: var(--lumiverse-text);
-}
-
+.searchRow { flex: none; padding: 8px 16px; }
+.management { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto; }
 .bulkModeBtn {
   border-color: var(--lumiverse-border) !important;
 }
@@ -393,9 +342,7 @@
     flex-wrap: wrap;
   }
 
-  .searchWrap {
-    flex-basis: 100%;
-  }
+  .header, .toolbar { padding: 8px 14px; }
 
   .bulkBar {
     align-items: stretch;
@@ -409,4 +356,12 @@
   .bulkActions > button {
     flex: 1;
   }
+}
+
+@media (max-width: 640px), (pointer: coarse) {
+  .toolbar { flex-wrap: wrap; padding: 4px 12px; gap: 4px; }
+  .header { padding: 8px 46px 6px 14px; }
+  .headerLeft { min-width: 0; max-width: 100%; }
+  .subtitle { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .management .body { flex: 1 0 auto; overflow: visible; }
 }

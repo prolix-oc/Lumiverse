@@ -9,6 +9,7 @@ import { useCharacterWidgets } from './hooks/useCharacterWidgets'
 
 const LandingPage = lazy(() => import('./components/landing/LandingPage'))
 const ChatView = lazy(() => import('./components/chat/ChatView'))
+const ChatHistoryRoute = lazy(() => import('./components/chat/ChatHistoryWindow'))
 const CharacterBrowser = lazy(() => import('./components/panels/CharacterBrowser'))
 const CharacterProfile = lazy(() => import('./components/panels/CharacterProfile'))
 const LoginPage = lazy(() => import('./components/auth/LoginPage'))
@@ -53,6 +54,7 @@ const routes = [
         children: [
           { index: true, element: <LandingPage /> },
           { path: 'chat/:chatId', element: <ChatView /> },
+          { path: 'chat/:chatId/history/:messageId', element: <ChatHistoryRoute /> },
           { path: 'characters', element: <CharacterBrowser /> },
           { path: 'characters/:id', element: <CharacterProfile /> },
           { path: 'widget/character/:id', element: <WidgetCharacterPage /> },

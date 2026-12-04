@@ -1,4 +1,6 @@
-import { useState, useEffect, useCallback, useRef } from 'react'
+import { ChatSearchField, ChatSearchResults, SearchPager, titlePageBounds, useChatPickerSearch, type OpenChatResult } from './ChatHistorySearch'
+import searchStyles from './ChatHistorySearch.module.css'
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatRelativeTime } from '@/lib/formatRelativeTime'
 import { previewText } from '@/lib/previewText'
@@ -26,7 +28,7 @@ interface ChatSummary {
 interface ChatPickerModalProps {
   characterId: string
   characterName: string
-  onSelect: (chatId: string) => void
+  onSelect: OpenChatResult
   onDismiss: () => void
 }
 
@@ -54,6 +56,15 @@ export default function ChatPickerModal({
   const [renameValue, setRenameValue] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<ChatSummary | null>(null)
   const [confirmDeleteAll, setConfirmDeleteAll] = useState(false)
+
+  const search = useChatPickerSearch()
+  const scope = useMemo(() => ({ characterId }), [characterId])
+  const namedItems = useMemo(() => items.map(item => ({ item, label: formatChatName(item).toLocaleLowerCase() })), [items, formatChatName])
+  const filtered = useMemo(() => {
+    const needle = search.term.toLocaleLowerCase()
+    return namedItems.filter(({ label }) => label.includes(needle))
+  }, [namedItems, search.term])
+  const bounds = titlePageBounds(search, filtered.length)
 
   const renameInputRef = useRef<HTMLInputElement>(null)
 
@@ -236,7 +247,7 @@ export default function ChatPickerModal({
 
   return (
     <>
-      <ModalShell isOpen onClose={onDismiss} maxWidth={560} maxHeight="80vh" closeOnEscape={false} className={styles.modal}>
+      <ModalShell aria-label={t('chatPicker.title', { name: characterName })} isOpen onClose={onDismiss} maxWidth={560} style={{ height: 'min(660px, 100%)' }} closeOnEscape={false} className={styles.modal}>
         <CloseButton onClick={onDismiss} variant="solid" position="absolute" className={styles.closeBtnPos} />
 
         <div className={styles.header}>
@@ -255,6 +266,7 @@ export default function ChatPickerModal({
               <button
                 type="button"
                 className={styles.deleteAllBtn}
+                style={{ visibility: search.mode === 'messages' || search.term ? 'hidden' : undefined }}
                 onClick={() => setConfirmDeleteAll(true)}
                 title={t('chatPicker.deleteAllChats')}
               >
@@ -265,7 +277,10 @@ export default function ChatPickerModal({
           </div>
         </div>
 
-        <div className={styles.list}>
+        <div className={searchStyles.searchRow}><ChatSearchField search={search} /></div>
+        <div className={styles.list} key={search.mode + ':' + search.titlePage} data-searching={!!search.term}>
+          {search.mode === 'messages' ? <ChatSearchResults search={search} scope={scope} onOpen={onSelect} /> : <>
+          {!search.term && <>
           {/* Action Card: New Chat */}
           <button
             type="button"
@@ -298,9 +313,11 @@ export default function ChatPickerModal({
             </div>
           </button>
 
+          </>}
+          {!loading && search.term && !filtered.length && <p role="status" className={searchStyles.status}>{t('chat:findInChat.noMatches')}</p>}
           {/* List of existing chats */}
-          {!loading && items.map((item, i) => {
-            const isActive = i === 0 // The first one is implicitly the most recent
+          {!loading && filtered.slice(bounds.start, bounds.end).map(({ item }, i) => {
+            const isActive = item.id === items[0]?.id
             const isRenaming = renamingId === item.id
             const isMenuOpen = activeMenuId === item.id
 
@@ -391,6 +408,8 @@ export default function ChatPickerModal({
               </div>
             )
           })}
+          <SearchPager back={bounds.back} next={bounds.next} />
+          </>}
         </div>
       </ModalShell>
 

@@ -1,9 +1,11 @@
+import { chatHistoryPath } from '@/lib/chatHistoryPath'
 import { useState, useEffect, useCallback, useMemo, useRef, memo, type MouseEvent as ReactMouseEvent, type Ref, type RefObject } from 'react'
 import { useNavigate } from 'react-router'
 import { useTranslation } from 'react-i18next'
 import { motion, AnimatePresence, type Variants } from 'motion/react'
 import {
   MessageSquarePlus,
+  Search,
   MessageSquare,
   Trash2,
   Users,
@@ -1100,7 +1102,7 @@ function LandingPageNative() {
   const tempChatMenuRef = useRef<HTMLDivElement>(null)
   const tempChatMenuOpenedAt = useRef(0)
   const chatNavigationTimerRef = useRef<number | null>(null)
-  const pendingChatNavigationRef = useRef<string | null>(null)
+  const pendingChatNavigationRef = useRef<{ chatId: string; messageId?: string; query?: string } | null>(null)
   const fetchSequenceRef = useRef(0)
   const loadingMoreRef = useRef(false)
   const chatPageSizeRef = useRef(restoredSnapshot?.pageSize ?? landingPageChatsDisplayed)
@@ -1567,17 +1569,18 @@ function LandingPageNative() {
   }, [activeLandingTab, chatsSurfaceReady, items.length, loading, loadMore, total])
 
   const finishChatNavigation = useCallback(() => {
-    const chatId = pendingChatNavigationRef.current
-    if (!chatId) return
+    const target = pendingChatNavigationRef.current
+    if (!target) return
     pendingChatNavigationRef.current = null
     if (chatNavigationTimerRef.current !== null) {
       window.clearTimeout(chatNavigationTimerRef.current)
       chatNavigationTimerRef.current = null
     }
-    navigate(`/chat/${chatId}`)
+    if (target.messageId) navigate(chatHistoryPath(target.chatId, target.messageId), { state: { historyQuery: target.query } })
+    else navigate(chatHistoryPath(target.chatId))
   }, [navigate])
 
-  const navigateToChat = useCallback((chatId: string) => {
+  const navigateToChat = useCallback((chatId: string, messageId?: string, query?: string) => {
     if (pendingChatNavigationRef.current !== null) return
 
     if (authUser?.id) {
@@ -1609,7 +1612,7 @@ function LandingPageNative() {
       })
     }
 
-    pendingChatNavigationRef.current = chatId
+    pendingChatNavigationRef.current = { chatId, messageId, query }
     setNavigatingToChat(true)
 
     const prefersReducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
@@ -1656,7 +1659,7 @@ function LandingPageNative() {
       openModal('chatPicker', {
         characterId: item.character_id,
         characterName: item.character_name,
-        onSelect: (chatId: string) => navigateToChat(chatId)
+        onSelect: navigateToChat
       })
     },
     [navigateToChat, openModal, t]
@@ -2109,6 +2112,11 @@ function LandingPageNative() {
             placeholder={t('searchPlaceholder')}
             clearLabel={tc('actions.clear')}
             className={styles.landingSearch}
+            actions={<button type="button" className={styles.historySearchBtn}
+              title={t('modals:historySearch.all')} aria-label={t('modals:historySearch.all')}
+              onClick={() => openModal('allChatsSearch', { query: searchQuery, onSelect: navigateToChat })}>
+              <MessageSquare size={14} aria-hidden /><Search size={10} aria-hidden />
+            </button>}
           />
           <SortControl
             options={[

@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "搜索所有聊天",
+    "scope": "搜索范围",
+    "chats": "聊天",
+    "messages": "消息",
+    "findChats": "搜索聊天名称…",
+    "findMessages": "搜索消息…",
+    "showing": "本页结果数：{{count}}",
+    "shortQuery": "按回车键搜索一到两个字符。",
+    "failed": "无法加载搜索结果。",
+    "context": "消息记录",
+    "live": "返回当前聊天",
+    "missing": "此消息已不可用。"
+  },
   "confirm": {
     "title": "确认操作",
     "message": "确定要继续吗？",

@@ -25,6 +25,7 @@ const GroupChatCreatorModal = deferredModal(() => import('./GroupChatCreatorModa
 const AddGroupMemberModal = deferredModal(() => import('@/components/chat/AddGroupMemberModal'))
 const MemberVoiceModal = deferredModal(() => import('./MemberVoiceModal'))
 const ManageChatsModal = deferredModal(() => import('./ManageChatsModal'))
+const AllChatsSearchModal = deferredModal(() => import('./AllChatsSearchModal'))
 const ChatPickerModal = deferredModal(() => import('./ChatPickerModal'))
 const MemoryCortexDiagnosticsModal = deferredModal(() => import('./MemoryCortexDiagnosticsModal'))
 const CommandPalette = deferredModal(() => import('./CommandPalette'))
@@ -59,6 +60,7 @@ export default function ModalContainer() {
     return () => window.removeEventListener('spindle:open-settings', handler)
   }, [])
 
+  const userId = useStore(s => s.user?.id)
   const activeModal = useStore((s) => s.activeModal)
   const modalProps = useStore((s) => s.modalProps)
   const closeModal = useStore((s) => s.closeModal)
@@ -119,14 +121,16 @@ export default function ModalContainer() {
       {activeModal === 'groupChatCreator' && <GroupChatCreatorModal />}
       {activeModal === 'addGroupMember' && modalProps.chatId && <AddGroupMemberModal />}
       {activeModal === 'memberVoice' && modalProps.chatId && modalProps.characterId && <MemberVoiceModal />}
-      {activeModal === 'manageChats' && <ManageChatsModal />}
+      {activeModal === 'manageChats' && <ManageChatsModal key={JSON.stringify([userId, modalProps.characterId, modalProps.groupCharacterIds])} />}
       {activeModal === 'hiddenFromHome' && <HiddenFromHomeModal />}
+      {activeModal === 'allChatsSearch' && <AllChatsSearchModal key={userId} initialQuery={modalProps.query}
+        onSelect={(chatId, messageId, query) => { modalProps.onSelect?.(chatId, messageId, query); closeModal() }} onClose={closeModal} />}
       {activeModal === 'chatPicker' && modalProps.characterId && modalProps.characterName && (
-        <ChatPickerModal
+        <ChatPickerModal key={JSON.stringify([userId, modalProps.characterId])}
           characterId={modalProps.characterId}
           characterName={modalProps.characterName}
-          onSelect={(chatId) => {
-            modalProps.onSelect?.(chatId)
+          onSelect={(chatId, messageId, query) => {
+            modalProps.onSelect?.(chatId, messageId, query)
             closeModal()
           }}
           onDismiss={closeModal}

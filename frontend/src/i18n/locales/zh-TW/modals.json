@@ -1,4 +1,18 @@
 {
+  "historySearch": {
+    "all": "搜尋所有聊天",
+    "scope": "搜尋範圍",
+    "chats": "聊天",
+    "messages": "訊息",
+    "findChats": "搜尋聊天名稱…",
+    "findMessages": "搜尋訊息…",
+    "showing": "本頁結果數：{{count}}",
+    "shortQuery": "按 Enter 鍵搜尋一到兩個字元。",
+    "failed": "無法載入搜尋結果。",
+    "context": "訊息記錄",
+    "live": "返回目前聊天",
+    "missing": "此訊息已無法查看。"
+  },
   "confirm": {
     "title": "確認操作",
     "message": "確定要繼續嗎？",
