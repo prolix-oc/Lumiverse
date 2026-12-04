@@ -88,16 +88,27 @@ describe('frontend startup readiness', () => {
 
 
 describe('native surface lifetime', () => {
-  test('keeps the opaque canvas and mask-free app surface after React replaces the launch shell', async () => {
+  test('keeps the native fill on the frame behind the wallpaper after the launch shell closes', async () => {
     const view = page('<div id="root"></div>', undefined, null, 'frontend', { surfaceMode: 'opaque', nativeColor: [61, 20, 32] });
     const doc = view.dom.window.document;
     expect(doc.documentElement.getAttribute('data-desktop-surface')).toBe('opaque');
     expect(doc.documentElement.style.getPropertyValue('--lumiverse-native-background')).toBe('rgb(61,20,32)');
-    doc.getElementById('root')!.innerHTML = '<main data-app-root>Ready</main>';
+    doc.getElementById('root')!.innerHTML = '<div data-app-frame><div aria-hidden="true"></div><main data-app-root>Ready</main></div>';
     await Promise.resolve();
     expect(view.shell()).toBeNull();
     expect(doc.getElementById('lumiverse-native-surface')).not.toBeNull();
-    expect(view.dom.window.getComputedStyle(doc.querySelector('main')!).clipPath).toBe('none');
+    const surfaceStyle = view.dom.window.getComputedStyle(doc.querySelector('[data-app-frame]')!);
+    // JSDOM can return the unresolved custom property for a computed color.
+    expect(['var(--lumiverse-native-background)', 'rgb(61, 20, 32)']).toContain(surfaceStyle.backgroundColor);
+    expect(surfaceStyle.clipPath).toBe('none');
+    const workspaceStyle = view.dom.window.getComputedStyle(doc.querySelector('[data-app-root]')!);
+    expect(workspaceStyle.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+  });
+
+  test('keeps the opaque surface on the root of a frontend without an app frame', () => {
+    const view = page('<main data-app-root>Ready</main>', undefined, null, 'frontend', { surfaceMode: 'opaque' });
+    const surfaceStyle = view.dom.window.getComputedStyle(view.dom.window.document.querySelector('main')!);
+    expect(surfaceStyle.clipPath).toBe('none');
   });
 
   test('does not install opaque overrides for a translucent window', async () => {

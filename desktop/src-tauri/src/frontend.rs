@@ -632,7 +632,23 @@ fn frontend_startup_shell_script(
     set('--lumiverse-startup-background', color);
     const surfaceStyle = document.createElement('style');
     surfaceStyle.id = 'lumiverse-native-surface';
-    surfaceStyle.textContent = 'html[data-desktop-surface="opaque"]{{background:var(--lumiverse-native-background)!important;--desktop-window-corner-radius:0px!important;border-radius:0!important}}html[data-desktop-surface="opaque"] body{{background:var(--lumiverse-native-background)}}html[data-desktop-surface="opaque"] [data-app-root]{{background-color:var(--lumiverse-native-background)!important;border-radius:0!important;clip-path:none!important}}';
+    surfaceStyle.textContent = `
+      html[data-desktop-surface="opaque"] {{
+        background: var(--lumiverse-native-background) !important;
+        --desktop-window-corner-radius: 0px !important;
+        border-radius: 0 !important;
+      }}
+      html[data-desktop-surface="opaque"] body {{
+        background: var(--lumiverse-native-background);
+      }}
+      /* Older frontends use the app root itself as the wallpaper surface. */
+      html[data-desktop-surface="opaque"] [data-app-frame],
+      html[data-desktop-surface="opaque"] [data-app-root]:not([data-app-frame] *) {{
+        background-color: var(--lumiverse-native-background) !important;
+        border-radius: 0 !important;
+        clip-path: none !important;
+      }}
+    `;
     (document.head || root).appendChild(surfaceStyle);
   }}
   if ('{windows_corners}') root.setAttribute('data-desktop-windows-corners', '{windows_corners}');

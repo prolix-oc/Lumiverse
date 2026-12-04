@@ -83,6 +83,11 @@
   clip-path: inset(0 round var(--desktop-window-corner-radius));
 }
 
+/* Older desktop hosts inject an important native fill on the foreground root. */
+:global(html[data-tauri-desktop][data-desktop-surface="opaque"]) .app {
+  background-color: transparent !important;
+}
+
 /* Standalone iOS clients leave bottom safe-area clearance to individual views,
    so views can extend into the home indicator zone (like the chat input bar filling to
    the screen edge). Individual views handle their own safe-area clearance.
