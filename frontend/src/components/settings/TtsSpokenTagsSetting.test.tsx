@@ -95,6 +95,20 @@ describe('parseTtsSpokenTagDraft', () => {
     })
   })
 
+  test('a multi-line list with trailing periods expands to every name', () => {
+    const draft = [
+      'apricot, rust, cinnamon, garnet, olive, moss',
+      'denim, slate, indigo, heather, ash, mist, pine, obsidian, pewter, steel, teal, juniper, periwinkle, amethyst, plum, mulberry.',
+      'crimson, pomegranate, cerise, fuchsia, orchid, violet, iris, royal, cobalt, sapphire, ocean, petrol, emerald, jade, malachite, viridian.',
+      'sunflower, lemon, tangerine, persimmon, scarlet, carnation, hotpink, magenta, wisteria, azure, cyan, turquoise, aquamarine, mint, lime, chartreuse',
+    ].join('\n')
+    const parsed = parseTtsSpokenTagDraft(draft, [])
+    expect(parsed.added).toHaveLength(54)
+    expect(parsed.added).toContain('mulberry')
+    expect(parsed.added).toContain('denim')
+    expect(parsed).toMatchObject({ invalid: [], builtIn: [], duplicate: [] })
+  })
+
   test('a pasted 64-color palette becomes 64 tags in one step', () => {
     const palette = Array.from({ length: 64 }, (_, index) => `color${index}`)
     expect(parseTtsSpokenTagDraft(palette.join(', '), []).added).toEqual(palette)
@@ -158,6 +172,27 @@ describe('TtsSpokenTagsSetting', () => {
     expect(chips()).toEqual(['<speech>', '<copper>', '<amber>'])
     expect(alertText()).toBe('voice.spokenTagsInvalid:9livesvoice.spokenTagsBuiltIn:<p>voice.spokenTagsDuplicate:<speech>')
     expect(input().value).toBe('9lives')
+  })
+
+  test('pasting several lines shows them comma-separated, then adds every name', () => {
+    mount()
+    type('amber, ')
+    input().setSelectionRange(7, 7)
+    const paste = new dom.window.Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => '\nolive, moss\r\ndenim, mulberry.\n' } })
+    act(() => { input().dispatchEvent(paste) })
+    expect(paste.defaultPrevented).toBe(true)
+    expect(input().value).toBe('amber, olive, moss, denim, mulberry.')
+    act(() => addButton().click())
+    expect(saved).toEqual([['amber', 'olive', 'moss', 'denim', 'mulberry']])
+  })
+
+  test('a single-line paste is left to the browser', () => {
+    mount()
+    const paste = new dom.window.Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { getData: () => 'olive, moss' } })
+    act(() => { input().dispatchEvent(paste) })
+    expect(paste.defaultPrevented).toBe(false)
   })
 
   test('editing the draft clears a previous error', () => {

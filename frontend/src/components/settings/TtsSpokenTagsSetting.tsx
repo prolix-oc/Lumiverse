@@ -16,13 +16,15 @@ export interface TtsSpokenTagDraft {
 }
 
 /**
- * Split a draft on commas and whitespace so a whole palette can be pasted at
- * once, then sort each entry into what will be added and why the rest won't.
+ * Split a draft on commas, semicolons, periods and whitespace so a whole
+ * palette can be pasted at once (periods and semicolons can't appear in tag
+ * names, so a list copied from prose with trailing periods still works),
+ * then sort each entry into what will be added and why the rest won't.
  */
 export function parseTtsSpokenTagDraft(draft: string, tags: readonly string[]): TtsSpokenTagDraft {
   const result: TtsSpokenTagDraft = { added: [], invalid: [], builtIn: [], duplicate: [] }
   const seen = new Set(tags)
-  for (const entry of draft.split(/[\s,]+/).filter(Boolean)) {
+  for (const entry of draft.split(/[\s,;.]+/).filter(Boolean)) {
     const name = normalizeTtsTagName(entry)
     if (!name) result.invalid.push(entry)
     else if (isBuiltInTtsProseTag(name)) result.builtIn.push(name)
@@ -96,6 +98,19 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
           spellCheck={false}
           onChange={(event) => {
             setDraft(event.target.value)
+            if (rejected) setRejected(null)
+          }}
+          onPaste={(event) => {
+            // Single-line inputs flatten pasted line breaks inconsistently
+            // across browsers. Turn each break into a visible comma instead.
+            const text = event.clipboardData.getData('text')
+            if (!/[\r\n]/.test(text)) return
+            event.preventDefault()
+            const input = event.currentTarget
+            const start = input.selectionStart ?? draft.length
+            const end = input.selectionEnd ?? start
+            const pasted = text.trim().replace(/\s*[\r\n]+\s*/g, ', ')
+            setDraft(draft.slice(0, start) + pasted + draft.slice(end))
             if (rejected) setRejected(null)
           }}
           onKeyDown={(event) => {
