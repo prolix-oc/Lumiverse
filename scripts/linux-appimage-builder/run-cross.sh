@@ -108,7 +108,9 @@ docker run --platform linux/arm64 "${build_security[@]}" "${arm_mounts[@]}" "$ar
 echo '[arm64-cross] Native x64 compiler: ARM64 application tests'
 docker run --platform linux/amd64 "${build_security[@]}" "${native_mounts[@]}" "$cross_image" bash scripts/linux-appimage-builder/cross-compile.sh tests
 echo '[arm64-cross] Execute ARM64 application tests'
-docker run --platform linux/arm64 "${build_security[@]}" "${arm_mounts[@]}" "$arm_image" bun scripts/linux-arm64-cross.ts run-tests
+# The process-tree test deliberately orphans a child. Give it a PID 1 that
+# reaps exited children so kill -0 observes the same lifecycle as on a desktop.
+docker run --init --platform linux/arm64 "${build_security[@]}" "${arm_mounts[@]}" "$arm_image" bun scripts/linux-arm64-cross.ts run-tests
 echo '[arm64-cross] Native x64 compiler: ARM64 release application'
 docker run --platform linux/amd64 "${build_security[@]}" "${native_mounts[@]}" "$cross_image" bash scripts/linux-appimage-builder/cross-compile.sh app
 echo '[arm64-cross] ARM64 AppImage packaging without recompilation'
