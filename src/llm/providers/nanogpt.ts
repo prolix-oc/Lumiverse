@@ -3,6 +3,8 @@ import { COMMON_PARAMS, type ProviderCapabilities } from "../param-schema";
 import type { GenerationRequest } from "../types";
 import type { NanoGptConnectionSettings, NanoGptProviderRouting } from "../../types/nanogpt";
 
+export const NANOGPT_API_BASE_URL = "https://api.nano-gpt.com/api/v1";
+
 /** Send only documented controls. Invalid hard constraints must fail, not disappear. */
 export function buildNanoGptRouting(raw: NanoGptProviderRouting): NanoGptProviderRouting {
   const routing: NanoGptProviderRouting = {};
@@ -55,7 +57,7 @@ export function buildNanoGptRouting(raw: NanoGptProviderRouting): NanoGptProvide
 export class NanoGPTProvider extends OpenAICompatibleProvider {
   readonly name = "nanogpt";
   readonly displayName = "NanoGPT";
-  readonly defaultUrl = "https://nano-gpt.com/api/v1";
+  readonly defaultUrl = NANOGPT_API_BASE_URL;
 
   protected buildBody(request: GenerationRequest, stream: boolean): any {
     const body = super.buildBody(request, stream);

@@ -19,7 +19,7 @@ function mockConnection(provider = "nanogpt") {
 
 test("account and discovery paths retain the configured host and remove the inference prefix", () => {
   expect(resolveNanoGptApiEndpoint("https://api.nano-gpt.com/api/subscription/v1?ignored=yes#fragment", "/api/models/moonshotai%2Fkimi-k2.6/providers").toString()).toBe("https://api.nano-gpt.com/api/models/moonshotai%2Fkimi-k2.6/providers");
-  expect(resolveNanoGptApiEndpoint(undefined, "/api/check-balance").toString()).toBe("https://nano-gpt.com/api/check-balance");
+  expect(resolveNanoGptApiEndpoint(undefined, "/api/check-balance").toString()).toBe("https://api.nano-gpt.com/api/check-balance");
 });
 
 test("provider discovery encodes IDs once and preserves public prices and availability", async () => {
@@ -40,6 +40,7 @@ test("provider discovery accepts a new unsaved connection and reports unsupporte
   const fetchSpy = spy(globalThis, "fetch").mockResolvedValue(Response.json({ supportsProviderSelection: false, providers: [] }));
   expect((await discoverModelProviders("alice", { model: "closed-model", api_key: "placeholder" })).supportsProviderSelection).toBe(false);
   expect(fetchSpy).toHaveBeenCalledTimes(1);
+  expect(String(fetchSpy.mock.calls[0][0])).toBe("https://api.nano-gpt.com/api/models/closed-model/providers");
 });
 
 test("provider discovery reads the providerDetails list returned for models without provider selection", async () => {
@@ -69,7 +70,7 @@ test("provider discovery still rejects a payload carrying neither list", async (
 test("balance uses the documented POST endpoint and parses string balances", async () => {
   const fetchSpy = spy(globalThis, "fetch").mockResolvedValue(Response.json({ usd_balance: "12.1234", nano_balance: "0.5", nanoDepositAddress: "private-account-address" }));
   expect(await fetchPaygoBalance("placeholder")).toEqual({ usd_balance: 12.1234, nano_balance: 0.5 });
-  expect(String(fetchSpy.mock.calls[0][0])).toBe("https://nano-gpt.com/api/check-balance");
+  expect(String(fetchSpy.mock.calls[0][0])).toBe("https://api.nano-gpt.com/api/check-balance");
   expect(fetchSpy.mock.calls[0][1]?.method).toBe("POST");
   expect(fetchSpy.mock.calls[0][1]?.headers).toHaveProperty("x-api-key");
 });

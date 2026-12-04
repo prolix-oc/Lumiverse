@@ -2,6 +2,7 @@ import { createProviderPkce, exchangeProviderPkce } from "./provider-pkce";
 import type { ConnectionProfile } from "../types/connection-profile";
 import * as connSvc from "./connections.service";
 import * as secretsSvc from "./secrets.service";
+import { NANOGPT_API_BASE_URL } from "../llm/providers/nanogpt";
 import { describeProviderError, fetchProviderJson } from "../utils/provider-errors";
 import type { NanoGptBalance, NanoGptModelProvider, NanoGptModelProviders, NanoGptPaygoUsage } from "../types/nanogpt";
 
@@ -24,7 +25,7 @@ type NanoGptProviderDiscoveryResponse = Omit<NanoGptModelProviders, "providers">
 
 /** Discovery and balance are rooted at /api, even with a subscription API base. */
 export function resolveNanoGptApiEndpoint(apiUrl: string | null | undefined, path: string): URL {
-  const url = new URL(apiUrl?.trim() || "https://nano-gpt.com/api/v1");
+  const url = new URL(apiUrl?.trim() || NANOGPT_API_BASE_URL);
   if (!["https:", "http:"].includes(url.protocol)) throw new Error("Invalid NanoGPT API URL");
   url.pathname = path;
   url.search = "";

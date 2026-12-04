@@ -179,6 +179,10 @@ Only managed API (MaaS) models can be called directly by this connection. A self
 
 ## NanoGPT Usage
 
+### API endpoint
+
+The built-in NanoGPT connection defaults to `https://api.nano-gpt.com/api/v1`. NanoGPT's direct API host allows up to 32 MiB for an authenticated chat request, including any images embedded in the JSON body, and supports longer runtimes. The website host's request limit is about 4.5 MB. Individual models and upstream providers can impose their own limits. [NanoGPT API hosts](https://docs.nano-gpt.com/api-reference/miscellaneous/api-hosts)
+
 ### Prompt caching
 
 For NanoGPT Claude models, **Enable Prompt Caching** sends NanoGPT's explicit caching helper. When **Cache Cutoff Message Index** is blank, Lumiverse derives a cutoff before the newest assistant turn and reserves six more history messages to reduce cache misses from recent prompt rewrites. Short prompts and requests without a completed assistant turn retain NanoGPT's automatic placement. Other model families keep their existing implicit caching behavior.

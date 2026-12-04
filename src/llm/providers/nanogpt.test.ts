@@ -54,7 +54,7 @@ describe("NanoGPT routing at dispatch", () => {
       const request: GenerationRequest = { model: "z-ai/glm-5", messages: [{ role: "user", content: "Hi" }], parameters };
       if (stream) { for await (const _chunk of provider.generateStream("placeholder", "", request)) { /* drain */ } }
       else await provider.generate("placeholder", "", request);
-      expect(sent[0].url).toBe("https://nano-gpt.com/api/v1/chat/completions");
+      expect(sent[0].url).toBe("https://api.nano-gpt.com/api/v1/chat/completions");
       expect(sent[0].body).toMatchObject({ model: "z-ai/glm-5", billing_mode: "paygo", caching: true, temperature: 0.7, provider: settings.model_overrides["z-ai/glm-5"], stream });
       expect(sent[0].body._nanogpt).toBeUndefined();
       expect(sent[0].body._include_usage).toBeUndefined();
@@ -62,6 +62,26 @@ describe("NanoGPT routing at dispatch", () => {
       expect(parameters._nanogpt).toBe(settings);
     });
   }
+
+  test("sends a multi-image request above the website host's size limit to the direct host", async () => {
+    mockGeneration();
+    const data = Buffer.alloc(2 * 1024 * 1024).toString("base64");
+    const result = await provider.generate("placeholder", resolveEffectiveApiUrl({ provider: "nanogpt" }), {
+      model: "vision-model",
+      messages: [{ role: "user", content: [
+        { type: "text", text: "Compare these images." },
+        { type: "image", mime_type: "image/png", data },
+        { type: "image", mime_type: "image/png", data },
+      ] }],
+    });
+
+    expect(sent[0].url).toBe("https://api.nano-gpt.com/api/v1/chat/completions");
+    const [, firstImage, secondImage] = sent[0].body.messages[0].content;
+    expect(firstImage.type).toBe("image_url");
+    expect(secondImage.type).toBe("image_url");
+    expect(firstImage.image_url.url.length + secondImage.image_url.url.length).toBeGreaterThan(4_500_000);
+    expect(result.content).toBe("Hello");
+  });
 
   test("automatic requests keep the existing billing and routing behavior", async () => {
     mockGeneration();
@@ -82,7 +102,7 @@ describe("NanoGPT routing at dispatch", () => {
     const parameters: Record<string, unknown> = {};
     injectConnectionMetadataFlags(connection, parameters);
     await provider.generate("placeholder", resolveEffectiveApiUrl(connection), { model: "model", messages: [], parameters });
-    expect(sent[0].url).toBe("https://nano-gpt.com/api/subscription/v1/chat/completions");
+    expect(sent[0].url).toBe("https://api.nano-gpt.com/api/subscription/v1/chat/completions");
     expect(sent[0].body.provider).toBeUndefined();
     expect(sent[0].body.billing_mode).toBeUndefined();
   });
