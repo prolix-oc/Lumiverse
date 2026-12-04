@@ -111,6 +111,12 @@ mock.module('lucide-react', () => ({
   ExternalLink: () => createElement('span'),
   Plus: () => createElement('span'),
   X: () => createElement('span'),
+  Check: () => createElement('span'),
+  Copy: () => createElement('span'),
+  Trash2: () => createElement('span'),
+}))
+mock.module('@/components/shared/ConfirmationModal', () => ({
+  default: () => null,
 }))
 mock.module('./VoiceSettings.module.css', () => ({
   default: new Proxy({}, { get: (_target, key) => String(key) }),

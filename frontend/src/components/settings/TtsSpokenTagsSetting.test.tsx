@@ -20,11 +20,30 @@ Object.assign(globalThis, {
 mock.module('react-i18next', () => ({
   useTranslation: () => ({
     // Echo the key plus any interpolated tag so assertions can see both.
-    t: (key: string, opts?: { tag?: string; tags?: string }) => {
-      const value = opts?.tag ?? opts?.tags
+    t: (key: string, opts?: { tag?: string; tags?: string; count?: number }) => {
+      const value = opts?.tag ?? opts?.tags ?? opts?.count
       return value ? `${key}:${value}` : key
     },
   }),
+}))
+let clipboardWrites: string[] = []
+let clipboardFails = false
+mock.module('@/lib/clipboard', () => ({
+  copyTextToClipboard: async (text: string) => {
+    if (clipboardFails) throw new Error('denied')
+    clipboardWrites.push(text)
+  },
+}))
+// A minimal stand-in that keeps the real modal's contract: message, confirm, cancel.
+mock.module('@/components/shared/ConfirmationModal', () => ({
+  default: ({ isOpen, title, message, onConfirm, onCancel }: {
+    isOpen: boolean; title: string; message: string
+    onConfirm: (value: string, checked: boolean) => void; onCancel: () => void
+  }) => isOpen ? createElement('div', { role: 'dialog', 'aria-label': title },
+    message,
+    createElement('button', { 'data-action': 'confirm', onClick: () => onConfirm('', false) }, 'confirm'),
+    createElement('button', { 'data-action': 'cancel', onClick: onCancel }, 'cancel'),
+  ) : null,
 }))
 mock.module('./VoiceSettings.module.css', () => ({
   default: new Proxy({}, { get: (_target, key) => String(key) }),
@@ -32,7 +51,7 @@ mock.module('./VoiceSettings.module.css', () => ({
 
 // react-dom picks its input-event strategy at load time, so load it after the DOM exists.
 const { createRoot } = await import('react-dom/client')
-const { default: TtsSpokenTagsSetting, parseTtsSpokenTagDraft } = await import('./TtsSpokenTagsSetting')
+const { default: TtsSpokenTagsSetting, parseTtsSpokenTagDraft, COPY_FEEDBACK_MS } = await import('./TtsSpokenTagsSetting')
 
 let root: Root | null = null
 let host: HTMLDivElement | null = null
@@ -77,7 +96,11 @@ function pressEnter() {
   })
 }
 
-beforeEach(() => { saved = [] })
+beforeEach(() => {
+  saved = []
+  clipboardWrites = []
+  clipboardFails = false
+})
 afterEach(() => {
   act(() => root?.unmount())
   host?.remove()
@@ -216,5 +239,60 @@ describe('TtsSpokenTagsSetting', () => {
     act(() => host!.querySelector<HTMLButtonElement>('button[aria-label="voice.spokenTagsRemove:ooc"]')!.click())
     expect(saved.at(-1)).toEqual([])
     expect(host!.textContent).toContain('voice.spokenTagsEmpty')
+  })
+
+  const buttonByText = (text: string) => Array.from(host!.querySelectorAll('button'))
+    .find((button) => button.textContent === text) as HTMLButtonElement | undefined
+  const statusText = () => host!.querySelector('[role="status"]')?.textContent
+
+  test('list actions only appear when there are tags', () => {
+    mount()
+    expect(buttonByText('voice.spokenTagsCopyAll')).toBeUndefined()
+    expect(buttonByText('voice.spokenTagsClearAll')).toBeUndefined()
+  })
+
+  test('Copy all copies a comma-separated list that pastes straight back in', async () => {
+    mount(['copper', 'amber', 'inner-voice'])
+    await act(async () => { buttonByText('voice.spokenTagsCopyAll')!.click() })
+    expect(clipboardWrites).toEqual(['copper, amber, inner-voice'])
+    expect(parseTtsSpokenTagDraft(clipboardWrites[0], []).added).toEqual(['copper', 'amber', 'inner-voice'])
+    expect(buttonByText('voice.spokenTagsCopied')).toBeDefined()
+    expect(statusText()).toBe('voice.spokenTagsCopied')
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, COPY_FEEDBACK_MS + 50)) })
+    expect(buttonByText('voice.spokenTagsCopyAll')).toBeDefined()
+    expect(statusText()).toBe('')
+  })
+
+  test('a failed copy says so instead of claiming success', async () => {
+    clipboardFails = true
+    mount(['copper'])
+    await act(async () => { buttonByText('voice.spokenTagsCopyAll')!.click() })
+    expect(Array.from(host!.querySelectorAll('[role="alert"]')).map((node) => node.textContent))
+      .toContain('voice.spokenTagsCopyFailed')
+    expect(buttonByText('voice.spokenTagsCopied')).toBeUndefined()
+    expect(statusText()).toBe('')
+  })
+
+  test('Clear all asks first; cancel keeps every tag', () => {
+    mount(['copper', 'amber'])
+    act(() => buttonByText('voice.spokenTagsClearAll')!.click())
+    const dialog = host!.querySelector('[role="dialog"]')!
+    expect(dialog.getAttribute('aria-label')).toBe('voice.spokenTagsClearTitle')
+    expect(dialog.textContent).toContain('voice.spokenTagsClearMessage:2')
+    expect(saved).toEqual([])
+    act(() => host!.querySelector<HTMLButtonElement>('[data-action="cancel"]')!.click())
+    expect(host!.querySelector('[role="dialog"]')).toBeNull()
+    expect(saved).toEqual([])
+    expect(chips()).toEqual(['<copper>', '<amber>'])
+  })
+
+  test('confirming Clear all empties the list and returns focus to the input', () => {
+    mount(['copper', 'amber'])
+    act(() => buttonByText('voice.spokenTagsClearAll')!.click())
+    act(() => host!.querySelector<HTMLButtonElement>('[data-action="confirm"]')!.click())
+    expect(saved).toEqual([[]])
+    expect(host!.querySelector('[role="dialog"]')).toBeNull()
+    expect(host!.textContent).toContain('voice.spokenTagsEmpty')
+    expect(document.activeElement).toBe(input())
   })
 })

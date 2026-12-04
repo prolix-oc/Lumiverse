@@ -1,6 +1,8 @@
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, X } from 'lucide-react'
+import { Check, Copy, Plus, Trash2, X } from 'lucide-react'
+import ConfirmationModal from '@/components/shared/ConfirmationModal'
+import { copyTextToClipboard } from '@/lib/clipboard'
 import { isBuiltInTtsProseTag, normalizeTtsTagName } from '@/lib/speechDetection'
 import styles from './VoiceSettings.module.css'
 
@@ -37,6 +39,9 @@ export function parseTtsSpokenTagDraft(draft: string, tags: readonly string[]): 
   return result
 }
 
+/** How long the Copy all button shows its "Copied" confirmation. */
+export const COPY_FEEDBACK_MS = 2000
+
 const listTags = (names: string[]) => [...new Set(names)].map((name) => `<${name}>`).join(', ')
 
 /**
@@ -50,9 +55,34 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
   const { t } = useTranslation('settings')
   const [draft, setDraft] = useState('')
   const [rejected, setRejected] = useState<Omit<TtsSpokenTagDraft, 'added'> | null>(null)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const [confirmingClear, setConfirmingClear] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const hintId = useId()
   const errorId = useId()
+
+  useEffect(() => {
+    if (copyState !== 'copied') return
+    const timer = setTimeout(() => setCopyState('idle'), COPY_FEEDBACK_MS)
+    return () => clearTimeout(timer)
+  }, [copyState])
+
+  // Plain names, comma-separated, so the copy pastes straight back into the box.
+  const copyAll = async () => {
+    try {
+      await copyTextToClipboard(tags.join(', '))
+      setCopyState('copied')
+    } catch {
+      setCopyState('failed')
+    }
+  }
+
+  const clearAll = () => {
+    setConfirmingClear(false)
+    setCopyState('idle')
+    onChange([])
+    inputRef.current?.focus()
+  }
 
   const add = () => {
     if (!draft.trim()) return
@@ -136,7 +166,27 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
 
       {tags.length === 0 ? (
         <div className={styles.hint}>{t('voice.spokenTagsEmpty')}</div>
-      ) : (
+      ) : (<>
+        <div className={styles.tagListActions}>
+          <button type="button" className={styles.actionBtn} onClick={() => { void copyAll() }}>
+            {copyState === 'copied' ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}
+            {copyState === 'copied' ? t('voice.spokenTagsCopied') : t('voice.spokenTagsCopyAll')}
+          </button>
+          <button
+            type="button"
+            className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
+            onClick={() => setConfirmingClear(true)}
+          >
+            <Trash2 size={12} aria-hidden="true" />
+            {t('voice.spokenTagsClearAll')}
+          </button>
+          <span className={styles.srOnly} role="status">
+            {copyState === 'copied' ? t('voice.spokenTagsCopied') : ''}
+          </span>
+        </div>
+        {copyState === 'failed' && (
+          <div className={styles.fieldError} role="alert">{t('voice.spokenTagsCopyFailed')}</div>
+        )}
         <ul className={styles.tagChips} aria-label={t('voice.spokenTags')}>
           {tags.map((tag) => (
             <li key={tag} className={styles.tagChip}>
@@ -153,6 +203,18 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
             </li>
           ))}
         </ul>
+      </>)}
+
+      {confirmingClear && (
+        <ConfirmationModal
+          isOpen
+          variant="danger"
+          title={t('voice.spokenTagsClearTitle')}
+          message={t('voice.spokenTagsClearMessage', { count: tags.length })}
+          confirmText={t('voice.spokenTagsClearAll')}
+          onConfirm={clearAll}
+          onCancel={() => setConfirmingClear(false)}
+        />
       )}
     </div>
   )

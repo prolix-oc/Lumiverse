@@ -196,6 +196,26 @@
   display: none;
 }
 
+.tagListActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.actionBtnDanger:hover:not(:disabled) {
+  border-color: var(--lumiverse-danger);
+  color: var(--lumiverse-danger);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
 .tagChips {
   display: flex;
   flex-wrap: wrap;
