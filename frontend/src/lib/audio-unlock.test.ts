@@ -173,6 +173,38 @@ test.each(['android', 'ios', 'android-init', 'ios-init'])('%s plays default and 
   expect(contexts[1]!.sources[0]!.disconnected).toBe(true)
 })
 
+test.each(['ios', 'android'])('%s uses the native player for default and authenticated custom sounds', async platform => {
+  nativeHost(platform)
+  const play = mock(async (_data: string) => true)
+  const stop = mock(async () => true)
+  if (platform === 'ios') {
+    Object.assign(window, { __LUMIVERSE_IOS_NATIVE__: {
+      version: 1,
+      notificationSound: 1,
+      request: (action: string, payload: { data: string }) => action === 'notificationSound.play' ? play(payload.data) : stop(),
+    } })
+  } else {
+    Object.assign(window, { __LUMIVERSE_ANDROID_AUDIO__: { play, stop } })
+  }
+
+  const { notification } = await modules()
+  await notification.playNotificationSound()
+  await notification.playNotificationSound(123)
+  expect(stop).toHaveBeenCalledTimes(1)
+  expect(play.mock.calls).toEqual([['AQIDBA=='], ['AQIDBA==']])
+  expect(soundRequests.map(({ src, options }) => [src, options?.credentials])).toEqual([
+    ['/message-received.mp3', 'include'],
+    ['/api/v1/notification-sounds/completion?v=123', 'include'],
+  ])
+  expect(contexts).toHaveLength(0)
+  expect(audioElements).toHaveLength(0)
+
+  play.mockResolvedValueOnce(false)
+  await notification.playNotificationSound(123)
+  expect(contexts[0]?.starts).toBe(1)
+  expect(contexts[0]?.silentBuffers).toBe(0)
+})
+
 test.each(['decode', 'resume', 'start'])('mobile %s failures release audio output and can be retried', async failure => {
   nativeHost('ios')
   Object.assign(window, { AudioContext: class extends FakeContext {
@@ -261,6 +293,42 @@ test.each(platforms)('%s lazily starts real TTS and resumes after interruption w
   expect(contexts[0]!.starts).toBe(2)
   expect(contexts[0]!.resumes).toBe(2)
   expect(contexts[0]!.silentBuffers).toBe(0)
+})
+
+test('mobile TTS opens audio only for real speech and releases it when playback ends or stops', async () => {
+  nativeHost('ios')
+  const { tts } = await modules()
+  tts.speakSegments([Promise.resolve(null)])
+  await Bun.sleep(0)
+  expect(tts.isSpeaking()).toBe(false)
+  expect(contexts).toHaveLength(0)
+
+  tts.speak(new ArrayBuffer(4), 'message')
+  await Bun.sleep(0)
+  contexts[0]!.sources[0]!.onended!()
+  expect(contexts[0]!.closes).toBe(1)
+  expect(tts.isSpeaking()).toBe(false)
+
+  tts.speak(new ArrayBuffer(4), 'next message')
+  await Bun.sleep(0)
+  expect(contexts[1]!.starts).toBe(1)
+  tts.stop()
+  expect(contexts[1]!.closes).toBe(1)
+})
+
+test('mobile TTS releases audio after a source fails to start', async () => {
+  nativeHost('android')
+  Object.assign(globalThis, { AudioContext: class extends FakeContext {
+    failStart = true
+  } })
+  const { tts } = await modules()
+  const report = mock((_error: Error) => {})
+  tts.onTTSEvent('error', report)
+  tts.speak(new ArrayBuffer(4), 'message')
+  await Bun.sleep(0)
+  expect(report).toHaveBeenCalledWith(new Error('start failed'))
+  expect(contexts[0]!.closes).toBe(1)
+  expect(tts.isSpeaking()).toBe(false)
 })
 
 test('browser sessions retain gesture-based primers and only play notifications after unlocking', async () => {

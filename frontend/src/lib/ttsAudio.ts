@@ -9,16 +9,10 @@
  * WebViews allow playback directly and create their context for actual audio.
  */
 
-import { isTauriWebView } from '@/lib/desktopWebView'
+import { isTauriMobile, isTauriWebView } from '@/lib/desktopWebView'
 
 let ctx: AudioContext | null = null
 let gainNode: GainNode | null = null
-/**
- * Most recently scheduled source. `stop()` and `setTTSSpeed()` poke at it.
- * NOT a "what's playing right now" pointer — once `drainQueue()` schedules
- * a chain of sources, several may be queued on the audio clock at once.
- */
-let lastScheduledSource: AudioBufferSourceNode | null = null
 /** Live sources scheduled but not yet `onended`. Drives end-of-playback. */
 let scheduledSources = new Set<AudioBufferSourceNode>()
 /**
@@ -120,6 +114,14 @@ function requireContext(): AudioContext {
   return context
 }
 
+function releaseMobileContext(): void {
+  if (!ctx || !isTauriMobile()) return
+  const context = ctx
+  ctx = null
+  gainNode = null
+  void context.close().catch(() => {})
+}
+
 /** Tracks whether we've successfully pushed any audio through the context yet. */
 let hasPlayedSilentUnlock = false
 
@@ -216,7 +218,7 @@ export function setTTSSpeed(s: number): void {
  * dispatch (which can spike to 16ms+ under load).
  */
 function drainQueue(): void {
-  if (paused) return
+  if (paused || queue.length === 0) return
   const c = requireContext()
   // The native context is created lazily for real playback. The OS may also
   // suspend/interrupt it in the background; resume when audio is requested.
@@ -230,31 +232,25 @@ function drainQueue(): void {
     source.playbackRate.value = speed
     source.connect(gainNode!)
 
-    scheduledSources.add(source)
     source.onended = () => {
       scheduledSources.delete(source)
-      // End-of-playback fires when nothing is scheduled, the queue is empty,
-      // and no producer is still feeding us. `playing` is the producer-side
-      // flag — callers (`speak`, `speakSegments`) set it true on first push
-      // and clear it themselves when they know no more buffers are coming.
-      if (scheduledSources.size === 0 && queue.length === 0 && !pendingProducers) {
-        playing = false
-        nextStartTime = 0
-        lastScheduledSource = null
-        setActiveId(null)
-        onEndCb?.()
-        notifySpeaking()
-      }
+      maybeFireEnd()
     }
 
     const now = c.currentTime
     const startAt = Math.max(now, nextStartTime)
+    try {
+      source.start(startAt)
+    } catch (err) {
+      source.disconnect()
+      onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
+      continue
+    }
+    scheduledSources.add(source)
     // playbackRate compresses or stretches the buffer's wall-clock duration,
     // so divide to predict the actual end time on the audio clock.
     const dur = buffer.duration / (speed || 1)
     nextStartTime = startAt + dur
-    lastScheduledSource = source
-    source.start(startAt)
   }
 }
 
@@ -309,25 +305,21 @@ export function speak(audioData: ArrayBuffer, messageId?: string): void {
   pendingProducers++
   const mySession = session
   decodeChain = decodeChain.then(async () => {
-    if (mySession !== session) {
-      pendingProducers--
-      return
-    }
+    if (mySession !== session) return
     try {
       const buffer = await decodeArrayBuffer(audioData)
-      if (mySession !== session) {
-        pendingProducers--
-        return
-      }
+      if (mySession !== session) return
       queue.push(buffer)
-      pendingProducers--
       drainQueue()
     } catch (err) {
-      pendingProducers--
+      if (mySession !== session) return
       onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
-      // If we were the last in-flight producer and nothing is queued/playing,
-      // fire end so listeners reset.
-      maybeFireEnd()
+    } finally {
+      // stop() already cleared counts belonging to the prior session.
+      if (mySession === session) {
+        pendingProducers--
+        maybeFireEnd()
+      }
     }
   })
 }
@@ -386,6 +378,7 @@ export function speakSegments(
         pending.set(i, buffer)
         flush()
       } catch (err) {
+        if (mySession !== session) return
         onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
         pending.set(i, null)
         flush()
@@ -413,7 +406,7 @@ function maybeFireEnd(): void {
   ) {
     playing = false
     nextStartTime = 0
-    lastScheduledSource = null
+    releaseMobileContext()
     setActiveId(null)
     onEndCb?.()
     notifySpeaking()
@@ -459,6 +452,7 @@ export function stop(): void {
   // Bump the session so any in-flight decodes / pending-slot writes from
   // parallel synth promises drop their results silently.
   session++
+  decodeChain = Promise.resolve()
   queue = []
   paused = false
   nextStartTime = 0
@@ -471,7 +465,7 @@ export function stop(): void {
     src.onended = null
     try { src.stop() } catch { /* already stopped */ }
   }
-  lastScheduledSource = null
+  releaseMobileContext()
   playing = false
   setActiveId(null)
   notifySpeaking()

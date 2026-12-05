@@ -1,7 +1,8 @@
 /**
  * Notification pings when a backgrounded chat finishes generating.
- * Mobile apps use short-lived Web Audio buffers so pings do not become
- * system media playback or leave lock-screen/notification playback controls.
+ * Mobile apps play pings through their native sound player when available.
+ * Older clients and formats the native decoder cannot read use a short-lived
+ * Web Audio buffer containing the requested sound.
  *
  * Browser sessions reuse one audio element because Mobile Safari locks
  * playback per-element. Desktop apps also use this element.
@@ -11,11 +12,40 @@
  */
 
 import { BASE_URL } from '@/api/client'
-import { isTauriMobile, isTauriWebView } from '@/lib/desktopWebView'
+import { getTauriMobilePlatform, isTauriMobile, isTauriWebView } from '@/lib/desktopWebView'
+import { hasIOSNativeBridge, iosNativeRequest } from '@/lib/ios-native'
 
 const SILENCE_SRC = '/silence.mp3'
 const DEFAULT_PING_SRC = '/message-received.mp3'
 const CUSTOM_PING_PATH = `${BASE_URL}/notification-sounds/completion`
+const MAX_PING_BYTES = 2 * 1024 * 1024 // Matches the server's custom sound upload limit.
+
+interface NativeSoundPlayer {
+  play(data: string): Promise<boolean>
+  stop(): Promise<unknown>
+}
+
+function getNativeSoundPlayer(): NativeSoundPlayer | undefined {
+  const host = window as Window & {
+    __LUMIVERSE_IOS_NATIVE__?: { notificationSound?: number }
+    __LUMIVERSE_ANDROID_AUDIO__?: NativeSoundPlayer
+  }
+  if (getTauriMobilePlatform() === 'android') return host.__LUMIVERSE_ANDROID_AUDIO__
+  if (!hasIOSNativeBridge() || host.__LUMIVERSE_IOS_NATIVE__?.notificationSound !== 1) return
+  return {
+    play: (data) => iosNativeRequest<boolean>('notificationSound.play', { data }),
+    stop: () => iosNativeRequest('notificationSound.stop'),
+  }
+}
+
+function encodeSound(data: ArrayBuffer): string {
+  const bytes = new Uint8Array(data)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 8192))
+  }
+  return btoa(binary)
+}
 
 let audio: HTMLAudioElement | null = null
 let unlocked = false
@@ -26,11 +56,18 @@ let stopMobilePing: (() => void) | null = null
 async function playMobilePing(src: string): Promise<void> {
   const request = ++mobileRequest
   stopMobilePing?.()
+  stopMobilePing = null
 
   const response = await fetch(src, { credentials: 'include', signal: AbortSignal.timeout(15_000) })
   if (!response.ok) throw new Error(`Notification sound failed (${response.status})`)
   const data = await response.arrayBuffer()
   if (request !== mobileRequest) return
+
+  const native = getNativeSoundPlayer()
+  if (native && data.byteLength > 0 && data.byteLength <= MAX_PING_BYTES) {
+    stopMobilePing = () => { void native.stop().catch(() => {}) }
+    if (await native.play(encodeSound(data)) || request !== mobileRequest) return
+  }
 
   const AudioContextClass = window.AudioContext
     || (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
