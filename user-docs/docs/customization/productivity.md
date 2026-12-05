@@ -79,7 +79,9 @@ The action bar around the message composer can use the same action catalog as th
 4. Drag enabled icons into the order you want.
 5. Click **Done**. Changes apply immediately.
 
-Enable **Lorebook** to put a searchable picker beside the composer. Search by book or folder name, then tap a book to attach or detach it. The picker stays open for multiple selections. Its checkmarks match **This Chat Only** in the Lorebook drawer. Use **Manage lorebooks** to edit entries or manage global books. The picker is available with or without Suite.
+Enable **Lorebook** to see the books available to the current chat. Each book shows where it’s attached, including the character, persona, global settings, and this chat. Select a book to toggle its entries. Entry switches apply in every chat that uses the book.
+
+Use **Add** to search the library by book or folder name. Its checkmarks match **This Chat Only** in the Lorebook drawer, and the picker stays open for multiple selections. **Manage lorebooks** opens the full editor. The picker is available with or without Suite.
 
 Use **Reset icons** to restore the default composer layout. Composer layout is stored in the current browser, so another browser or device can have a different arrangement.
 

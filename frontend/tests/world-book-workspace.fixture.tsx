@@ -44,6 +44,7 @@ if (new URLSearchParams(location.search).has('quickControlsFixture')) Object.ass
   },
 })
 export const worldBooksApi = {
+  get: async (id: string) => books.find(book => book.id === id),
   list: async () => ({ data: books, total: books.length }),
   update: async (id: string, value: any) => Object.assign(books.find(book => book.id === id)!, value),
   getVectorSummary: async (id: string) => ({ enabled: id === 'b5' ? 2 : 0, enabled_non_empty: 0, non_empty: 0, indexed: 0, pending: id === 'b5' ? 1 : 0, error: id === 'b5' ? 1 : 0 }),

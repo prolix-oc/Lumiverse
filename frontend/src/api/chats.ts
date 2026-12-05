@@ -1,4 +1,5 @@
 import type { ChatHistoryPage, ChatHistoryScope, ChatHistoryWindow } from '../../../src/shared/chat-history-search'
+import type { AttachedLorebook } from '../../../src/shared/lorebook-controls'
 export type { ChatHistoryHit, ChatHistoryScope, ChatHistoryPage } from '../../../src/shared/chat-history-search'
 import { get, post, put, patch, del, upload, type RequestOptions } from './client'
 import type {
@@ -141,6 +142,12 @@ export const chatsApi = {
 
   applyAppearance(id: string, action: ChatAppearanceAction) {
     return patch<ChatAppearanceResult>(`/chats/${id}/appearance`, action)
+  },
+
+  listAttachedLorebooks(chatId: string, personaId: string | null, targetCharacterId: string | null, options?: RequestOptions) {
+    return get<AttachedLorebook[]>(`/chats/${chatId}/world-books`, {
+      persona_id: personaId, target_character_id: targetCharacterId,
+    }, options)
   },
 
   setWorldBookAttachment(chatId: string, bookId: string, attached: boolean) {

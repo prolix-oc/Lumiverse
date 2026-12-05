@@ -315,6 +315,10 @@ app.get("/", (c) => {
   return c.json(svc.listWorldBooks(userId, pagination));
 });
 
+app.get("/catalog", async (c) => c.json(await svc.listLorebookCatalog(
+  c.get("userId"), c.req.query("search") ?? "", parsePagination(c.req.query("limit"), c.req.query("offset")),
+)));
+
 app.post("/", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json();
@@ -903,6 +907,14 @@ app.post("/import-character-book", async (c) => {
 // --- Entry endpoints ---
 
 const VALID_ENTRY_SORT_KEYS = new Set(["order", "priority", "created", "updated", "name"]);
+
+app.get("/:id/entry-toggles", async (c) => {
+  const book = await svc.getWorldBookAsync(c.get("userId"), c.req.param("id"));
+  if (!book) return c.json({ error: "World book not found" }, 404);
+  return c.json(await svc.listLorebookEntryToggles(
+    book.id, c.req.query("search") ?? "", parsePagination(c.req.query("limit"), c.req.query("offset")),
+  ));
+});
 
 app.get("/:id/entries", (c) => {
   const userId = c.get("userId");

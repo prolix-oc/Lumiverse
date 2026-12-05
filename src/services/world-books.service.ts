@@ -17,7 +17,8 @@ import type {
   WorldBookEntryOrganizationSummary,
 } from "../types/world-book";
 import type { PaginationParams, PaginatedResult } from "../types/pagination";
-import { paginatedQuery } from "./pagination";
+import type { LorebookEntryToggle, LorebookSummary } from "../shared/lorebook-controls";
+import { paginatedQuery, paginatedQueryAsync } from "./pagination";
 import * as embeddingsSvc from "./embeddings.service";
 import * as vectorizationQueue from "./vectorization-queue.service";
 import {
@@ -1018,6 +1019,60 @@ export function listWorldBooks(userId: string, pagination: PaginationParams): Pa
     [userId],
     pagination,
     rowToBook
+  );
+}
+
+export async function listLorebookCatalog(userId: string, search: string, pagination: PaginationParams): Promise<PaginatedResult<LorebookSummary>> {
+  const match = search.trim();
+  // SQLite's LIKE only folds ASCII case. Preserve case-insensitive matching
+  // for localized book and folder names using the summary columns alone.
+  if (/[^\u0000-\u007f]/u.test(match)) {
+    const needle = match.toLowerCase();
+    const books = await readDatabaseRows<LorebookSummary>(
+      "SELECT id, name, folder FROM world_books WHERE user_id = ? ORDER BY name COLLATE NOCASE, id", [userId],
+    );
+    const matches = books.filter(book => book.name.toLowerCase().includes(needle) || book.folder.toLowerCase().includes(needle));
+    const { limit, offset } = pagination;
+    return { data: matches.slice(offset, offset + limit), total: matches.length, ...pagination };
+  }
+  const filter = match ? " AND (name LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\')" : "";
+  const bindings = [userId];
+  if (match) {
+    const pattern = `%${escapeLike(match)}%`;
+    bindings.push(pattern, pattern);
+  }
+  return paginatedQueryAsync<LorebookSummary, LorebookSummary>(
+    `SELECT id, name, folder FROM world_books WHERE user_id = ?${filter} ORDER BY name COLLATE NOCASE, id`,
+    `SELECT COUNT(*) AS count FROM world_books WHERE user_id = ?${filter}`,
+    bindings, pagination, row => row,
+  );
+}
+
+export async function listLorebookSummariesById(userId: string, ids: string[]): Promise<LorebookSummary[]> {
+  const books: LorebookSummary[] = [];
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    books.push(...await readDatabaseRows<LorebookSummary>(
+      `SELECT id, name, folder FROM world_books WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(",")})`,
+      [userId, ...chunk],
+    ));
+  }
+  return books;
+}
+
+export function listLorebookEntryToggles(bookId: string, search: string, pagination: PaginationParams): Promise<PaginatedResult<LorebookEntryToggle>> {
+  const match = search.trim();
+  const filter = match ? " AND (comment LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\')" : "";
+  const bindings = [bookId];
+  if (match) {
+    const pattern = `%${escapeLike(match)}%`;
+    bindings.push(pattern, pattern);
+  }
+  return paginatedQueryAsync<Omit<LorebookEntryToggle, "disabled"> & { disabled: number }, LorebookEntryToggle>(
+    `SELECT id, COALESCE(NULLIF(comment, ''), json_extract(key, '$[0]'), '') AS comment, disabled, revision
+     FROM world_book_entries WHERE world_book_id = ?${filter} ORDER BY order_value, id`,
+    `SELECT COUNT(*) AS count FROM world_book_entries WHERE world_book_id = ?${filter}`,
+    bindings, pagination, row => ({ ...row, disabled: !!row.disabled }),
   );
 }
 

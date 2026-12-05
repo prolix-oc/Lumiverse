@@ -1,4 +1,5 @@
 import { get, post, postBlob, put, patch, del, type RequestOptions } from './client'
+import type { LorebookEntryToggle, LorebookSummary } from '../../../src/shared/lorebook-controls'
 import type {
   WorldBook, CreateWorldBookInput, UpdateWorldBookInput,
   WorldBookEntry, CreateWorldBookEntryInput, UpdateWorldBookEntryInput,
@@ -27,6 +28,14 @@ export const worldBooksApi = {
     return get<PaginatedResult<WorldBook>>('/world-books', params)
   },
 
+  listCatalog(params: { search: string; limit: number; offset: number }, options?: RequestOptions) {
+    return get<PaginatedResult<LorebookSummary>>('/world-books/catalog', params, options)
+  },
+
+  listEntryToggles(bookId: string, params: { search: string; limit: number; offset: number }, options?: RequestOptions) {
+    return get<PaginatedResult<LorebookEntryToggle>>(`/world-books/${bookId}/entry-toggles`, params, options)
+  },
+
   async listAll(options?: RequestOptions) {
     const pageSize = 200
     const data: WorldBook[] = []
@@ -42,8 +51,8 @@ export const worldBooksApi = {
     return data
   },
 
-  get(id: string) {
-    return get<WorldBook>(`/world-books/${id}`)
+  get(id: string, options?: RequestOptions) {
+    return get<WorldBook>(`/world-books/${id}`, undefined, options)
   },
 
   create(input: CreateWorldBookInput) {

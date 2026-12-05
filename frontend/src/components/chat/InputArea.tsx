@@ -3597,12 +3597,17 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
           {renderPopover === 'lorebook' && (
             <div className={clsx(styles.popover, styles.lorebookPopover, popoverClosing && styles.popoverClosing)}>
               <Suspense fallback={<div role="status" className={styles.popEmpty}>{t('common:actions.loading')}</div>}>
-                <LorebookQuickPicker chatId={chatId} />
+                <LorebookQuickPicker
+                  key={chatId}
+                  chatId={chatId}
+                  personaId={isTemporaryChat ? null : activePersonaId}
+                  targetCharacterId={isGroupChat ? focusedPreviewCharacterId : null}
+                  onManage={bookId => {
+                    setOpenPopover(null)
+                    openModal('worldBookEditor', { bookId })
+                  }}
+                />
               </Suspense>
-              <button type="button" className={styles.popLink} onClick={() => {
-                setOpenPopover(null)
-                useStore.getState().openDrawer('lorebook')
-              }}>{t('quickMenu.manageLorebooks')}</button>
             </div>
           )}
 

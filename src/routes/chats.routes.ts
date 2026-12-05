@@ -8,6 +8,10 @@ import * as svc from "../services/chats.service";
 import * as personasSvc from "../services/personas.service";
 import * as charactersSvc from "../services/characters.service";
 import * as regexScriptsSvc from "../services/regex-scripts.service";
+import * as settingsSvc from "../services/settings.service";
+import { listLorebookSummariesById } from "../services/world-books.service";
+import { collectWorldInfoBookAttachments, resolveWorldInfoCharactersForChat } from "../services/world-info-sources.service";
+import { isTemporaryChatMetadata } from "../types/chat";
 import * as managerSvc from "../spindle/manager.service";
 import { pruneOrphanedWiState } from "../services/wi-state-prune.service";
 import { parsePagination } from "../services/pagination";
@@ -440,6 +444,23 @@ app.put("/:id/persona-addons/:personaId/:addonId", async (c) => {
   const updated = await svc.updateChatAsync(userId, chat.id, { metadata });
   if (!updated) return c.json({ error: "Not found" }, 404);
   return c.json(updated);
+});
+
+app.get("/:id/world-books", async (c) => {
+  const userId = c.get("userId");
+  const chat = await svc.getChatAsync(userId, c.req.param("id"));
+  if (!chat) return c.json({ error: "Not found" }, 404);
+
+  const [characters, persona, globalSetting] = await Promise.all([
+    resolveWorldInfoCharactersForChat(userId, chat, c.req.query("target_character_id")),
+    isTemporaryChatMetadata(chat.metadata) ? null : personasSvc.resolvePersonaOrDefaultAsync(userId, c.req.query("persona_id")),
+    settingsSvc.getSettingAsync(userId, "globalWorldBooks"),
+  ]);
+  const globalIds = Array.isArray(globalSetting?.value) ? globalSetting.value : [];
+  const chatIds = Array.isArray(chat.metadata?.chat_world_book_ids) ? chat.metadata.chat_world_book_ids : [];
+  const attachments = collectWorldInfoBookAttachments(characters, persona, globalIds, chatIds);
+  const books = await listLorebookSummariesById(userId, [...attachments.keys()]);
+  return c.json(books.map(book => ({ ...book, sources: attachments.get(book.id)! })));
 });
 
 app.put("/:id/world-books/:bookId", async (c) => {

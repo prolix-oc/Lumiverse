@@ -276,6 +276,7 @@
 }
 
 .lorebookPopover {
+  max-height: min(340px, calc(46dvh / var(--lumiverse-ui-scale, 1)));
   overflow: hidden;
 }
 
