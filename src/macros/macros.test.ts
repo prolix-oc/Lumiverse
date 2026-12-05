@@ -205,6 +205,16 @@ describe("Core primitives", () => {
     expect(await ev("a{{// inline comment}}b")).toBe("ab");
   });
 
+  test.each([
+    "{{// @category Core }}",
+    "{{// @category Preferences }}",
+    "{{// @category System }}",
+    "{{// @color #2C3E50 }}",
+    "{{// @tooltip A long description }}",
+  ])("inline comment %s", async (comment) => {
+    expect(await ev(`a${comment}b`)).toBe("ab");
+  });
+
   test("trim scoped", async () => {
     expect(await ev("{{trim}}  hello  {{/trim}}")).toBe("hello");
   });
