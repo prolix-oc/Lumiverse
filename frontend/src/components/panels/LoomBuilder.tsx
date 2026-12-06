@@ -391,6 +391,7 @@ function SortableBlockItem({ block, effectiveRole, onEdit, onDelete, onToggle, o
 // ============================================================================
 
 interface TrustedMacroPreviewControlsProps {
+  presetId?: string
   blockId: string
   blocks: PromptBlock[]
   promptVariables: PromptVariableValues
@@ -403,6 +404,7 @@ interface TrustedMacroPreviewControlsProps {
 }
 
 function TrustedMacroPreviewControls({
+  presetId,
   blockId,
   blocks,
   promptVariables,
@@ -451,6 +453,7 @@ function TrustedMacroPreviewControls({
         prompt_blocks: previewBlocks,
         prompt_block_id: blockId,
         prompt_variables: promptVariables,
+        ...(presetId ? { preset_id: presetId } : {}),
         ...(activeChatId ? { chat_id: activeChatId } : {}),
         ...(activePersonaId ? { persona_id: activePersonaId } : {}),
         ...(activeProfileId ? { connection_id: activeProfileId } : {}),
@@ -488,6 +491,7 @@ function TrustedMacroPreviewControls({
     content,
     depth,
     position,
+    presetId,
     promptVariables,
     role,
     t,
@@ -535,6 +539,7 @@ function TrustedMacroPreviewControls({
 }
 
 interface BlockEditorProps {
+  presetId?: string
   block: PromptBlock
   blocks: PromptBlock[]
   promptVariables: PromptVariableValues
@@ -581,6 +586,7 @@ function cleanPlacementBinding(
 }
 
 export function BlockEditor({
+  presetId,
   block,
   blocks,
   promptVariables,
@@ -844,6 +850,7 @@ export function BlockEditor({
             <textarea ref={textareaRef} className={s.textarea} value={content} onChange={e => setContent(e.target.value)} placeholder={t('blockEditor.contentPlaceholder')} />
             {trustedHostFeatures && (
               <TrustedMacroPreviewControls
+                presetId={presetId}
                 blockId={block.id}
                 blocks={blocks}
                 promptVariables={promptVariables}
@@ -3009,6 +3016,7 @@ function LoomBuilderNative({
         <span data-spindle-mount="loom_builder_toolbar" data-spindle-scope={`loom:${activePreset?.id ?? activePresetId ?? 'none'}:builder-toolbar`} style={{ display: 'contents' }} />
         <span data-spindle-mount="loom_builder_inspector" data-spindle-scope={`loom:${activePreset?.id ?? activePresetId ?? 'none'}:inspector`} style={{ display: 'contents' }} />
         <BlockEditor
+          presetId={activePreset?.id ?? activePresetId ?? undefined}
           block={editingBlock}
           blocks={activePreset?.blocks ?? []}
           promptVariables={activePreset?.promptVariables ?? {}}

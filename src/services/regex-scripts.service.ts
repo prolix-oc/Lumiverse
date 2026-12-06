@@ -77,6 +77,7 @@ interface ApplyRegexScriptOptions {
   source?: RegexPerformanceSource;
   onPerformanceIssue?: (issue: RegexPerformanceIssue) => void;
   outFingerprint?: { touchedVars: Set<string>; cacheable: boolean };
+  outMutationInfo?: { modified: boolean; modifiedByUnowned: boolean };
   previousContent?: string;
 }
 
@@ -1588,6 +1589,15 @@ export async function applyRegexScripts(
     }
 
     const startedAt = Date.now();
+    const beforeScript = result;
+    const recordMutation = (afterScript: string) => {
+      if (afterScript !== beforeScript && options?.outMutationInfo) {
+        options.outMutationInfo.modified = true;
+        if (!script.owner_extension_identifier) {
+          options.outMutationInfo.modifiedByUnowned = true;
+        }
+      }
+    };
     try {
       const macroOptions = macroOptionsForRegexScript(script);
       let findRegex = script.find_regex;
@@ -1645,6 +1655,7 @@ export async function applyRegexScripts(
         );
         if (applied.handled) {
           result = applyRegexTrimStrings(applied.content, script.trim_strings);
+          recordMutation(result);
           continue;
         }
       }
@@ -1762,6 +1773,7 @@ export async function applyRegexScripts(
       }
 
       result = applyRegexTrimStrings(result, script.trim_strings);
+      recordMutation(result);
 
       const elapsedMs = Date.now() - startedAt;
       if (elapsedMs >= REGEX_SLOW_WARNING_MS) {

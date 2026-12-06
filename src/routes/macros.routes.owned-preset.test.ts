@@ -1,0 +1,220 @@
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Hono } from "hono";
+import { join } from "node:path";
+import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { initMacros } from "../macros";
+import * as charactersSvc from "../services/characters.service";
+import * as personasSvc from "../services/personas.service";
+import * as presetsSvc from "../services/presets.service";
+import { macroInterceptorChain, type MacroInterceptorCtx } from "../spindle/macro-interceptor";
+import type { PromptBlock } from "../types/preset";
+import { macrosRoutes } from "./macros.routes";
+
+const USER_ID = "macros-route-owned-user";
+const OWNER_ID = "org.example.cbs-preview";
+
+const app = new Hono();
+app.use("*", async (c, next) => {
+  c.set("userId", USER_ID);
+  await next();
+});
+app.route("/macros", macrosRoutes);
+
+function makeBlock(overrides: Partial<PromptBlock> = {}): PromptBlock {
+  return {
+    id: "blk-1",
+    name: "Description",
+    content: "",
+    role: "system",
+    enabled: true,
+    position: "pre_history",
+    depth: 0,
+    marker: "char_description",
+    isLocked: false,
+    color: null,
+    injectionTrigger: [],
+    group: null,
+    ...overrides,
+  };
+}
+
+describe("macrosRoutes owned preset preview routing", () => {
+  const cleanups: Array<() => void> = [];
+
+  beforeEach(async () => {
+    closeDatabase();
+    initDatabase(":memory:");
+    getDb().run("PRAGMA foreign_keys = OFF");
+    getDb().run(await Bun.file(join(import.meta.dir, "../db/baseline.sql")).text());
+    initMacros();
+  });
+
+  afterEach(() => {
+    while (cleanups.length > 0) cleanups.pop()!();
+    closeDatabase();
+  });
+
+  test("POST /macros/resolve routes owned presets including empty templates and preserves whitespace", async () => {
+    const seen: MacroInterceptorCtx[] = [];
+    cleanups.push(
+      macroInterceptorChain.register({
+        extensionId: "install-preview",
+        extensionIdentifier: OWNER_ID,
+        handlesOwnedSources: true,
+        userId: USER_ID,
+        priority: 100,
+        handler: async (ctx) => {
+          seen.push(ctx);
+          if (ctx.template === "whitespace") return "   \n  ";
+          return `  OWNED(${ctx.template})[${ctx.env.promptBlock?.marker ?? "none"}]\n\n\n{{slot}}  `;
+        },
+      }),
+    );
+
+    const char = charactersSvc.createCharacter(USER_ID, { name: "Kira" });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Owned Preview",
+      provider: "openai",
+      metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+
+    // Empty template + trim:true still dispatches to owner and preserves whitespace/literal {{slot}}
+    const res1 = await app.request("http://localhost/macros/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        template: "",
+        preset_id: preset.id,
+        character_id: char.id,
+        prompt_blocks: [makeBlock()],
+        prompt_block_id: "blk-1",
+        trim: true,
+      }),
+    });
+    expect(res1.status).toBe(200);
+    const body1 = await res1.json();
+    expect(body1.text).toBe("  OWNED()[char_description]\n\n\n{{slot}}  ");
+    expect(seen).toHaveLength(1);
+    expect(seen[0].commit).toBe(false);
+    expect(seen[0].env.commit).toBe(false);
+    expect(seen[0].phase).toBe("prompt");
+    expect(seen[0].sourceHint).toBe("prompt_source:preset_block");
+    expect(seen[0].assemblyId).toBeTruthy();
+    expect(seen[0].env.promptBlock).toEqual({
+      id: "blk-1",
+      name: "Description",
+      marker: "char_description",
+      role: "system",
+      position: "pre_history",
+      depth: 0,
+    });
+
+    // Whitespace-only owned output drops to "" when trim:true
+    const res2 = await app.request("http://localhost/macros/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        template: "whitespace",
+        preset_id: preset.id,
+        trim: true,
+      }),
+    });
+    expect(res2.status).toBe(200);
+    expect((await res2.json()).text).toBe("");
+  });
+
+  test("POST /macros/resolve returns 400 when owned preset owner is inactive and 500 when owner throws", async () => {
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Inactive Owner Preset",
+      provider: "openai",
+      metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+
+    const inactiveRes = await app.request("http://localhost/macros/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ template: "hi", preset_id: preset.id }),
+    });
+    expect(inactiveRes.status).toBe(400);
+    expect((await inactiveRes.json()).error).toContain(OWNER_ID);
+
+    cleanups.push(
+      macroInterceptorChain.register({
+        extensionId: "install-preview-fail",
+        extensionIdentifier: OWNER_ID,
+        handlesOwnedSources: true,
+        userId: USER_ID,
+        priority: 100,
+        handler: async () => {
+          throw new Error("preview eval crashed");
+        },
+      }),
+    );
+
+    const crashRes = await app.request("http://localhost/macros/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ template: "hi", preset_id: preset.id }),
+    });
+    expect(crashRes.status).toBe(500);
+    expect((await crashRes.json()).error).toContain("preview eval crashed");
+  });
+
+  test("POST /macros/resolve-batch shares assemblyId across owned preset templates and keeps unowned presets native", async () => {
+    const assemblyIds: Array<string | undefined> = [];
+    const commits: boolean[] = [];
+    cleanups.push(
+      macroInterceptorChain.register({
+        extensionId: "install-batch",
+        extensionIdentifier: OWNER_ID,
+        handlesOwnedSources: true,
+        userId: USER_ID,
+        priority: 100,
+        handler: async (ctx) => {
+          if (ctx.sourceOwner?.extensionIdentifier !== OWNER_ID) return undefined;
+          assemblyIds.push(ctx.assemblyId);
+          commits.push(ctx.commit);
+          return `B:${ctx.template}`;
+        },
+      }),
+    );
+
+    const ownedPreset = presetsSvc.createPreset(USER_ID, {
+      name: "Owned Batch",
+      provider: "openai",
+      metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+    const batchRes = await app.request("http://localhost/macros/resolve-batch", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        preset_id: ownedPreset.id,
+        templates: { a: "one", b: "" },
+      }),
+    });
+    expect(batchRes.status).toBe(200);
+    expect((await batchRes.json()).resolved).toEqual({ a: "B:one", b: "B:" });
+    expect(assemblyIds).toHaveLength(2);
+    expect(assemblyIds[0]).toBeTruthy();
+    expect(assemblyIds[0]).toBe(assemblyIds[1]);
+    expect(commits).toEqual([false, false]);
+
+    // Unowned preset stays completely native
+    personasSvc.createPersona(USER_ID, { name: "Robin", is_default: true });
+    const nativePreset = presetsSvc.createPreset(USER_ID, {
+      name: "Native",
+      provider: "openai",
+    });
+    const nativeRes = await app.request("http://localhost/macros/resolve", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        preset_id: nativePreset.id,
+        template: "  Hi {{user}}\n\n\nBye  ",
+        trim: true,
+      }),
+    });
+    expect(nativeRes.status).toBe(200);
+    expect((await nativeRes.json()).text).toBe("Hi Robin\n\nBye");
+  });
+});

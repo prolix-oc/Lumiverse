@@ -3,10 +3,17 @@ import type { BookSource } from "../services/world-info-sources.service";
 import type {
   WorldInfoInterceptorCtxDTO as PublishedWorldInfoInterceptorCtxDTO,
   WorldInfoInterceptorPlacementDTO,
-  WorldInfoInterceptorResultDTO as PublishedWorldInfoInterceptorResultDTO,
 } from "lumiverse-spindle-types";
 
 export type { WorldInfoInterceptorPlacementDTO } from "lumiverse-spindle-types";
+
+export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
+  readonly type: "outlet_only";
+}
+
+export type WorldInfoRuntimePlacementDTO =
+  | WorldInfoInterceptorPlacementDTO
+  | WorldInfoInterceptorOutletOnlyPlacementDTO;
 
 export interface WorldInfoInterceptorEntryDTO {
   readonly id: string;
@@ -21,6 +28,7 @@ export interface WorldInfoInterceptorEntryDTO {
   readonly depth: number;
   readonly role: string | null;
   readonly priority: number;
+  readonly outlet_name?: string | null;
   readonly probability: number;
   readonly use_probability: boolean;
   readonly content: string;
@@ -42,7 +50,7 @@ export interface WorldInfoInterceptorEntryDTO {
   readonly sticky: number;
   readonly cooldown: number;
   readonly delay: number;
-  readonly placement?: WorldInfoInterceptorPlacementDTO;
+  readonly placement?: WorldInfoRuntimePlacementDTO;
   readonly outputOrder?: "selection" | "insertion";
   readonly book_source?: BookSource;
 }
@@ -85,13 +93,14 @@ export interface WorldInfoInterceptorMutationDTO {
   readonly content?: string;
   /** Prompt-local alternate used only by host selection and token accounting. */
   readonly selectionContent?: string;
-  /** Prompt-local placement relative to the selected chat history. */
-  readonly placement?: WorldInfoInterceptorPlacementDTO;
+  /** Prompt-local placement relative to the selected chat history or outlet-only. */
+  readonly placement?: WorldInfoRuntimePlacementDTO;
   /** Prompt-local output ordering; never changes activation or budget competition. */
   readonly outputOrder?: "selection" | "insertion";
 }
 
-export interface WorldInfoInterceptorResultDTO extends Pick<PublishedWorldInfoInterceptorResultDTO, "additionalEntries"> {
+export interface WorldInfoInterceptorResultDTO {
+  readonly additionalEntries?: readonly WorldInfoInterceptorEntryDTO[];
   readonly disabled?: readonly string[];
   readonly enabled?: readonly string[];
   readonly forced?: readonly string[];
@@ -109,7 +118,7 @@ export interface WorldInfoInterceptorChainResult {
   readonly selectionContentByEntryId: ReadonlyMap<string, string>;
   readonly placementByEntryId: ReadonlyMap<
     string,
-    WorldInfoInterceptorPlacementDTO
+    WorldInfoRuntimePlacementDTO
   >;
   readonly insertionOrderByEntryId: ReadonlyMap<string, string>;
 }
@@ -126,6 +135,7 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
     if (!Number.isFinite(value[key])) throw new WorldInfoCandidateError(key);
   }
   if (value.role !== null && !['system', 'user', 'assistant'].includes(value.role)) throw new WorldInfoCandidateError('role');
+  if (value.outlet_name !== undefined && value.outlet_name !== null && typeof value.outlet_name !== 'string') throw new WorldInfoCandidateError('outlet_name');
   if (value.scan_depth !== null && (!Number.isFinite(value.scan_depth) || value.scan_depth < 0)) throw new WorldInfoCandidateError('scan_depth');
   for (const key of ['disabled', 'constant', 'use_probability', 'selective', 'group_override', 'match_whole_words', 'case_sensitive', 'use_regex', 'prevent_recursion', 'exclude_recursion', 'delay_until_recursion', 'exclude_greeting'] as const) {
     if (typeof value[key] !== 'boolean') throw new WorldInfoCandidateError(key);
@@ -133,7 +143,7 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
   const id = JSON.stringify(['spindle', extensionId, chatId, value.id]);
   return {
     id, uid: id, world_book_id: JSON.stringify(['spindle', extensionId, chatId]),
-    folder: '', tags: [], outlet_name: null, wi_marker: null, wi_marker_side: null,
+    folder: '', tags: [], outlet_name: typeof value.outlet_name === 'string' ? value.outlet_name : null, wi_marker: null, wi_marker_side: null,
     content: value.content, comment: value.comment, key: [...value.key], keysecondary: [...value.keysecondary],
     position: value.position, depth: value.depth, role: value.role, priority: value.priority,
     order_value: value.order_value, disabled: value.disabled, constant: value.constant,
@@ -152,9 +162,12 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
 
 function normalizePlacement(
   value: unknown,
-): WorldInfoInterceptorPlacementDTO | null {
+): WorldInfoRuntimePlacementDTO | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
+  if (candidate.type === "outlet_only") {
+    return { type: "outlet_only" };
+  }
   if (
     candidate.type !== "chat_depth" ||
     (candidate.role !== "system" &&
@@ -222,7 +235,7 @@ export class WorldInfoInterceptorChain {
 
     const placementByEntryId = new Map<
       string,
-      WorldInfoInterceptorPlacementDTO
+      WorldInfoRuntimePlacementDTO
     >();
     const insertionOrderByEntryId = new Map<string, string>();
     const additionalBookSources = new Map<string, BookSource>();
@@ -243,6 +256,7 @@ export class WorldInfoInterceptorChain {
         depth: e.depth,
         role: e.role,
         priority: e.priority,
+        outlet_name: e.outlet_name,
         probability: e.probability,
         use_probability: e.use_probability,
         content: e.content,

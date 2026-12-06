@@ -14,6 +14,7 @@ import { MacroRegistry } from "./MacroRegistry";
 import { restoreLiteralBraces } from "./literal-braces";
 import {
   macroInterceptorChain,
+  OwnedMacroResultError,
   type MacroInterceptorPhase,
 } from "../spindle/macro-interceptor";
 
@@ -24,6 +25,10 @@ export interface EvaluateOptions {
   phase?: MacroInterceptorPhase;
   sourceHint?: string;
   sourceOwner?: "host" | { extensionIdentifier: string };
+  /** Dispatch owned sources even when the template is empty or lacks native macro markers. */
+  alwaysDispatchOwned?: boolean;
+  /** Per-assembly correlation identifier exposed to macro interceptors. */
+  assemblyId?: string;
   /** Safety budget for one evaluate() call. This is a work cap, not a nesting cap. */
   maxMacroResolutions?: number;
   /** Keep literal-brace shielding for a later macro pass in prompt assembly. */
@@ -51,6 +56,26 @@ export async function evaluate(
   registry: MacroRegistry,
   options?: EvaluateOptions,
 ): Promise<EvaluateResult> {
+  if (typeof options?.sourceOwner === "object" && options.alwaysDispatchOwned) {
+    const owned = await macroInterceptorChain.runOwned({
+      template: input, env: snapshotEnvForInterceptor(env), commit: env.commit !== false,
+      phase: options.phase ?? "other", sourceHint: options.sourceHint,
+      sourceOwner: options.sourceOwner,
+      ...(options.assemblyId ? { assemblyId: options.assemblyId } : {}),
+      userId: typeof env.extra?.userId === "string" ? env.extra.userId : undefined,
+    });
+    if (!owned) {
+      throw new OwnedMacroResultError(
+        options.sourceOwner.extensionIdentifier,
+        "owner handler is not registered or opted in",
+      );
+    }
+    return {
+      text: owned.text, diagnostics: [], touchedVars: new Set(owned.touchedVars),
+      cacheable: !owned.volatile && !owned.opaque,
+    };
+  }
+
   if (!input) return { text: "", diagnostics: [], touchedVars: EMPTY_TOUCHED_VARS, cacheable: true };
 
   // Fast-path: skip the entire lex/parse/evaluate pipeline when there are
@@ -71,6 +96,7 @@ export async function evaluate(
       template: input, env: snapshotEnvForInterceptor(env), commit: env.commit !== false,
       phase: options.phase ?? "other", sourceHint: options.sourceHint,
       sourceOwner: options.sourceOwner,
+      ...(options.assemblyId ? { assemblyId: options.assemblyId } : {}),
       userId: typeof env.extra?.userId === "string" ? env.extra.userId : undefined,
     });
     if (owned) return {
@@ -659,6 +685,7 @@ function snapshotEnvForInterceptor(env: MacroEnv): {
     global: Record<string, string>;
     chat: Record<string, string>;
   };
+  promptBlock?: MacroEnv["promptBlock"];
   dynamicMacros: Record<string, string>;
   extra: Record<string, unknown>;
 } {
@@ -678,6 +705,18 @@ function snapshotEnvForInterceptor(env: MacroEnv): {
       global: Object.fromEntries(env.variables.global),
       chat: Object.fromEntries(env.variables.chat),
     },
+    ...(env.promptBlock
+      ? {
+          promptBlock: {
+            ...(env.promptBlock.id !== undefined ? { id: env.promptBlock.id } : {}),
+            ...(env.promptBlock.name !== undefined ? { name: env.promptBlock.name } : {}),
+            ...(env.promptBlock.marker !== undefined ? { marker: env.promptBlock.marker } : {}),
+            role: env.promptBlock.role,
+            position: env.promptBlock.position,
+            depth: env.promptBlock.depth,
+          },
+        }
+      : {}),
     dynamicMacros: dyn,
     extra: { ...env.extra },
   };

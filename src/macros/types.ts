@@ -245,6 +245,8 @@ export interface MacroEnv {
 export interface PromptBlockMacroContext {
   /** Stable block identity used to resolve block-scoped prompt variables. */
   id?: string;
+  name?: string;
+  marker?: string | null;
   role: string;
   position: string;
   depth: number;

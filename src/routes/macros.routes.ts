@@ -13,6 +13,14 @@ import * as personasSvc from "../services/personas.service";
 import { resolvePersonaForChatMacros } from "../services/persona-addon-states";
 import * as connectionsSvc from "../services/connections.service";
 import * as embeddingsSvc from "../services/embeddings.service";
+import * as presetsSvc from "../services/presets.service";
+import {
+  OwnedMacroResultError,
+  PresetPromptOwnerError,
+  resolvePresetSourceOwner,
+  type PresetPromptOwner,
+} from "../spindle/macro-interceptor";
+import type { EvaluateOptions } from "../macros/MacroEvaluator";
 import {
   normalizePromptBlockText,
   resolvePromptBlockPlacements,
@@ -34,6 +42,7 @@ app.post("/resolve", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json<{
     template: string;
+    preset_id?: string;
     chat_id?: string;
     character_id?: string;
     persona_id?: string;
@@ -53,7 +62,7 @@ app.post("/resolve", async (c) => {
     trim?: boolean;
   }>();
 
-  if (!body.template) {
+  if (!body.template && !body.preset_id) {
     return c.json({ text: "", diagnostics: [] });
   }
 
@@ -61,13 +70,51 @@ app.post("/resolve", async (c) => {
   const env = await buildEnvFromIds(userId, body);
   seedPromptVariablesForPreview(env, body);
 
-  const result = await evaluateWithPromptBlockContext(body.template, env, body);
-  return c.json({
-    text: body.trim ? normalizePromptBlockText(result.text) : result.text,
-    diagnostics: result.diagnostics,
-    touched_vars: Array.from(result.touchedVars),
-    cacheable: result.cacheable,
-  });
+  try {
+    const presetOwner = await resolvePreviewPresetOwner(userId, env, body.preset_id);
+    if (presetOwner) env.commit = false;
+    if (!body.template && !presetOwner) {
+      return c.json({ text: "", diagnostics: [] });
+    }
+    const evalOptions: EvaluateOptions | undefined = presetOwner
+      ? {
+          phase: "prompt",
+          sourceHint: "prompt_source:preset_block",
+          sourceOwner: { extensionIdentifier: presetOwner.extensionIdentifier },
+          alwaysDispatchOwned: true,
+          assemblyId: crypto.randomUUID(),
+        }
+      : undefined;
+    const result = await evaluateWithPromptBlockContext(
+      body.template ?? "",
+      env,
+      body,
+      evalOptions,
+    );
+    const text = presetOwner
+      ? body.trim
+        ? result.text.trim().length > 0
+          ? result.text
+          : ""
+        : result.text
+      : body.trim
+        ? normalizePromptBlockText(result.text)
+        : result.text;
+    return c.json({
+      text,
+      diagnostics: result.diagnostics,
+      touched_vars: Array.from(result.touchedVars),
+      cacheable: result.cacheable,
+    });
+  } catch (err) {
+    if (err instanceof PresetPromptOwnerError) {
+      return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof OwnedMacroResultError) {
+      return c.json({ error: err.message }, 500);
+    }
+    throw err;
+  }
 });
 
 /**
@@ -80,6 +127,7 @@ app.post("/resolve-batch", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json<{
     templates: Record<string, string>;
+    preset_id?: string;
     message_id?: string;
     swipe_index?: number;
     use_message_preset?: boolean;
@@ -119,28 +167,56 @@ app.post("/resolve-batch", async (c) => {
     const context = getMessagePresetContext(userId, body.chat_id, body.message_id, body.swipe_index);
     if (!context || !applyMessagePresetContext(env, userId, context)) return c.json({ error: "Message preset context is no longer available" }, 404);
   }
-  const resolved: Record<string, string> = {};
-  const touchedVars: Record<string, string[]> = {};
-  const cacheable: Record<string, boolean> = {};
 
-  for (const [key, template] of entries) {
-    if (!template) {
-      resolved[key] = "";
-      touchedVars[key] = [];
-      cacheable[key] = true;
-      continue;
+  try {
+    const presetOwner = await resolvePreviewPresetOwner(userId, env, body.preset_id);
+    if (presetOwner) env.commit = false;
+    const evalOptions: EvaluateOptions | undefined = presetOwner
+      ? {
+          phase: "prompt",
+          sourceHint: "prompt_source:preset_block",
+          sourceOwner: { extensionIdentifier: presetOwner.extensionIdentifier },
+          alwaysDispatchOwned: true,
+          assemblyId: crypto.randomUUID(),
+        }
+      : undefined;
+
+    const resolved: Record<string, string> = {};
+    const touchedVars: Record<string, string[]> = {};
+    const cacheable: Record<string, boolean> = {};
+
+    for (const [key, template] of entries) {
+      if (!template && !presetOwner) {
+        resolved[key] = "";
+        touchedVars[key] = [];
+        cacheable[key] = true;
+        continue;
+      }
+      const result = await evaluateWithPromptBlockContext(
+        template ?? "",
+        env,
+        {
+          prompt_blocks: body.prompt_blocks,
+          prompt_block_id: body.prompt_block_ids?.[key],
+          prompt_variables: body.prompt_variables,
+        },
+        evalOptions,
+      );
+      resolved[key] = result.text;
+      touchedVars[key] = Array.from(result.touchedVars);
+      cacheable[key] = result.cacheable;
     }
-    const result = await evaluateWithPromptBlockContext(template, env, {
-      prompt_blocks: body.prompt_blocks,
-      prompt_block_id: body.prompt_block_ids?.[key],
-      prompt_variables: body.prompt_variables,
-    });
-    resolved[key] = result.text;
-    touchedVars[key] = Array.from(result.touchedVars);
-    cacheable[key] = result.cacheable;
-  }
 
-  return c.json({ resolved, touched_vars: touchedVars, cacheable });
+    return c.json({ resolved, touched_vars: touchedVars, cacheable });
+  } catch (err) {
+    if (err instanceof PresetPromptOwnerError) {
+      return c.json({ error: err.message }, 400);
+    }
+    if (err instanceof OwnedMacroResultError) {
+      return c.json({ error: err.message }, 500);
+    }
+    throw err;
+  }
 });
 
 /**
@@ -271,6 +347,7 @@ async function buildEnvFromIds(userId: string, body: {
         updated_at: 0,
       };
       const env = buildEnv({
+        userId,
         character,
         persona,
         chat,
@@ -300,6 +377,7 @@ async function buildEnvFromIds(userId: string, body: {
     updated_at: 0,
   };
   return buildEnv({
+    userId,
     character: makeAssistantCharacter(),
     persona,
     chat,
@@ -331,6 +409,19 @@ function seedPromptVariablesForPreview(env: MacroEnv, body: {
   resolvePromptVariables(env, body.prompt_blocks, preset);
 }
 
+async function resolvePreviewPresetOwner(
+  userId: string,
+  env: MacroEnv,
+  presetId?: string,
+): Promise<PresetPromptOwner | null> {
+  if (typeof presetId !== "string" || !presetId) return null;
+  const preset = await presetsSvc.getPresetAsync(userId, presetId);
+  if (!preset) return null;
+  env.extra.presetId = preset.id;
+  env.extra.presetMetadata = preset.metadata || {};
+  return resolvePresetSourceOwner(preset, userId);
+}
+
 async function evaluateWithPromptBlockContext(
   template: string,
   env: MacroEnv,
@@ -339,14 +430,26 @@ async function evaluateWithPromptBlockContext(
     prompt_block_id?: string;
     prompt_variables?: Record<string, Record<string, PromptVariableValue>>;
   },
+  options?: EvaluateOptions,
 ) {
-  if (!body.prompt_blocks?.length) return evaluate(template, env, registry);
+  if (!body.prompt_blocks?.length) return evaluate(template, env, registry, options);
   const effectiveBlocks = resolvePromptBlockPlacements(body.prompt_blocks, {
     metadata: { promptVariables: body.prompt_variables ?? {} },
   });
   const block = effectiveBlocks.find((candidate) => candidate.id === body.prompt_block_id);
-  if (!block) return evaluate(template, env, registry);
-  return withPromptBlockContext(env, block, () => evaluate(template, env, registry));
+  if (!block) return evaluate(template, env, registry, options);
+  return withPromptBlockContext(
+    env,
+    {
+      id: block.id,
+      ...(block.name !== undefined ? { name: block.name } : {}),
+      ...(block.marker !== undefined ? { marker: block.marker } : {}),
+      role: block.role,
+      position: block.position,
+      depth: block.depth,
+    },
+    () => evaluate(template, env, registry, options),
+  );
 }
 
 export { app as macrosRoutes };

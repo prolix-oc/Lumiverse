@@ -504,6 +504,7 @@ type RuntimeWorkerToHost =
       type: "macro_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | { type: "register_world_info_interceptor"; priority?: number }
   | {
@@ -846,12 +847,21 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
           global: Record<string, string>;
           chat: Record<string, string>;
         };
+        promptBlock?: {
+          id?: string;
+          name?: string;
+          marker?: string | null;
+          role: string;
+          position: string;
+          depth: number;
+        };
         extra: Record<string, unknown>;
       };
       commit: boolean;
       phase: "prompt" | "display" | "response" | "other";
       sourceHint?: string;
       sourceOwner?: { extensionIdentifier: string };
+      assemblyId?: string;
       userId?: string;
     }) => Promise<
       | string
@@ -882,6 +892,7 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
         position: number;
         depth: number;
         priority: number;
+        outlet_name?: string | null;
         probability: number;
         use_probability: boolean;
         content: string;
@@ -913,7 +924,20 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
       disabled?: readonly string[];
       enabled?: readonly string[];
       forced?: readonly string[];
-      mutated?: ReadonlyArray<{ id: string; content?: string }>;
+      mutated?: ReadonlyArray<{
+        id: string;
+        content?: string;
+        selectionContent?: string;
+        placement?:
+          | {
+              type: "chat_depth";
+              role: "system" | "user" | "assistant";
+              depth: number;
+              direction: "from_start" | "from_end";
+            }
+          | { type: "outlet_only" };
+        outputOrder?: "selection" | "insertion";
+      }>;
     } | void>,
     priority?: number
   ): void;
@@ -4975,17 +4999,25 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
             result,
           });
         } catch (err: any) {
+          const errMessage = err instanceof Error ? err.message : String(err);
           post({
             type: "log",
             level: "error",
-            message: `Macro interceptor error: ${err.message}`,
+            message: `Macro interceptor error: ${errMessage}`,
           });
           post({
             type: "macro_interceptor_result",
             requestId: msg.requestId,
             result: undefined,
+            error: errMessage,
           });
         }
+      } else {
+        post({
+          type: "macro_interceptor_result",
+          requestId: msg.requestId,
+          result: undefined,
+        });
       }
       break;
     }

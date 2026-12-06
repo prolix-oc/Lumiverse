@@ -1,0 +1,926 @@
+import { uuidv4 } from "../utils/uuid";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { buildEnv, evaluate, initMacros, registry, withPromptBlockContext } from "../macros";
+import {
+  macroInterceptorChain,
+  OwnedMacroResultError,
+  PresetPromptOwnerError,
+  resolvePresetSourceOwner,
+  type MacroInterceptorCtx,
+} from "../spindle/macro-interceptor";
+import { worldInfoInterceptorChain } from "../spindle/world-info-interceptor";
+import type { PromptBlock } from "../types/preset";
+import { setCharacterWorldBookIds } from "../utils/character-world-books";
+import { createCharacter } from "./characters.service";
+import { createChat, createMessage } from "./chats.service";
+import { createConnection } from "./connections.service";
+import { dryRunGeneration, stopGenerationSweep } from "./generate.service";
+import { createPersona } from "./personas.service";
+import { createPreset } from "./presets.service";
+import { assemblePrompt } from "./prompt-assembly.service";
+import * as assemblyWorker from "./prompt-assembly-worker-client";
+import { createRegexScript } from "./regex-scripts.service";
+import { putSetting } from "./settings.service";
+import { createEntry, createWorldBook } from "./world-books.service";
+
+const USER_ID = "owned-preset-user";
+const OWNER_ID = "org.example.cbs-owner";
+
+function block(overrides: Partial<PromptBlock> = {}): PromptBlock {
+  return {
+    id: uuidv4(),
+    name: "Block",
+    content: "",
+    role: "system",
+    enabled: true,
+    position: "pre_history",
+    depth: 0,
+    marker: null,
+    isLocked: false,
+    color: null,
+    injectionTrigger: [],
+    group: null,
+    ...overrides,
+  };
+}
+
+describe("owned preset evaluation contract", () => {
+  const cleanups: Array<() => void> = [];
+
+  beforeEach(async () => {
+    closeDatabase();
+    const db = initDatabase(":memory:");
+    db.run("PRAGMA foreign_keys = OFF");
+    db.run(await Bun.file(new URL("../db/baseline.sql", import.meta.url)).text());
+    initMacros();
+  });
+
+  afterEach(() => {
+    while (cleanups.length > 0) {
+      cleanups.pop()!();
+    }
+    closeDatabase();
+  });
+
+  function registerOwner(
+    handler: (ctx: MacroInterceptorCtx) => Promise<string | { text: string; touchedVars?: readonly string[]; volatile?: boolean } | void>,
+    opts: { extensionIdentifier?: string; userId?: string | null; handlesOwnedSources?: boolean; priority?: number } = {},
+  ) {
+    const extensionIdentifier = opts.extensionIdentifier ?? OWNER_ID;
+    const unregister = macroInterceptorChain.register({
+      extensionId: `install-${extensionIdentifier}`,
+      extensionIdentifier,
+      handlesOwnedSources: opts.handlesOwnedSources ?? true,
+      userId: opts.userId === undefined ? USER_ID : opts.userId,
+      priority: opts.priority ?? 100,
+      handler,
+    });
+    cleanups.push(unregister);
+    return unregister;
+  }
+
+  describe("resolvePresetSourceOwner", () => {
+    test("returns null for unowned presets and ignores Loom-owned metadata keys", () => {
+      const preset = {
+        metadata: {
+          promptVariables: { prompt_owner: true },
+          source: { prompt_owner: true },
+          _lumiverse_internal: { prompt_owner: true },
+          otherExt: { prompt_owner: false },
+        },
+      };
+      expect(resolvePresetSourceOwner(preset, USER_ID)).toBeNull();
+      expect(resolvePresetSourceOwner(null, USER_ID)).toBeNull();
+    });
+
+    test("resolves a single active opted-in owner", () => {
+      registerOwner(async (ctx) => ctx.template);
+      const preset = {
+        metadata: {
+          [OWNER_ID]: { prompt_owner: true },
+        },
+      };
+      expect(resolvePresetSourceOwner(preset, USER_ID)).toEqual({
+        extensionIdentifier: OWNER_ID,
+      });
+    });
+
+    test("rejects loudly when multiple extensions claim prompt_owner", () => {
+      registerOwner(async (ctx) => ctx.template, { extensionIdentifier: "ext.a" });
+      registerOwner(async (ctx) => ctx.template, { extensionIdentifier: "ext.b" });
+      const preset = {
+        metadata: {
+          "ext.a": { prompt_owner: true },
+          "ext.b": { prompt_owner: true },
+        },
+      };
+      expect(() => resolvePresetSourceOwner(preset, USER_ID)).toThrow(PresetPromptOwnerError);
+    });
+
+    test("fails loudly when claiming owner is inactive or has not opted into handlesOwnedSources", () => {
+      const preset = {
+        metadata: {
+          [OWNER_ID]: { prompt_owner: true },
+        },
+      };
+      // Not registered at all
+      expect(() => resolvePresetSourceOwner(preset, USER_ID)).toThrow(PresetPromptOwnerError);
+
+      // Registered without handlesOwnedSources
+      registerOwner(async (ctx) => ctx.template, { handlesOwnedSources: false });
+      expect(() => resolvePresetSourceOwner(preset, USER_ID)).toThrow(PresetPromptOwnerError);
+
+      // Registered for another user only
+      registerOwner(async (ctx) => ctx.template, { userId: "other-user", handlesOwnedSources: true });
+      expect(() => resolvePresetSourceOwner(preset, USER_ID)).toThrow(PresetPromptOwnerError);
+    });
+
+    test("allows explicit prompt_owner_fallback: 'host' when owner is inactive", () => {
+      const preset = {
+        metadata: {
+          [OWNER_ID]: { prompt_owner: true, prompt_owner_fallback: "host" },
+        },
+      };
+      expect(resolvePresetSourceOwner(preset, USER_ID)).toBeNull();
+    });
+  });
+
+  describe("MacroEvaluator alwaysDispatchOwned and lean promptBlock snapshot", () => {
+    test("dispatches empty strings and plain text without host macro syntax and preserves lean promptBlock + assemblyId", async () => {
+      const seen: MacroInterceptorCtx[] = [];
+      registerOwner(async (ctx) => {
+        seen.push(ctx);
+        return `owned:${ctx.template}:${ctx.env.promptBlock?.marker ?? "none"}:${ctx.assemblyId}`;
+      });
+
+      const character = createCharacter(USER_ID, { name: "Lyra" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      const env = buildEnv({
+        userId: USER_ID,
+        character,
+        persona: null,
+        chat,
+        messages: [],
+        generationType: "normal",
+        connection: null,
+      });
+
+      const fullBlock = block({
+        id: "b-1",
+        name: "Description",
+        marker: "char_description",
+        role: "system",
+        position: "pre_history",
+        depth: 0,
+        content: "should-not-leak-into-promptBlock",
+      });
+
+      const emptyRes = await withPromptBlockContext(env, fullBlock, () =>
+        evaluate("", env, registry, {
+          phase: "prompt",
+          sourceHint: "prompt_source:preset_block",
+          sourceOwner: { extensionIdentifier: OWNER_ID },
+          alwaysDispatchOwned: true,
+          assemblyId: "asm-1",
+        }),
+      );
+      const plainRes = await withPromptBlockContext(env, fullBlock, () =>
+        evaluate("plain text with no braces", env, registry, {
+          phase: "prompt",
+          sourceHint: "prompt_source:preset_block",
+          sourceOwner: { extensionIdentifier: OWNER_ID },
+          alwaysDispatchOwned: true,
+          assemblyId: "asm-1",
+        }),
+      );
+
+      expect(emptyRes.text).toBe("owned::char_description:asm-1");
+      expect(plainRes.text).toBe("owned:plain text with no braces:char_description:asm-1");
+      expect(seen).toHaveLength(2);
+      expect(seen[0].env.promptBlock).toEqual({
+        id: "b-1",
+        name: "Description",
+        marker: "char_description",
+        role: "system",
+        position: "pre_history",
+        depth: 0,
+      });
+      expect("content" in (seen[0].env.promptBlock as unknown as Record<string, unknown>)).toBe(false);
+    });
+
+    test("fails loudly with OwnedMacroResultError when alwaysDispatchOwned owner is missing or throws", async () => {
+      const character = createCharacter(USER_ID, { name: "Lyra" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      const env = buildEnv({
+        userId: USER_ID,
+        character,
+        persona: null,
+        chat,
+        messages: [],
+        generationType: "normal",
+        connection: null,
+      });
+
+      await expect(
+        evaluate("hello", env, registry, {
+          phase: "prompt",
+          sourceOwner: { extensionIdentifier: OWNER_ID },
+          alwaysDispatchOwned: true,
+        }),
+      ).rejects.toThrow(OwnedMacroResultError);
+
+      registerOwner(async () => {
+        throw new Error("CBS syntax explosion");
+      });
+      await expect(
+        evaluate("hello", env, registry, {
+          phase: "prompt",
+          sourceOwner: { extensionIdentifier: OWNER_ID },
+          alwaysDispatchOwned: true,
+        }),
+      ).rejects.toThrow(/CBS syntax explosion/);
+    });
+  });
+
+  describe("assemblePrompt end-to-end owned preset evaluation", () => {
+    test("preserves opaque output, bypasses whitespace normalization, suppresses card/AN auto-injection, and protects against squashSystemMessages mixing", async () => {
+      const seenContexts: MacroInterceptorCtx[] = [];
+      registerOwner(async (ctx) => {
+        seenContexts.push(ctx);
+        if (ctx.env.promptBlock?.id === "blk-1") {
+          return "  Line 1\n\n\nLine 2 {{slot}} {{user}} <tag> <b>unclosed  ";
+        }
+        if (ctx.env.promptBlock?.id === "blk-2") {
+          return "Second owned {{user}}";
+        }
+        if (ctx.env.promptBlock?.id === "blk-blank") {
+          return "   \n\t  ";
+        }
+        if (ctx.env.promptBlock?.id === "blk-depth") {
+          return "Depth owned {{slot}}";
+        }
+        return ctx.template;
+      });
+
+      const book = createWorldBook(USER_ID, { name: "Native WI" });
+      createEntry(USER_ID, book.id, {
+        constant: true,
+        position: 0,
+        content: "Native WI before {{user}}",
+      });
+
+      const character = createCharacter(USER_ID, {
+        name: "Seraph",
+        system_prompt: "Card system prompt should be suppressed",
+        post_history_instructions: "Card PHI should be suppressed",
+        extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      createPersona(USER_ID, { name: "Kael", is_default: true });
+      const chat = createChat(USER_ID, {
+        character_id: character.id,
+        metadata: {
+          authors_note: { content: "Card AN should be suppressed", depth: 1, role: "system" },
+        },
+      });
+      createMessage(chat.id, { is_user: false, name: "Seraph", content: "Greeting", extra: { greeting: true, greeting_index: 2 } }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "Kael", content: "Hi there" }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "Kael", content: "Hidden draft", extra: { hidden: true } }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Owned Preset",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: {
+          promptBehavior: { emptySendNudge: "" },
+          completionSettings: { squashSystemMessages: true },
+        },
+        prompt_order: [
+          block({ id: "blk-1", name: "Main", content: "plain main", role: "system", position: "pre_history" }),
+          block({ id: "blk-2", name: "Second", content: "second", role: "system", position: "pre_history" }),
+          block({ id: "blk-blank", name: "Whitespace Only", content: "ignored", role: "system", position: "pre_history" }),
+          block({ id: "wi-before", marker: "world_info_before", name: "WI Before" }),
+          block({ id: "history", marker: "chat_history", name: "History" }),
+          block({ id: "blk-depth", name: "In History", content: "depth", role: "system", position: "in_history", depth: 1 }),
+        ],
+      });
+
+      const assembled = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      const contents = assembled.messages.map((m) => m.content);
+      // Consecutive owned system messages squashed together, preserving exact whitespace, literal macros, and skipping format healing!
+      expect(contents[0]).toBe(
+        "  Line 1\n\n\nLine 2 {{slot}} {{user}} <tag> <b>unclosed  \n\nSecond owned {{user}}",
+      );
+      // Non-owned WI system message was NOT squashed into the owned opaque system message!
+      expect(contents[1]).toBe("Native WI before Kael");
+      // Whitespace-only owned block was dropped
+      expect(contents.some((c) => typeof c === "string" && c.trim() === "")).toBe(false);
+      // Auto-injected system_prompt, post_history_instructions, and authors_note were suppressed
+      expect(contents.join("\n")).not.toContain("Card system prompt should be suppressed");
+      expect(contents.join("\n")).not.toContain("Card PHI should be suppressed");
+      expect(contents.join("\n")).not.toContain("Card AN should be suppressed");
+      // Depth owned block kept literal {{slot}}
+      expect(contents).toContain("Depth owned {{slot}}");
+
+      // Enriched env.extra.messages and env.extra.authorsNote were exposed
+      const mainCtx = seenContexts.find((c) => c.env.promptBlock?.id === "blk-1")!;
+      expect(mainCtx.env.extra.authorsNote).toEqual({
+        content: "Card AN should be suppressed",
+        depth: 1,
+        role: "system",
+      });
+      expect(mainCtx.env.extra.messages).toEqual([
+        expect.objectContaining({
+          role: "assistant",
+          content: "Greeting",
+          is_user: false,
+          is_greeting: true,
+          greeting_index: 2,
+          index_in_chat: 0,
+          hidden: false,
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: "Hi there",
+          is_user: true,
+          is_greeting: false,
+          index_in_chat: 1,
+          hidden: false,
+        }),
+        expect.objectContaining({
+          role: "user",
+          content: "Hidden draft",
+          is_user: true,
+          is_greeting: false,
+          index_in_chat: 2,
+          hidden: true,
+        }),
+      ]);
+      // All real owned blocks share one assemblyId (non-owned WI evaluations have no sourceOwner/assemblyId)
+      const ownedContexts = seenContexts.filter((c) => c.sourceOwner?.extensionIdentifier === OWNER_ID);
+      expect(ownedContexts.length).toBeGreaterThanOrEqual(4);
+      const ids = new Set(ownedContexts.map((c) => c.assemblyId));
+      expect(ids.size).toBe(1);
+      expect([...ids][0]).toBeTruthy();
+    });
+
+    test("dispatches structural markers verbatim while preserving pinned World Info around char_description", async () => {
+      const seenMarkers: Array<{ marker: string | null | undefined; template: string }> = [];
+      registerOwner(async (ctx) => {
+        seenMarkers.push({ marker: ctx.env.promptBlock?.marker, template: ctx.template });
+        if (ctx.env.promptBlock?.marker === "char_description") {
+          return ctx.template
+            ? ctx.template.replace("{{slot}}", `${ctx.env.character.description} + ${ctx.env.character.personality}`)
+            : `DEFAULT:${ctx.env.character.description}`;
+        }
+        return ctx.template;
+      });
+
+      const book = createWorldBook(USER_ID, { name: "Pinned Lore" });
+      createEntry(USER_ID, book.id, {
+        constant: true,
+        position: 7,
+        wi_marker: "char_description",
+        wi_marker_side: "before",
+        content: "Pinned BEFORE desc",
+      });
+      createEntry(USER_ID, book.id, {
+        constant: true,
+        position: 7,
+        wi_marker: "char_description",
+        wi_marker_side: "after",
+        content: "Pinned AFTER desc",
+      });
+
+      const character = createCharacter(USER_ID, {
+        name: "Aria",
+        description: "DescBody",
+        personality: "PersBody",
+        extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hello" }, USER_ID);
+
+      // Test custom innerFormat content on char_description
+      const presetWithContent = createPreset(USER_ID, {
+        name: "Owned Structural Custom",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({
+            id: "desc",
+            name: "Character Description",
+            marker: "char_description",
+            content: "<card>{{slot}}</card>",
+          }),
+          block({ id: "hist", marker: "chat_history", name: "Chat History" }),
+        ],
+      });
+
+      const res1 = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: presetWithContent,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      expect(res1.messages.map((m) => m.content)).toEqual([
+        "Pinned BEFORE desc",
+        "<card>DescBody + PersBody</card>",
+        "Pinned AFTER desc",
+        "Hello",
+      ]);
+      expect(seenMarkers[0]).toEqual({
+        marker: "char_description",
+        template: "<card>{{slot}}</card>",
+      });
+
+      // Test empty block.content on char_description still dispatches via alwaysDispatchOwned
+      seenMarkers.length = 0;
+      const presetEmpty = createPreset(USER_ID, {
+        name: "Owned Structural Empty",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({
+            id: "desc-empty",
+            name: "Character Description",
+            marker: "char_description",
+            content: "",
+          }),
+          block({ id: "hist", marker: "chat_history", name: "Chat History" }),
+        ],
+      });
+
+      const res2 = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: presetEmpty,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      expect(res2.messages.map((m) => m.content)).toEqual([
+        "Pinned BEFORE desc",
+        "DEFAULT:DescBody",
+        "Pinned AFTER desc",
+        "Hello",
+      ]);
+      expect(seenMarkers[0]).toEqual({
+        marker: "char_description",
+        template: "",
+      });
+    });
+
+    test("publishes unmutated post-recursion, post-budget activatedWorldInfoEntries and honors outlet_only placement without double-insertion", async () => {
+      let capturedEntries: any[] = [];
+      registerOwner(async (ctx) => {
+        if (ctx.env.promptBlock?.id === "lore-consumer") {
+          capturedEntries = (ctx.env.extra.activatedWorldInfoEntries as any[]) ?? [];
+          return capturedEntries.map((e) => `${e.comment}@pos${e.position}:${e.content}`).join(" | ");
+        }
+        return ctx.template;
+      });
+
+      const book = createWorldBook(USER_ID, { name: "Lorebook" });
+      const entryA = createEntry(USER_ID, book.id, {
+        comment: "EntryA",
+        key: ["dragon"],
+        content: "Triggers phoenix {{user}}",
+        position: 0,
+        priority: 300,
+        order_value: 300,
+      })!;
+      const entryB = createEntry(USER_ID, book.id, {
+        comment: "EntryB",
+        key: ["phoenix"],
+        content: "Recursive {{char}}",
+        position: 1,
+        priority: 250,
+        order_value: 250,
+      })!;
+      createEntry(USER_ID, book.id, {
+        comment: "EntryEvicted",
+        key: ["dragon"],
+        content: "Too huge ".repeat(500),
+        position: 0,
+        priority: 1,
+        order_value: 1,
+      });
+      const entryPtSlot = createEntry(USER_ID, book.id, {
+        comment: "EntryPtSlot",
+        constant: true,
+        position: 8,
+        outlet_name: null,
+        content: "Custom pt_slot {{user}}",
+        priority: 200,
+        order_value: 200,
+        extensions: { custom_slot: "pt_world" },
+      })!;
+
+      putSetting(USER_ID, "worldInfoSettings", {
+        maxTokenBudget: 80,
+        maxRecursionPasses: 3,
+      });
+
+      const unregisterWi = worldInfoInterceptorChain.register({
+        extensionId: OWNER_ID,
+        userId: USER_ID,
+        priority: 100,
+        handler: async (ctx) => {
+          expect(ctx.entries.find((e) => e.id === entryPtSlot.id)?.outlet_name).toBeNull();
+          return {
+            mutated: [
+              { id: entryA.id, placement: { type: "outlet_only" } },
+              { id: entryB.id, placement: { type: "outlet_only" } },
+            ],
+          };
+        },
+      });
+      cleanups.push(unregisterWi);
+
+      const character = createCharacter(USER_ID, {
+        name: "Ember",
+        extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      createPersona(USER_ID, { name: "Rowan", is_default: true });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "Rowan", content: "Tell me about the dragon" }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Owned Lore Preset",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({ id: "lore-consumer", name: "Lore Consumer", content: "render lore" }),
+          block({ id: "hist", marker: "chat_history", name: "Chat History" }),
+        ],
+      });
+
+      const assembled = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      // Entries A, B (recursive), and PtSlot activated; Evicted dropped by budget.
+      const comments = capturedEntries.map((e) => e.comment);
+      expect(comments).toContain("EntryA");
+      expect(comments).toContain("EntryB");
+      expect(comments).toContain("EntryPtSlot");
+      expect(comments).not.toContain("EntryEvicted");
+
+      const snapA = capturedEntries.find((e) => e.comment === "EntryA")!;
+      expect(snapA.position).toBe(8); // outlet_only effective position
+      expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
+      expect(snapA.book_source).toBe("character");
+
+      const snapPt = capturedEntries.find((e) => e.comment === "EntryPtSlot")!;
+      expect(snapPt.position).toBe(8);
+      expect(snapPt.outlet_name).toBeNull();
+      expect(snapPt.extensions).toEqual({ custom_slot: "pt_world" });
+
+      // Zero double-injection into assembled messages: only lore-consumer + user history message
+      expect(assembled.messages).toHaveLength(2);
+      expect(assembled.messages[1].content).toBe("Tell me about the dragon");
+    });
+
+    test("uses a distinct assemblyId and commit=false on token-count dry pass for blocks mentioning wi_marker", async () => {
+      const invocations: Array<{ assemblyId?: string; commit: boolean; blockId?: string }> = [];
+      registerOwner(async (ctx) => {
+        invocations.push({
+          assemblyId: ctx.assemblyId,
+          commit: ctx.commit,
+          blockId: ctx.env.promptBlock?.id,
+        });
+        return `resolved:${ctx.commit}`;
+      });
+
+      const character = createCharacter(USER_ID, { name: "Tessa" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hi" }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Owned Dry Pass",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({ id: "blk-wi", name: "WI Block", content: "Header {{wi_marker}}" }),
+          block({ id: "blk-next", name: "Next", content: "Footer" }),
+          block({ id: "hist", marker: "chat_history", name: "History" }),
+        ],
+      });
+
+      await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: true,
+        skipPromptRegex: true,
+      });
+
+      const wiCalls = invocations.filter((i) => i.blockId === "blk-wi");
+      const nextCalls = invocations.filter((i) => i.blockId === "blk-next");
+      expect(wiCalls).toHaveLength(2);
+      expect(nextCalls).toHaveLength(1);
+      // First call is dry pass: commit=false and distinct assemblyId
+      expect(wiCalls[0].commit).toBe(false);
+      expect(wiCalls[1].commit).toBe(true);
+      expect(wiCalls[0].assemblyId).toBeTruthy();
+      expect(wiCalls[1].assemblyId).toBeTruthy();
+      expect(wiCalls[0].assemblyId).not.toBe(wiCalls[1].assemblyId);
+      // Live calls share the exact same assemblyId
+      expect(wiCalls[1].assemblyId).toBe(nextCalls[0].assemblyId);
+    });
+
+    test("owned user_append preserves opacity, owned prompt regex preserves opacity, and non-owned modifying prompt regex clears opacity", async () => {
+      registerOwner(async (ctx) => {
+        if (ctx.env.promptBlock?.id === "sys-untouched") return "Untouched {{user}}";
+        if (ctx.env.promptBlock?.id === "sys-owned-rx") return "OwnedRegexTarget {{user}}";
+        if (ctx.env.promptBlock?.id === "sys-unowned-rx") return "UnownedRegexTarget";
+        if (ctx.env.promptBlock?.id === "append-u") return "Appended {{slot}} {{user}}";
+        return ctx.template;
+      });
+
+      const character = createCharacter(USER_ID, { name: "Nora" });
+      createPersona(USER_ID, { name: "Devon", is_default: true });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "Devon", content: "Hello world" }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Owned Regex & Append",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({ id: "sys-untouched", name: "Untouched", content: "a" }),
+          block({ id: "sys-owned-rx", name: "Owned RX", content: "b" }),
+          block({ id: "sys-unowned-rx", name: "Unowned RX", content: "c" }),
+          block({ id: "hist", marker: "chat_history", name: "History" }),
+          block({ id: "append-u", name: "User Append", role: "user_append", depth: 0, content: "d" }),
+        ],
+      });
+
+      // Owned prompt regex modifies sys-owned-rx (should preserve opacity so {{user}} stays literal)
+      const ownedRx = createRegexScript(
+        USER_ID,
+        {
+          name: "Owned prompt regex",
+          find_regex: "OwnedRegexTarget",
+          replace_string: "OwnedModified",
+          flags: "g",
+          placement: ["world_info"],
+          scope: "global",
+          target: ["prompt"],
+          substitute_macros: "none",
+        },
+        { extensionIdentifier: OWNER_ID },
+      );
+      expect(typeof ownedRx).not.toBe("string");
+      expect((ownedRx as any).owner_extension_identifier).toBe(OWNER_ID);
+
+      // Non-owned prompt regex modifies sys-unowned-rx and injects native {{user}} (should clear opacity so {{user}} resolves to Devon!)
+      const unownedRx = createRegexScript(USER_ID, {
+        name: "Unowned prompt regex",
+        find_regex: "UnownedRegexTarget",
+        replace_string: "UnownedModified {{user}}",
+        flags: "g",
+        placement: ["world_info"],
+        scope: "global",
+        target: ["prompt"],
+        substitute_macros: "none",
+      });
+      expect(typeof unownedRx).not.toBe("string");
+
+      const assembled = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: false,
+        skipPromptRegex: false,
+      });
+
+      const contents = assembled.messages.map((m) => m.content);
+      expect(contents).toEqual([
+        "Untouched {{user}}",
+        "OwnedModified {{user}}",
+        "UnownedModified Devon",
+        "Hello world\nAppended {{slot}} {{user}}",
+      ]);
+    });
+
+    test("routes preset utility and prefill strings to owner while keeping host promptBias native", async () => {
+      const seenHints: Array<{ template: string; sourceHint?: string }> = [];
+      registerOwner(async (ctx) => {
+        seenHints.push({ template: ctx.template, sourceHint: ctx.sourceHint });
+        return `OWNED(${ctx.template})`;
+      });
+
+      const character = createCharacter(USER_ID, { name: "Mira" });
+      createPersona(USER_ID, { name: "Alex", is_default: true });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(
+        chat.id,
+        { is_user: false, name: "Mira", content: "Opening line", extra: { greeting: true } },
+        USER_ID,
+      );
+
+      // Host setting promptBias should stay native (not dispatched to preset owner)
+      putSetting(USER_ID, "promptBias", "HostBias {{user}} ");
+
+      const preset = createPreset(USER_ID, {
+        name: "Owned Utility Strings",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: {
+          promptBehavior: {
+            newChatPrompt: "Start {{slot}}",
+            emptySendNudge: "Nudge {{user}}",
+          },
+          completionSettings: {
+            assistantPrefill: "Prefill {{slot}}",
+          },
+        },
+        prompt_order: [
+          block({ id: "hist", marker: "chat_history", name: "History" }),
+        ],
+      });
+
+      const assembled = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      expect(seenHints).toEqual([
+        { template: "Start {{slot}}", sourceHint: "prompt_source:preset_setting" },
+        { template: "Nudge {{user}}", sourceHint: "prompt_source:preset_setting" },
+        { template: "Prefill {{slot}}", sourceHint: "prompt_source:preset_setting" },
+      ]);
+      expect(assembled.messages.map((m) => m.content)).toEqual([
+        "OWNED(Start {{slot}})",
+        "Opening line",
+        "OWNED(Nudge {{user}})",
+        "HostBias Alex OWNED(Prefill {{slot}})",
+      ]);
+    });
+
+    test("fails assemblePrompt loudly if owned preset extension is inactive", async () => {
+      const character = createCharacter(USER_ID, { name: "Mira" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hello" }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Missing Owner Preset",
+        provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompt_order: [
+          block({ id: "main", content: "Hello" }),
+          block({ id: "hist", marker: "chat_history" }),
+        ],
+      });
+
+      await expect(
+        assemblePrompt({
+          userId: USER_ID,
+          chatId: chat.id,
+          generationType: "normal",
+          presetOverride: preset,
+          macroCommit: false,
+          skipPromptRegex: true,
+        }),
+      ).rejects.toThrow(PresetPromptOwnerError);
+    });
+
+    test("generate.service short-circuits worker fallback on PresetPromptOwnerError and OwnedMacroResultError without retrying in-process", async () => {
+      const character = createCharacter(USER_ID, { name: "Mira" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hello" }, USER_ID);
+      const connection = await createConnection(USER_ID, {
+        name: "Worker Short-Circuit Test",
+        provider: "custom",
+        model: "test-model",
+        api_url: "https://example.test",
+      });
+      const preset = createPreset(USER_ID, {
+        name: "Owned Worker Error Preset",
+        provider: "custom",
+        metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompt_order: [
+          block({ id: "main", content: "Hello" }),
+          block({ id: "hist", marker: "chat_history" }),
+        ],
+      });
+
+      const canUseSpy = spyOn(assemblyWorker, "canUsePromptAssemblyWorker").mockReturnValue(true);
+      const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
+      cleanups.push(() => {
+        canUseSpy.mockRestore();
+        warnSpy.mockRestore();
+        stopGenerationSweep();
+      });
+
+      for (const workerErr of [
+        new PresetPromptOwnerError("owner disabled"),
+        new OwnedMacroResultError(OWNER_ID, "syntax failure"),
+      ]) {
+        const workerCallSpy = spyOn(assemblyWorker, "assemblePromptInWorker").mockRejectedValueOnce(workerErr);
+        try {
+          await expect(
+            dryRunGeneration({
+              userId: USER_ID,
+              chat_id: chat.id,
+              connection_id: connection.id,
+              preset_id: preset.id,
+              force_preset_id: true,
+            }),
+          ).rejects.toThrow(workerErr.message);
+          expect(workerCallSpy).toHaveBeenCalledTimes(1);
+          expect(
+            warnSpy.mock.calls.some((args) =>
+              String(args[0] ?? "").includes("Prompt assembly worker failed; falling back"),
+            ),
+          ).toBe(false);
+        } finally {
+          workerCallSpy.mockRestore();
+        }
+      }
+    });
+
+    test("unowned presets remain completely unchanged even when an owned-source extension is registered", async () => {
+      let ownedCalls = 0;
+      registerOwner(async (ctx) => {
+        if (ctx.sourceOwner) {
+          ownedCalls++;
+          return "SHOULD NOT RUN";
+        }
+        return undefined;
+      });
+
+      const character = createCharacter(USER_ID, {
+        name: "Elara",
+        system_prompt: "Card sys for {{char}}",
+        post_history_instructions: "Card PHI for {{char}}",
+      });
+      createPersona(USER_ID, { name: "Sam", is_default: true });
+      const chat = createChat(USER_ID, {
+        character_id: character.id,
+        metadata: {
+          authors_note: { content: "Note for {{user}}", depth: 0, role: "system" },
+        },
+      });
+      createMessage(chat.id, { is_user: true, name: "Sam", content: "Hello" }, USER_ID);
+
+      const preset = createPreset(USER_ID, {
+        name: "Unowned Native Preset",
+        provider: "openai",
+        prompts: { promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({ id: "main", content: "  Hi {{user}}\n\n\nEnd  " }),
+          block({ id: "hist", marker: "chat_history" }),
+        ],
+      });
+
+      const assembled = await assemblePrompt({
+        userId: USER_ID,
+        chatId: chat.id,
+        generationType: "normal",
+        presetOverride: preset,
+        macroCommit: false,
+        skipPromptRegex: true,
+      });
+
+      expect(ownedCalls).toBe(0);
+      expect(assembled.messages.map((m) => m.content)).toEqual([
+        "Card sys for Elara",
+        "Hi Sam\n\nEnd",
+        "Hello",
+        "Note for Sam",
+        "Card PHI for Elara",
+      ]);
+    });
+  });
+});
