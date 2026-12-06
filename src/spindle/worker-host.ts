@@ -97,6 +97,10 @@ import { WorkerHostImageGenApi } from "./worker-host-image-gen-api";
 import { WorkerHostDecisionsApi } from "./worker-host-decisions-api";
 import { WorkerHostEmbeddingsApi } from "./worker-host-embeddings-api";
 import { WorkerHostProcessApi } from "./worker-host-process-api";
+import { WorkerHostNativeRunners } from "./worker-host-native-runners";
+import { NATIVE_RUNNER_CAPABILITY, type NativeRunnerWorkerMessage } from "./native-runner-contract";
+import { resolveNativeRunnerEntry } from "./native-runner-entry";
+import { NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
 import { WorkerHostInteractionApi } from "./worker-host-interaction-api";
 import { WorkerHostPresentationApi } from "./worker-host-presentation-api";
 import { WorkerHostMcpApi } from "./worker-host-mcp-api";
@@ -147,7 +151,7 @@ import { join, resolve, sep } from "path";
 const sharedRpcPermissionScope = new AsyncLocalStorage<string | undefined>();
 
 type ManagedSpindlePermission = Parameters<typeof managerSvc.hasPermission>[1];
-type RuntimeSpindlePermission = ManagedSpindlePermission | "mcp_servers" | "mcp_servers.create" | "screen_capture" | "screen_recording";
+type RuntimeSpindlePermission = ManagedSpindlePermission | "mcp_servers" | "mcp_servers.create" | "screen_capture" | "screen_recording" | typeof NATIVE_RUNNER_PERMISSION;
 type TokenModelSource = "main" | "sidecar" | "explicit";
 
 
@@ -630,6 +634,7 @@ type RuntimeWorkerToHost =
       options?: { userId?: string; reason?: string };
     }
   | { type: "backend_process_send"; processId: string; payload: unknown; userId?: string }
+  | NativeRunnerWorkerMessage
   | { type: "ui_get_drawer_tabs"; requestId: string; userId?: string }
   | { type: "ui_get_settings_tabs"; requestId: string; userId?: string }
   | {
@@ -1034,6 +1039,7 @@ export class WorkerHost {
   private readonly decisionsApi: WorkerHostDecisionsApi;
   private readonly embeddingsApi: WorkerHostEmbeddingsApi;
   private readonly processApi: WorkerHostProcessApi;
+  private readonly nativeRunners: WorkerHostNativeRunners;
   private readonly interactionApi: WorkerHostInteractionApi;
   private readonly themeAuthoringApi: ThemeAuthoringHost;
   private readonly presentationApi: WorkerHostPresentationApi;
@@ -1125,6 +1131,22 @@ export class WorkerHost {
       post: (message) => this.postToWorker(message),
       resolve: (requestId, result) => this.resolveRequest(requestId, result),
       reject: (requestId, error) => this.rejectRequest(requestId, error),
+    });
+    this.nativeRunners = new WorkerHostNativeRunners({
+      installationId: extensionId,
+      resolveEntry: runnerId => resolveNativeRunnerEntry(managerSvc.getRepoPath(manifest.identifier), manifest, runnerId),
+      resolveUser: (requestedUserId) => {
+        if (requestedUserId !== undefined && typeof requestedUserId !== "string") throw new Error("Invalid native runner userId");
+        const userId = this.resolveEffectiveUserId(requestedUserId).trim();
+        if (!userId || userId.length > 256) throw new Error("A valid userId is required for a native runner");
+        this.enforceScopedUser(userId);
+        return userId;
+      },
+      canUse: () => this.runtime !== null && !this.runtimeStopping
+        && sharedRpcPermissionScope.getStore() === undefined
+        && (this.manifest.permissions as readonly string[] | undefined)?.includes(NATIVE_RUNNER_PERMISSION) === true
+        && this.hasPermission(NATIVE_RUNNER_PERMISSION)
+        && Boolean(getDb().query("SELECT 1 FROM extensions WHERE id = ? AND enabled = 1").get(extensionId)),
     });
     this.interactionApi = new WorkerHostInteractionApi({
       extensionId,
@@ -1409,6 +1431,7 @@ export class WorkerHost {
           "desktop-capture-optimize-v1": 1,
           "desktop-capture-displays-v1": 1,
           "desktop-capture-approval-status-v1": 1,
+          [NATIVE_RUNNER_CAPABILITY]: 1,
         }),
         extensionInstallationId: this.extensionId,
       },
@@ -1420,14 +1443,16 @@ export class WorkerHost {
   }
 
   async stop(): Promise<void> {
+    this.runtimeStopping = true;
+    const nativeRunnerStop = this.nativeRunners.stopAll("Extension backend unloaded").catch(error => console.error("[Spindle native runners] Cleanup failed", error));
     this.themeAuthoringApi.dispose();
     this.decisionsApi.dispose();
     this.embeddingsApi.dispose();
     await this.filesApi.dispose();
+    await nativeRunnerStop;
     if (!this.runtime) return;
     const runtime = this.runtime;
     const runtimeExitPromise = this.runtimeExitPromise;
-    this.runtimeStopping = true;
     this.stopRuntimeStatsSampling();
     this.processApi.stopAllFrontendProcesses("backend_unloaded");
     this.processApi.stopAllBackendProcesses("backend_unloaded");
@@ -1512,6 +1537,7 @@ export class WorkerHost {
     this.stopRuntimeStatsSampling();
     this.processApi.stopAllFrontendProcesses("backend_unloaded");
     this.processApi.stopAllBackendProcesses("backend_unloaded");
+    void this.nativeRunners.stopAll("Extension backend exited").catch(error => console.error("[Spindle native runners] Cleanup failed", error));
     this.onWorkerReady = null;
     this.onWorkerShutdownAck = null;
     this.onRuntimeExit?.();
@@ -2759,6 +2785,14 @@ export class WorkerHost {
         break;
       case "backend_process_send":
         this.processApi.handleBackendProcessSend(msg.processId, msg.payload, msg.userId);
+        break;
+      case "native_runner_start":
+      case "native_runner_call":
+      case "native_runner_stop":
+        void this.nativeRunners.handle(msg).then(
+          result => this.postToWorker({ type: "response", requestId: msg.requestId, result }),
+          (error: Error) => this.postToWorker({ type: "response", requestId: msg.requestId, error: error.message }),
+        );
         break;
       // ─── Macro Resolution (free tier — no permission needed) ────────────
       case "macros_resolve":

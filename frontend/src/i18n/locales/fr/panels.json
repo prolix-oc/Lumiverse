@@ -2004,6 +2004,12 @@
     "delete": "Supprimer"
   },
   "spindlePanel": {
+    "applyPermissions": "Appliquer les autorisations",
+    "nativeRunnerPermission": "Exécuter des programmes natifs sur ce serveur",
+    "nativeRunnerWarning": "{{name}} peut exécuter des programmes, comme un navigateur sans interface graphique, avec les mêmes droits que le compte du serveur Lumiverse. L’extension peut lire ou modifier des fichiers, accéder au réseau et lancer d’autres programmes. N’accordez cette autorisation que si vous faites confiance à l’extension et à ses dépendances. La révocation met fin aux sessions gérées. Les programmes déjà lancés peuvent continuer à fonctionner indépendamment.",
+    "nativeRunnerAcknowledge": "Je comprends et j’autorise les programmes natifs pour cette extension",
+    "nativeRunnerAllow": "Autoriser les programmes natifs",
+    "nativeRunnerFirstRunTitle": "Vérifier les autorisations avant de lancer {{name}}",
     "statusFilter": {
       "label": "Filtrer les extensions installées",
       "all": "Toutes",

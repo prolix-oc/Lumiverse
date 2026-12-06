@@ -3,6 +3,7 @@ import { createThemeAuthoringRuntime } from './theme-authoring-runtime';
 import { createThemeReferencesRuntime } from './theme-references-runtime';
 import { createOrganizationRuntime } from './connection-organization-runtime';
 import type { OrganizationWorkerMessage, OrganizationHostMessage, BackendOrganizationAPI } from './connection-organization-contract';
+import type { NativeRunnersApi, NativeRunnerValue, NativeRunnerWorkerMessage } from "./native-runner-contract";
 /**
  * Worker runtime — runs inside each extension's Bun worker thread.
  * Receives "init" from the host, dynamically imports the extension,
@@ -575,6 +576,7 @@ type RuntimeWorkerToHost =
       options?: { userId?: string; reason?: string };
     }
   | { type: "backend_process_send"; processId: string; payload: unknown; userId?: string }
+  | NativeRunnerWorkerMessage
   | { type: "ui_get_drawer_tabs"; requestId: string; userId?: string }
   | { type: "ui_get_settings_tabs"; requestId: string; userId?: string }
   | {
@@ -999,6 +1001,7 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
     onLifecycle(handler: (event: FrontendProcessLifecycleEvent) => void): () => void;
     onMessage(handler: (event: { processId: string; payload: unknown; userId: string }) => void): () => void;
   };
+  nativeRunners: NativeRunnersApi;
   backendProcesses: {
     spawn(options: {
       entry: string;
@@ -4385,6 +4388,24 @@ const spindleApi: RuntimeSpindleAPI = {
     },
   },
 
+  nativeRunners: {
+    async start(options) {
+      assertMutationAllowed("spindle.nativeRunners.start()");
+      const { runnerId, userId } = options;
+      const sessionId = await request({ type: "native_runner_start", requestId: uuidv4(), options: { runnerId, userId } }) as string;
+      return Object.freeze({
+        sessionId,
+        async call(payload: NativeRunnerValue) {
+          assertMutationAllowed("spindle.nativeRunners.call()");
+          return await request({ type: "native_runner_call", requestId: uuidv4(), sessionId, userId, payload }) as NativeRunnerValue;
+        },
+        async stop() {
+          assertMutationAllowed("spindle.nativeRunners.stop()");
+          await request({ type: "native_runner_stop", requestId: uuidv4(), sessionId, userId });
+        },
+      });
+    },
+  },
   backendProcesses: {
     async spawn(options: {
       entry: string;

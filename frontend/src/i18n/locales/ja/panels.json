@@ -2004,6 +2004,12 @@
     "delete": "削除"
   },
   "spindlePanel": {
+    "applyPermissions": "権限を適用",
+    "nativeRunnerPermission": "このサーバーでネイティブプログラムを実行",
+    "nativeRunnerWarning": "{{name}} は、Lumiverse サーバーのアカウントと同じ権限で、ヘッドレスブラウザーなどのプログラムを実行できます。ファイルの読み取りや変更、ネットワークへのアクセス、他のプログラムの起動が可能です。拡張機能とその依存ライブラリを信頼できる場合にのみ許可してください。権限を取り消すと管理対象のセッションは終了します。すでに起動した別のプログラムはそのまま動作し続けることがあります。",
+    "nativeRunnerAcknowledge": "内容を理解し、この拡張機能にネイティブプログラムの実行を許可します",
+    "nativeRunnerAllow": "ネイティブプログラムを許可",
+    "nativeRunnerFirstRunTitle": "{{name}} を起動する前に権限を確認",
     "statusFilter": {
       "label": "インストール済み拡張機能を絞り込む",
       "all": "すべて",

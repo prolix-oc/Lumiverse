@@ -2004,6 +2004,12 @@
     "delete": "刪除"
   },
   "spindlePanel": {
+    "applyPermissions": "套用權限",
+    "nativeRunnerPermission": "在此伺服器上執行原生程式",
+    "nativeRunnerWarning": "{{name}} 可以使用 Lumiverse 伺服器帳號的權限執行程式，例如無頭瀏覽器。外掛程式可以讀取或修改檔案、存取網路，以及啟動其他程式。請只在信任此外掛程式及其相依套件時允許。撤銷權限會停止受管理的工作階段。已啟動的其他程式可能繼續獨立執行。",
+    "nativeRunnerAcknowledge": "我已了解並允許此外掛程式執行原生程式",
+    "nativeRunnerAllow": "允許原生程式",
+    "nativeRunnerFirstRunTitle": "執行 {{name}} 前請檢查權限",
     "statusFilter": {
       "label": "篩選已安裝的擴充功能",
       "all": "全部",

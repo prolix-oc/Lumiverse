@@ -2005,6 +2005,12 @@
     "delete": "Elimina"
   },
   "spindlePanel": {
+    "applyPermissions": "Applica le autorizzazioni",
+    "nativeRunnerPermission": "Esegui programmi nativi su questo server",
+    "nativeRunnerWarning": "{{name}} può eseguire programmi, come un browser senza interfaccia grafica, con gli stessi privilegi dell’account del server Lumiverse. L’estensione può leggere o modificare file, accedere alla rete e avviare altri programmi. Consenti questa operazione solo se ti fidi dell’estensione e delle sue dipendenze. La revoca termina le sessioni gestite. I programmi già avviati possono continuare a funzionare autonomamente.",
+    "nativeRunnerAcknowledge": "Ho capito e autorizzo i programmi nativi per questa estensione",
+    "nativeRunnerAllow": "Consenti programmi nativi",
+    "nativeRunnerFirstRunTitle": "Controlla le autorizzazioni prima di avviare {{name}}",
     "statusFilter": {
       "label": "Filtra le estensioni installate",
       "all": "Tutte",

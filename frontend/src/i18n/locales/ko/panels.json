@@ -2273,6 +2273,12 @@
     "delete": "삭제"
   },
   "spindlePanel": {
+    "applyPermissions": "권한 적용",
+    "nativeRunnerPermission": "이 서버에서 네이티브 프로그램 실행",
+    "nativeRunnerWarning": "{{name}} 확장 기능은 Lumiverse 서버 계정과 동일한 권한으로 헤드리스 브라우저 등의 프로그램을 실행할 수 있습니다. 파일을 읽거나 변경하고, 네트워크에 접근하고, 다른 프로그램을 시작할 수 있습니다. 확장 기능과 그 종속성을 신뢰할 수 있는 경우에만 허용하세요. 권한을 취소하면 관리되는 세션은 종료됩니다. 이미 시작된 다른 프로그램은 독립적으로 계속 실행될 수 있습니다.",
+    "nativeRunnerAcknowledge": "이 내용을 이해했으며 이 확장 기능에 네이티브 프로그램 실행을 허용합니다",
+    "nativeRunnerAllow": "네이티브 프로그램 허용",
+    "nativeRunnerFirstRunTitle": "{{name}} 실행 전 권한 검토",
     "statusFilter": {
       "label": "설치된 확장 기능 필터링",
       "all": "전체",

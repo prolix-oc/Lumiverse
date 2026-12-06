@@ -68,6 +68,7 @@ nav = [
     { "Frontend Communication" = "backend-api/frontend-communication.md" },
     { "Frontend Process Lifecycle" = "backend-api/frontend-processes.md" },
     { "Backend Process Lifecycle" = "backend-api/backend-processes.md" },
+    { "Native Runners" = "backend-api/native-runners.md" },
     { "Commands" = "backend-api/commands.md" },
     { "UI Automation" = "backend-api/ui-automation.md" },
     { "Version" = "backend-api/version.md" },

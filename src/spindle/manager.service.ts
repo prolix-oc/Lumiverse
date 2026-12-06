@@ -35,6 +35,8 @@ import {
   resetGitRepositoryToRemoteHead,
 } from "./git-repository";
 import { deriveEffectiveScope } from "./provider-registry";
+import { NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
+import { validateNativeRunnerDeclarations } from "./native-runner-entry";
 
 export type InstallScope = "operator" | "user";
 type WidgetFrontendManifest = SpindleManifest & {
@@ -48,9 +50,9 @@ export interface ExtensionUpdateCandidate {
   branch: string | null;
 }
 
-function isManagedPermission(permission: string): permission is SpindlePermission {
+function isManagedPermission(permission: string): boolean {
   return isValidPermission(permission) || permission === "mcp_servers" || permission === "mcp_servers.create"
-    || permission === "screen_capture" || permission === "screen_recording";
+    || permission === "screen_capture" || permission === "screen_recording" || permission === NATIVE_RUNNER_PERMISSION;
 }
 
 type BackendSafetyCheck = {
@@ -865,6 +867,7 @@ async function readManifest(identifier: string): Promise<SpindleManifest> {
   if (!manifest.version) throw new Error("Missing version in spindle.json");
   if (!manifest.name) throw new Error("Missing name in spindle.json");
   if (!manifest.author) throw new Error("Missing author in spindle.json");
+  validateNativeRunnerDeclarations(manifest);
   manifest.github = normalizeSpindleHttpsUrl(manifest.github, "github");
   manifest.homepage = normalizeSpindleHttpsUrl(manifest.homepage, "homepage");
 
@@ -890,6 +893,7 @@ async function readManifestFromPath(
   if (!manifest.version) throw new Error("Missing version in spindle.json");
   if (!manifest.name) throw new Error("Missing name in spindle.json");
   if (!manifest.author) throw new Error("Missing author in spindle.json");
+  validateNativeRunnerDeclarations(manifest);
   manifest.github = normalizeSpindleHttpsUrl(manifest.github, "github", {
     required: !options?.allowMissingGithub,
   });
@@ -967,6 +971,7 @@ function insertExtensionFromManifest(manifest: SpindleManifest): void {
 
 // Permissions that require explicit admin approval before granting
 export const PRIVILEGED_PERMISSIONS = new Set([
+  NATIVE_RUNNER_PERMISSION,
   "screen_capture",
   "screen_recording",
   "system_audio",
@@ -1906,7 +1911,11 @@ export function grantPermission(
   identifier: string,
   permission: string,
   scope?: string,
+  acknowledgedNativeRunners = false,
 ): void {
+  if (permission === NATIVE_RUNNER_PERMISSION && !acknowledgedNativeRunners) {
+    throw new Error("Explicit approval is required to grant the native runner permission");
+  }
   if (!isManagedPermission(permission)) {
     throw new Error(`Invalid permission: ${permission}`);
   }
@@ -1915,6 +1924,13 @@ export function grantPermission(
   if (!ext) throw new Error(`Extension not found: ${identifier}`);
 
   const db = getDb();
+  if (permission === NATIVE_RUNNER_PERMISSION) {
+    const row = db.query("SELECT permissions FROM extensions WHERE id = ?").get(ext.id) as { permissions: string } | null;
+    const requested: unknown = row ? JSON.parse(row.permissions) : null;
+    if (!Array.isArray(requested) || !requested.includes(NATIVE_RUNNER_PERMISSION)) {
+      throw new Error("This extension does not request the native runner permission");
+    }
+  }
   const grantScope = resolveGrantScope(ext, scope);
   if (extensionGrantsHaveScopeColumn()) {
     db.run(

@@ -8,6 +8,7 @@ import { I18nextProvider, initReactI18next } from 'react-i18next'
 import type { ExtensionInfo } from 'lumiverse-spindle-types'
 import type { ExtensionUpdateInfo } from '@/types/spindle-updates'
 import type { SpindleSlice } from '@/types/store'
+import { NATIVE_RUNNER_PERMISSION } from '../../../../src/shared/spindle-native-runners'
 import panels from '../../i18n/locales/en/panels.json'
 import germanPanels from '../../i18n/locales/de/panels.json'
 
@@ -46,8 +47,11 @@ function update(extensionId: string): ExtensionUpdateInfo {
   return { extensionId, identifier: extensionId, name: extensionId, currentVersion: '1.0.0', branch: 'main', localCommit: 'old', remoteCommit: 'new' }
 }
 mock.module('@/store', () => ({ useStore: store }))
+const enable = mock(async (_id: string, approved?: string[], _acknowledged?: string[]) => ({ success: true, granted: approved }))
+const setPermissions = mock(async (_id: string, changes: { grant: string[]; acknowledged_permissions?: string[] }) => ({ granted: changes.grant }))
 mock.module('@/api/spindle', () => ({ spindleApi: {
-  enable: async () => {},
+  enable,
+  setPermissions,
   disable: async () => {},
   update: async (id: string) => ({ ...store.getState().extensions.find(extension => extension.id === id)!, version: '2.0.0' }),
   clearManifestCache: () => {},
@@ -89,6 +93,8 @@ afterEach(async () => {
   container?.remove()
   dom.window.localStorage.clear()
   store.setState({ extensions: fixtures, extensionUpdates: [] })
+  enable.mockClear()
+  setPermissions.mockClear()
   await i18n.changeLanguage('en')
 })
 async function renderPanel() {
@@ -105,6 +111,62 @@ function filterButton(filter: string) {
 async function click(button: HTMLButtonElement) {
   await act(async () => button.click())
 }
+
+function buttonNamed(label: string, parent: ParentNode = document.body) {
+  return [...parent.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)!
+}
+
+const nativeRunnerPermission = NATIVE_RUNNER_PERMISSION as ExtensionInfo['permissions'][number]
+
+test('Enable All requires an unchecked, explicit opt-in before granting native execution', async () => {
+  store.setState({ extensions: [{ ...fixture, permissions: ['tools', nativeRunnerPermission] }] })
+  await renderPanel()
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="Expand Active Toolkit"]')!)
+  await click(buttonNamed('Enable All', container))
+  expect(document.body.textContent).toContain('with the same access as the Lumiverse server account')
+  const checkbox = document.querySelector<HTMLInputElement>('form input[type="checkbox"]')!
+  expect(checkbox.checked).toBe(false)
+  expect(setPermissions).not.toHaveBeenCalled()
+  await click(buttonNamed('Apply permissions'))
+  expect(setPermissions).toHaveBeenCalledWith('active', { grant: ['tools'], acknowledged_permissions: undefined })
+
+  await click(buttonNamed('Enable All', container))
+  const remainingCheckbox = document.querySelector<HTMLInputElement>('form input[type="checkbox"]')!
+  expect(remainingCheckbox.checked).toBe(false)
+  await act(async () => remainingCheckbox.click())
+  await click(buttonNamed('Apply permissions'))
+  expect(setPermissions).toHaveBeenLastCalledWith('active', {
+    grant: [NATIVE_RUNNER_PERMISSION], acknowledged_permissions: [NATIVE_RUNNER_PERMISSION],
+  })
+})
+
+test('granting only native execution also shows the warning before writing a grant', async () => {
+  store.setState({ extensions: [{ ...fixture, permissions: [nativeRunnerPermission] }] })
+  await renderPanel()
+  await click(container.querySelector<HTMLButtonElement>('[aria-label="Expand Active Toolkit"]')!)
+  await click(buttonNamed('Review', container))
+  await click(buttonNamed('Run native programs on this server', container))
+  expect(document.body.textContent).toContain('with the same access as the Lumiverse server account')
+  expect(setPermissions).not.toHaveBeenCalled()
+  await click(buttonNamed('Allow native programs'))
+  expect(setPermissions).toHaveBeenCalledWith('active', {
+    grant: [NATIVE_RUNNER_PERMISSION], acknowledged_permissions: [NATIVE_RUNNER_PERMISSION],
+  })
+})
+
+test('Illarin first run shows the warning and can proceed with native execution disabled', async () => {
+  store.setState({ extensions: [{
+    ...fixture, enabled: false, status: 'stopped', permissions: ['tools', nativeRunnerPermission],
+    metadata: { illarin: { permissionsApproved: false } },
+  }] })
+  await renderPanel()
+  await click(container.querySelector<HTMLButtonElement>('[title="Enable"]')!)
+  expect(document.body.textContent).toContain('with the same access as the Lumiverse server account')
+  expect(document.querySelector<HTMLInputElement>('form input[type="checkbox"]')?.checked).toBe(false)
+  expect(enable).not.toHaveBeenCalled()
+  await click(buttonNamed('Enable'))
+  expect(enable).toHaveBeenCalledWith('active', ['tools'], undefined)
+})
 
 test('filter controls select the correct list, retain installed counts, and suspend manual dragging', async () => {
   await renderPanel()

@@ -100,8 +100,11 @@ export const spindleApi = {
     return del<{ success: boolean }>(`/spindle/${id}`)
   },
 
-  enable(id: string, approvedPermissions?: string[]) {
-    return post<{ success: boolean }>(`/spindle/${id}/enable`, approvedPermissions === undefined ? {} : { approved_permissions: approvedPermissions })
+  enable(id: string, approvedPermissions?: string[], acknowledgedPermissions?: string[]) {
+    return post<{ success: boolean; granted?: ExtensionInfo['granted_permissions'] }>(`/spindle/${id}/enable`, {
+      approved_permissions: approvedPermissions,
+      acknowledged_permissions: acknowledgedPermissions,
+    })
   },
 
   disable(id: string) {
@@ -116,7 +119,7 @@ export const spindleApi = {
     return get<{ requested: string[]; granted: string[] }>(`/spindle/${id}/permissions`)
   },
 
-  setPermissions(id: string, grants: { grant?: string[]; revoke?: string[] }) {
+  setPermissions(id: string, grants: { grant?: string[]; revoke?: string[]; acknowledged_permissions?: string[] }) {
     return post<{ requested: string[]; granted: string[] }>(`/spindle/${id}/permissions`, grants)
   },
 

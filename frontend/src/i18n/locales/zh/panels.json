@@ -2004,6 +2004,12 @@
     "delete": "删除"
   },
   "spindlePanel": {
+    "applyPermissions": "应用权限",
+    "nativeRunnerPermission": "在此服务器上运行原生程序",
+    "nativeRunnerWarning": "{{name}} 可以使用 Lumiverse 服务器账户的权限运行程序，例如无头浏览器。扩展可以读取或修改文件、访问网络，以及启动其他程序。仅在信任此扩展及其依赖项时授权。撤销权限会停止受管理的会话。已启动的其他程序可能继续独立运行。",
+    "nativeRunnerAcknowledge": "我已了解并允许此扩展运行原生程序",
+    "nativeRunnerAllow": "允许原生程序",
+    "nativeRunnerFirstRunTitle": "在运行 {{name}} 之前检查权限",
     "statusFilter": {
       "label": "筛选已安装的扩展",
       "all": "全部",

@@ -1394,11 +1394,11 @@ export interface SpindleSlice {
   updateExtension: (id: string) => Promise<void>
   switchBranch: (id: string, branch: string) => Promise<void>
   removeExtension: (id: string) => Promise<void>
-  enableExtension: (id: string, approvedPermissions?: string[]) => Promise<void>
+  enableExtension: (id: string, approvedPermissions?: string[], acknowledgedPermissions?: string[]) => Promise<void>
   disableExtension: (id: string) => Promise<void>
   restartExtension: (id: string) => Promise<void>
   grantPermission: (id: string, permission: string) => Promise<void>
-  grantPermissions: (id: string, permissions: string[]) => Promise<void>
+  grantPermissions: (id: string, permissions: string[], acknowledgedPermissions?: string[]) => Promise<void>
   revokePermission: (id: string, permission: string) => Promise<void>
   showPermissionRequest: (request: PendingPermissionRequest) => void
   resolvePermissionRequest: (id: string, approved: boolean) => Promise<void>

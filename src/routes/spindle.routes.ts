@@ -20,6 +20,8 @@ import { EventType } from "../ws/events";
 import { ifNoneMatchSatisfies } from "../utils/http-cache";
 import { getFrontendRuntimeCapabilities } from "../spindle/frontend-runtime-capabilities";
 import { reportLibraryRemovalToAll } from "../illarin/extensions";
+import { acknowledgesNativeRunners, NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
+import { stopNativeRunnersForInstallation } from "../spindle/worker-host-native-runners";
 
 const app = new Hono();
 
@@ -329,6 +331,7 @@ app.delete("/:id", async (c) => {
     }
 
     managerSvc.remove(ext.identifier);
+    await stopNativeRunnersForInstallation(ext.id, "Extension removed");
     updateCheckSvc.clearCachedExtensionUpdate(ext.id);
     const source = ext.metadata?.illarin as { workId?: string; assetId?: string } | undefined;
     const workId = source?.workId ?? source?.assetId;
@@ -354,16 +357,23 @@ app.post("/:id/enable", requireOwner, async (c) => {
     if (!canManageExtension(c, ext)) return c.json({ error: "Forbidden" }, 403);
 
     const source = ext.metadata?.illarin as { permissionsApproved?: boolean } | undefined;
-    if (source && source.permissionsApproved === false) {
-      const body = await c.req.json().catch(() => null) as { approved_permissions?: unknown } | null;
+    const firstRun = source?.permissionsApproved === false;
+    if (firstRun) {
+      const body = await c.req.json().catch(() => null) as { approved_permissions?: unknown; acknowledged_permissions?: unknown } | null;
       const approved = body?.approved_permissions;
+      const acknowledgesNative = acknowledgesNativeRunners(body?.acknowledged_permissions);
+      const approvesNative = Array.isArray(approved) && approved.includes(NATIVE_RUNNER_PERMISSION);
+      const expected: string[] = ext.permissions.filter((permission: string) => permission !== NATIVE_RUNNER_PERMISSION || approvesNative);
       if (!Array.isArray(approved) ||
-          approved.length !== ext.permissions.length ||
-          !ext.permissions.every((permission) => approved.includes(permission))) {
-        return c.json({ error: "Approve every requested extension permission before its first run" }, 400);
+          approved.length !== expected.length ||
+          !expected.every(permission => approved.includes(permission))) {
+        return c.json({ error: "Review the extension's requested permissions before its first run" }, 400);
       }
-      for (const permission of ext.permissions) managerSvc.grantPermission(ext.identifier, permission);
-      managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, permissionsApproved: true });
+      if (approvesNative && !acknowledgesNative) return c.json({ error: "Review and explicitly approve the native runner permission" }, 400);
+      getDb().transaction(() => {
+        for (const permission of expected) managerSvc.grantPermission(ext.identifier, permission, undefined, acknowledgesNative);
+        managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, permissionsApproved: true });
+      })();
     }
 
     eventBus.emit(EventType.SPINDLE_EXTENSION_STATUS, {
@@ -382,7 +392,7 @@ app.post("/:id/enable", requireOwner, async (c) => {
       name: ext.name,
     });
 
-    return c.json({ success: true });
+    return c.json({ success: true, ...(firstRun ? { granted: managerSvc.getGrantedPermissions(ext.identifier) } : {}) });
   } catch (err: any) {
     return c.json({ error: err.message }, 400);
   }
@@ -405,6 +415,7 @@ app.post("/:id/disable", async (c) => {
       await lifecycle.stopExtension(ext.id);
     }
     managerSvc.disable(ext.identifier);
+    await stopNativeRunnersForInstallation(ext.id, "Extension disabled");
     updateCheckSvc.clearCachedExtensionUpdate(ext.id);
 
     eventBus.emit(EventType.SPINDLE_EXTENSION_STATUS, {
@@ -470,35 +481,50 @@ app.post("/:id/permissions", async (c) => {
     const viewer = getViewer(c);
     const isPrivileged = viewer.role === "owner" || viewer.role === "admin";
 
-    if (body.grant) {
-      const privilegedRequested = (body.grant as string[]).filter((p) => PRIVILEGED_PERMISSIONS.has(p));
+    const grant: string[] = body.grant ?? [];
+    const revoke: string[] = body.revoke ?? [];
+    if (!Array.isArray(grant) || !Array.isArray(revoke)
+      || !grant.every(permission => typeof permission === "string") || !revoke.every(permission => typeof permission === "string")) {
+      return c.json({ error: "grant and revoke must be arrays of permission names" }, 400);
+    }
+    const acknowledgesNative = acknowledgesNativeRunners(body.acknowledged_permissions);
+    if (grant.length > 0) {
+      const privilegedRequested = grant.filter((p) => PRIVILEGED_PERMISSIONS.has(p));
       if (privilegedRequested.length > 0 && !isPrivileged) {
         return c.json({
           error: `These permissions require admin approval: ${privilegedRequested.join(", ")}`,
         }, 403);
       }
-      for (const perm of body.grant) {
-        managerSvc.grantPermission(ext.identifier, perm);
+      if (grant.includes(NATIVE_RUNNER_PERMISSION) && !acknowledgesNative) {
+        return c.json({ error: "Review and explicitly approve the native runner permission" }, 400);
+      }
+      if (grant.includes(NATIVE_RUNNER_PERMISSION) && !(ext.permissions as readonly string[]).includes(NATIVE_RUNNER_PERMISSION)) {
+        return c.json({ error: "This extension does not request the native runner permission" }, 400);
       }
     }
-    if (body.revoke) {
-      for (const perm of body.revoke) {
+
+    getDb().transaction(() => {
+      for (const perm of grant) {
+        managerSvc.grantPermission(ext.identifier, perm, undefined, acknowledgesNative);
+      }
+      for (const perm of revoke) {
         managerSvc.revokePermission(ext.identifier, perm);
       }
-    }
+    })();
+    if (revoke.includes(NATIVE_RUNNER_PERMISSION)) await stopNativeRunnersForInstallation(ext.id, "Native runner permission revoked");
 
     const updated = await managerSvc.getExtension(ext.id);
     const allGranted = updated?.granted_permissions ?? [];
 
     // Hot-apply permission changes to the running worker (no restart needed)
     if (lifecycle.isRunning(ext.id)) {
-      if (body.grant) {
-        for (const perm of body.grant) {
+      if (grant.length > 0) {
+        for (const perm of grant) {
           lifecycle.notifyPermissionChanged(ext.id, perm, true, allGranted);
         }
       }
-      if (body.revoke) {
-        for (const perm of body.revoke) {
+      if (revoke.length > 0) {
+        for (const perm of revoke) {
           lifecycle.notifyPermissionChanged(ext.id, perm, false, allGranted);
         }
       }

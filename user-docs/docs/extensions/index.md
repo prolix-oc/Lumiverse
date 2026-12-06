@@ -4,7 +4,7 @@ title: Extensions
 
 # Extensions
 
-Lumiverse supports extensions through **Spindle**, an isolated extension runtime. Extensions can add new features, modify behavior, and integrate with external services — all sandboxed inside a Bun Worker with a permission-gated RPC bridge to the rest of the app.
+Lumiverse supports extensions through **Spindle**. Extensions can add new features, modify behavior, and integrate with external services. Most interactions with the app go through Spindle's permission-gated APIs.
 
 ---
 
@@ -125,6 +125,10 @@ These can read sensitive data, modify pipeline behavior, or reach outside the sa
 | `providers.tts.register` | Register a text-to-speech provider for the extension's installation scope |
 | `providers.stt.register` | Register a speech-to-text provider for the extension's installation scope |
 | `providers.sidecar.register` | Register a sidecar provider for the extension's installation scope |
+| `native_execution` | Launch programs on the server with the Lumiverse service account's access |
+
+!!! warning "Running native programs"
+    An extension with **Run native programs on this server** can start a headless browser or another program. Its runner can access files and network services available to the Lumiverse service account. Grant this only to extensions and dependencies you trust. **Enable All** leaves it unchecked until you explicitly allow it. Revoking the grant stops managed sessions, while independent programs and changes already made can outlast revocation.
 
 !!! tip "Why two tiers?"
     Auto-granted permissions cover surface area an extension needs just to *exist* (UI mounts, ephemeral storage, event tracking). Privileged permissions touch user data, the network, or the prompt pipeline — Lumiverse keeps them off by default so a misbehaving or compromised extension can't silently exfiltrate or rewrite content.

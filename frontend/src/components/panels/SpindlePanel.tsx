@@ -40,6 +40,7 @@ import {
 import { useStore } from '@/store'
 import { spindleApi } from '@/api/spindle'
 import type { ExtensionInfo, SpindlePermission } from 'lumiverse-spindle-types'
+import { NATIVE_RUNNER_PERMISSION } from '../../../../src/shared/spindle-native-runners'
 import SpindleUIControlPanel from '@/components/spindle/SpindleUIControlPanel'
 import SpindleSettings from './SpindleSettings'
 import SystemAudioConsentControl from '@/components/spindle/SystemAudioConsentControl'
@@ -66,7 +67,8 @@ import {
   type ExtensionStatusFilter,
 } from './spindle-extension-sort'
 
-interface EnableAllPermissionsTarget {
+interface PermissionReview {
+  action: 'single' | 'bulk' | 'first-run'
   extensionId: string
   extensionName: string
   permissions: string[]
@@ -223,7 +225,7 @@ export default function SpindlePanel() {
   const [importSummary, setImportSummary] = useState<string | null>(null)
   const [addMenuOpen, setAddMenuOpen] = useState(false)
   const [confirmUpdateAllOpen, setConfirmUpdateAllOpen] = useState(false)
-  const [enableAllPermissionsTarget, setEnableAllPermissionsTarget] = useState<EnableAllPermissionsTarget | null>(null)
+  const [permissionReview, setPermissionReview] = useState<PermissionReview | null>(null)
   const [bulkPermissionExtensionId, setBulkPermissionExtensionId] = useState<string | null>(null)
   const [extensionSearch, setExtensionSearch] = useState('')
   const [extensionStatusFilter, setExtensionStatusFilter] = useState<ExtensionStatusFilter>('all')
@@ -384,6 +386,10 @@ export default function SpindlePanel() {
         await disableExtension(ext.id)
       } else {
         const firstRun = (ext.metadata as any)?.illarin?.permissionsApproved === false
+        if (firstRun && (ext.permissions as readonly string[]).includes(NATIVE_RUNNER_PERMISSION)) {
+          setPermissionReview({ action: 'first-run', extensionId: ext.id, extensionName: ext.name, permissions: ext.permissions })
+          return
+        }
         if (firstRun && !window.confirm(t('spindlePanel.illarinFirstRunApproval', {
           name: ext.name,
           permissions: ext.permissions.length ? ext.permissions.join(', ') : t('spindlePanel.illarinNoPermissions'),
@@ -466,10 +472,15 @@ export default function SpindlePanel() {
   }, [switchBranch])
 
   const handlePermissionToggle = useCallback(async (ext: ExtensionInfo, perm: string) => {
+    const granted = ext.granted_permissions.includes(perm as SpindlePermission)
+    if (!granted && perm === NATIVE_RUNNER_PERMISSION) {
+      if (isPrivileged) setPermissionReview({ action: 'single', extensionId: ext.id, extensionName: ext.name, permissions: [perm] })
+      return
+    }
     const key = `${ext.id}:${perm}`
     setTogglingPerm(key)
     try {
-      if (ext.granted_permissions.includes(perm as SpindlePermission)) {
+      if (granted) {
         await revokePermission(ext.id, perm)
       } else {
         await grantPermission(ext.id, perm)
@@ -479,31 +490,40 @@ export default function SpindlePanel() {
     } finally {
       setTogglingPerm(null)
     }
-  }, [grantPermission, revokePermission])
+  }, [grantPermission, revokePermission, isPrivileged])
 
   const handleEnableAllPermissions = useCallback((ext: ExtensionInfo, permissions: string[]) => {
     if (permissions.length === 0) return
-    setEnableAllPermissionsTarget({
+    setPermissionReview({
+      action: 'bulk',
       extensionId: ext.id,
       extensionName: ext.name,
       permissions,
     })
   }, [])
 
-  const handleConfirmEnableAllPermissions = useCallback(async () => {
-    if (!enableAllPermissionsTarget) return
+  const handleConfirmPermissions = useCallback(async (allowNativeRunners: boolean) => {
+    if (!permissionReview) return
+    const { extensionId, permissions, action } = permissionReview
+    const approveNative = (action === 'single' || allowNativeRunners) && permissions.includes(NATIVE_RUNNER_PERMISSION)
+    const approved = permissions.filter(perm => perm !== NATIVE_RUNNER_PERMISSION || approveNative)
+    const acknowledged = approveNative ? [NATIVE_RUNNER_PERMISSION] : undefined
 
-    setBulkPermissionExtensionId(enableAllPermissionsTarget.extensionId)
+    setBulkPermissionExtensionId(extensionId)
     try {
-      await grantPermissions(enableAllPermissionsTarget.extensionId, enableAllPermissionsTarget.permissions)
-      setEnableAllPermissionsTarget(null)
+      if (action === 'first-run') await enableExtension(extensionId, approved, acknowledged)
+      else await grantPermissions(extensionId, approved, acknowledged)
+      setPermissionReview(null)
     } catch (err: any) {
       const msg = err?.body?.error || err?.message || t('spindlePanel.enableAllPermissionsFailed')
       toast.error(msg, { title: t('spindlePanel.enableAllPermissions') })
     } finally {
       setBulkPermissionExtensionId(null)
     }
-  }, [enableAllPermissionsTarget, grantPermissions, t])
+  }, [permissionReview, enableExtension, grantPermissions, t])
+
+  const reviewingNativeRunners = permissionReview?.permissions.includes(NATIVE_RUNNER_PERMISSION) ?? false
+  const otherReviewPermissions = permissionReview?.permissions.filter(perm => perm !== NATIVE_RUNNER_PERMISSION) ?? []
 
   // Extensions the current user is allowed to update. Matches the backend's
   // canManageExtension rule: owner/admin can update everything, regular users
@@ -861,6 +881,7 @@ export default function SpindlePanel() {
                 const isExpanded = extensionViewMode === 'cards' || expandedListRows.has(ext.id)
                 const allPerms = [...new Set([...ext.permissions, ...ext.granted_permissions])]
                 const disabledPerms = allPerms.filter((perm) => !ext.granted_permissions.includes(perm))
+                const bulkGrantablePerms = disabledPerms.filter((perm: string) => perm !== NATIVE_RUNNER_PERMISSION || isPrivileged)
                 const grantedPermissionCount = allPerms.length - disabledPerms.length
                 const isBulkPermissionBusy = bulkPermissionExtensionId === ext.id
                 const isPermissionBusy = isBulkPermissionBusy || togglingPerm?.startsWith(`${ext.id}:`) === true
@@ -991,14 +1012,14 @@ export default function SpindlePanel() {
                                 </span>
                               </div>
                               <div className={styles.permissionHeaderActions}>
-                                {disabledPerms.length > 0 && (
+                                {bulkGrantablePerms.length > 0 && (
                                   <button
                                     type="button"
                                     className={clsx(
                                       styles.enableAllBtn,
                                       grantedPermissionCount === 0 && styles.enableAllBtnProminent,
                                     )}
-                                    onClick={() => handleEnableAllPermissions(ext, disabledPerms)}
+                                    onClick={() => handleEnableAllPermissions(ext, bulkGrantablePerms)}
                                     disabled={!canManage || isPermissionBusy}
                                     title={!canManage
                                       ? t('spindlePanel.managedByOperator')
@@ -1026,9 +1047,10 @@ export default function SpindlePanel() {
                                 {allPerms.map((perm) => {
                                   const granted = ext.granted_permissions.includes(perm)
                                   const isToggling = togglingPerm === `${ext.id}:${perm}`
-                                  const pretty = perm
-                                    .replaceAll('_', ' ')
-                                    .replace(/\b\w/g, (ch) => ch.toUpperCase())
+                                  const nativeRunner = String(perm) === NATIVE_RUNNER_PERMISSION
+                                  const canToggle = canManage && (!nativeRunner || granted || isPrivileged)
+                                  const pretty = nativeRunner ? t('spindlePanel.nativeRunnerPermission') : perm
+                                    .replaceAll('_', ' ').replace(/\b\w/g, (ch) => ch.toUpperCase())
                                   return (
                                     <button
                                       key={perm}
@@ -1038,10 +1060,10 @@ export default function SpindlePanel() {
                                         (isToggling || isBulkPermissionBusy) && styles.permPillToggling
                                       )}
                                       onClick={() => handlePermissionToggle(ext, perm)}
-                                      title={canManage
+                                      title={canToggle
                                         ? t('spindlePanel.permissionStatus', { name: pretty, status: granted ? t('spindlePanel.enabled') : t('spindlePanel.disabled') })
                                         : t('spindlePanel.managedByOperator')}
-                                      disabled={!canManage || isToggling || isBulkPermissionBusy}
+                                      disabled={!canToggle || isToggling || isBulkPermissionBusy}
                                     >
                                       {isToggling && <Spinner size={10} fast />}
                                       {pretty}
@@ -1258,18 +1280,29 @@ export default function SpindlePanel() {
       confirmText={t('spindlePanel.updateAll')}
     />
     <ConfirmationModal
-      isOpen={enableAllPermissionsTarget !== null}
-      onConfirm={() => { void handleConfirmEnableAllPermissions() }}
-      onCancel={() => setEnableAllPermissionsTarget(null)}
-      title={t('spindlePanel.enableAllPermissionsConfirmTitle', {
-        name: enableAllPermissionsTarget?.extensionName ?? '',
-      })}
-      message={t('spindlePanel.enableAllPermissionsConfirmMessage', {
-        count: enableAllPermissionsTarget?.permissions.length ?? 0,
-      })}
-      variant="warning"
-      confirmText={t('spindlePanel.enableAllPermissions')}
-      loading={bulkPermissionExtensionId === enableAllPermissionsTarget?.extensionId}
+      isOpen={permissionReview !== null}
+      onConfirm={(_, checked) => { void handleConfirmPermissions(checked) }}
+      onCancel={() => setPermissionReview(null)}
+      title={t(permissionReview?.action === 'single' ? 'spindlePanel.nativeRunnerPermission' : permissionReview?.action === 'first-run'
+        ? 'spindlePanel.nativeRunnerFirstRunTitle' : 'spindlePanel.enableAllPermissionsConfirmTitle', { name: permissionReview?.extensionName ?? '' })}
+      message={reviewingNativeRunners ? (
+        <>
+          {permissionReview?.action === 'first-run' && <p>{t('spindlePanel.illarinFirstRunApproval', {
+            name: permissionReview.extensionName,
+            permissions: otherReviewPermissions.join(', ') || t('spindlePanel.illarinNoPermissions'),
+          })}</p>}
+          {permissionReview?.action === 'bulk' && otherReviewPermissions.length > 0 && <p>{t('spindlePanel.enableAllPermissionsConfirmMessage', {
+            count: otherReviewPermissions.length,
+          })}</p>}
+          <p>{t('spindlePanel.nativeRunnerWarning', { name: permissionReview?.extensionName ?? '' })}</p>
+        </>
+      ) : t('spindlePanel.enableAllPermissionsConfirmMessage', { count: otherReviewPermissions.length })}
+      variant={reviewingNativeRunners ? 'danger' : 'warning'}
+      checkboxLabel={reviewingNativeRunners && permissionReview?.action !== 'single' ? t('spindlePanel.nativeRunnerAcknowledge') : undefined}
+      confirmText={t(permissionReview?.action === 'single' ? 'spindlePanel.nativeRunnerAllow'
+        : permissionReview?.action === 'first-run' ? 'spindlePanel.enable'
+        : reviewingNativeRunners ? 'spindlePanel.applyPermissions' : 'spindlePanel.enableAllPermissions')}
+      loading={permissionReview !== null && bulkPermissionExtensionId === permissionReview.extensionId}
       loadingText={t('spindlePanel.enablingAllPermissions')}
     />
     </>
