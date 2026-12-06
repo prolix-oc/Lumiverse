@@ -108,15 +108,19 @@ import {
   detectExpression,
   detectMultiCharacterExpressions,
   getExpressionDetectionSettings,
+  identifyVisibleExpressionCharacters,
   resolveDetectedExpressionLabel,
+  type ExpressionDetectionSettings,
 } from "./expression-detection.service";
+import { selectDecisionExpressions, type ExpressionDecisionTarget } from "./expression-decisions.service";
+import { getGalleryCaptions } from "./character-gallery.service";
 import {
   hasExpressions,
   getExpressionConfig,
   getExpressionGroups,
 } from "./expressions.service";
 import { getSidecarSettings } from "./sidecar-settings.service";
-import { abortChatBackground } from "./chat-background.service";
+import { abortChatBackground, getChatBackgroundSignal, trackChatBackgroundTask } from "./chat-background.service";
 import {
   createCooperativeYielder,
   yieldToEventLoop,
@@ -388,6 +392,7 @@ export const __test__ = {
   buildDryRunDisplayMessages,
   extractReasoningDetailsText,
   extractThinkingBlockText,
+  fireExpressionDetection,
   injectConnectionMetadataFlags,
   omitChatHistoryBreakdownEntries,
   omitChatHistoryTokenBreakdown,
@@ -4498,7 +4503,7 @@ async function runGeneration(
       });
 
       // Fire-and-forget expression detection after successful generation
-      fireExpressionDetection(userId, chatId, lifecycle).catch(() => {});
+      fireExpressionDetection(userId, chatId, lifecycle, messageId).catch(() => {});
     }
   } catch (err: unknown) {
     // If the stream iterator threw because the abort signal fired (rather than
@@ -4596,7 +4601,17 @@ async function fireExpressionDetection(
   userId: string,
   chatId: string,
   lifecycle: GenerationLifecycle,
+  messageId: string | undefined,
 ): Promise<void> {
+  const detectionSettings = getExpressionDetectionSettings(userId);
+  if (detectionSettings.mode === "auto" && detectionSettings.selector === "decision") {
+    if (!messageId) return;
+    const signal = getChatBackgroundSignal(userId, chatId);
+    const task = fireDecisionExpressionDetection(userId, chatId, lifecycle, messageId, detectionSettings, signal).catch(() => {});
+    trackChatBackgroundTask(userId, chatId, task);
+    return task;
+  }
+
   const chat = await chatsSvc.getChatAsync(userId, chatId);
   if (!chat) return;
 
@@ -4609,7 +4624,6 @@ async function fireExpressionDetection(
   // expression within that character's own label set.
   const expressionGroups = getExpressionGroups(userId, characterId);
   if (expressionGroups && Object.keys(expressionGroups).length > 0) {
-    const detectionSettings = getExpressionDetectionSettings(userId);
     if (detectionSettings.mode === "off") return;
 
     const allMessages = chatsSvc.getMessages(userId, chatId);
@@ -4665,7 +4679,6 @@ async function fireExpressionDetection(
   }
 
   // Standalone auto-detect mode
-  const detectionSettings = getExpressionDetectionSettings(userId);
   if (detectionSettings.mode === "off" || detectionSettings.mode === "council")
     return;
 
@@ -4699,6 +4712,103 @@ async function fireExpressionDetection(
       detectedLabel,
       expressionConfig.mappings[detectedLabel],
     );
+  }
+}
+
+async function fireDecisionExpressionDetection(
+  userId: string,
+  chatId: string,
+  lifecycle: GenerationLifecycle,
+  messageId: string,
+  settings: ExpressionDetectionSettings,
+  signal: AbortSignal,
+): Promise<void> {
+  const connectionId = settings.decisionConnectionProfileId;
+  if (!connectionId) return;
+  const latest = chatsSvc.getLastAssistantMessage(userId, chatId);
+  const generatedSwipe = lifecycle.streamingSwipeId ?? latest?.swipe_id;
+  if (latest?.id !== messageId || latest.swipe_id !== generatedSwipe || latest.extra.hidden === true) return;
+  const latestText = latest.swipes[latest.swipe_id] ?? latest.content;
+  if (!latestText.trim()) return;
+
+  const chat = chatsSvc.getChat(userId, chatId);
+  const characterId = lifecycle.targetCharacterId || chat?.character_id;
+  if (!chat || !characterId) return;
+  const groups = getExpressionGroups(userId, characterId);
+  const config = groups ? null : getExpressionConfig(userId, characterId);
+  if (!groups && (!config?.enabled || !Object.keys(config.mappings).length)) return;
+
+  const contextWindow = Number.isFinite(settings.contextWindow) ? Math.max(1, Math.min(20, Math.floor(settings.contextWindow))) : 5;
+  const recentMessages: LlmMessage[] = contextWindow === 1 ? []
+    : chatsSvc.listMessagesTail(userId, chatId, contextWindow, { light: true }).data
+      .filter((message) => message.index_in_chat < latest.index_in_chat && message.extra.hidden !== true)
+      .map((message) => ({ role: message.is_user ? "user" : "assistant", content: message.swipes[message.swipe_id] ?? message.content }));
+  recentMessages.push({ role: "assistant", content: latestText });
+  const stillCurrent = () => {
+    if (signal.aborted) return false;
+    const current = chatsSvc.getLastAssistantMessage(userId, chatId);
+    const activeSettings = getExpressionDetectionSettings(userId);
+    return current?.id === latest.id && current.swipe_id === generatedSwipe && current.extra.hidden !== true
+      && (current.swipes[current.swipe_id] ?? current.content) === latestText
+      && readMessageRevision(current) === readMessageRevision(latest)
+      && activeSettings.mode === "auto" && activeSettings.selector === "decision"
+      && activeSettings.decisionConnectionProfileId === connectionId;
+  };
+
+  if (groups) {
+    const names = Object.keys(groups).filter((name) => name !== "_default" && Object.keys(groups[name] ?? {}).length > 0);
+    const visible = names.length > 0
+      ? await identifyVisibleExpressionCharacters({
+        userId, chatId, characterId, recentMessages, characterNames: names,
+        connectionId: settings.connectionProfileId, modelOverride: settings.model,
+        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+      }, rawGenerate)
+      : Object.keys(groups._default ?? {}).length > 0 ? ["_default"] : null;
+    if (!visible || !stillCurrent()) return;
+    if (!visible.length) {
+      if (getExpressionGroups(userId, characterId)) emitMultiCharacterExpressionsChanged(userId, chatId, characterId, []);
+      return;
+    }
+
+    const targets: ExpressionDecisionTarget[] = visible.map((name) => ({
+      name: name === "_default" ? lifecycle.characterName : name,
+      mappings: groups[name]!,
+      previous: chat.metadata?.multi_character_expressions?.[name],
+    }));
+    const selections = await selectDecisionExpressions({
+      userId, connectionId, recentMessages, targets, signal,
+      maxInputTokens: settings.decisionMaxInputTokens ?? 16_384,
+      captions: getGalleryCaptions(userId, characterId),
+    });
+    if (!stillCurrent()) return;
+    const currentGroups = getExpressionGroups(userId, characterId);
+    if (!currentGroups) return;
+    const results = selections.flatMap((sprite, index) => {
+      const characterGroup = visible[index]!;
+      return sprite && currentGroups[characterGroup]?.[sprite.label] === sprite.imageId
+        ? [{ characterGroup, expression: sprite.label, imageId: sprite.imageId }]
+        : [];
+    });
+    if (results.length) emitMultiCharacterExpressionsChanged(userId, chatId, characterId, results);
+    return;
+  }
+
+  if (!config) return;
+  const previousLabel = chat.metadata?.active_expression;
+  const previous = chat.metadata?.group === true
+    ? chat.metadata.group_expressions?.[characterId]
+    : typeof previousLabel === "string" && Object.hasOwn(config.mappings, previousLabel)
+      ? { label: previousLabel, imageId: config.mappings[previousLabel]! }
+      : undefined;
+  const [sprite] = await selectDecisionExpressions({
+    userId, connectionId, recentMessages, signal, maxInputTokens: settings.decisionMaxInputTokens ?? 16_384,
+    targets: [{ name: lifecycle.characterName, mappings: config.mappings, previous, defaultLabel: config.defaultExpression }],
+    captions: getGalleryCaptions(userId, characterId),
+  });
+  if (!sprite || !stillCurrent() || getExpressionGroups(userId, characterId)) return;
+  const current = getExpressionConfig(userId, characterId);
+  if (current?.enabled && current.mappings[sprite.label] === sprite.imageId) {
+    emitExpressionChanged(userId, chatId, chat, characterId, sprite.label, sprite.imageId);
   }
 }
 

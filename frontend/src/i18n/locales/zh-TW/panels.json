@@ -1253,8 +1253,8 @@
       "modes": {
         "auto": {
           "name": "自動",
-          "descSingle": "每次生成後運行輕量 sidecar LLM 檢測表情。無需開啟 Council 模式。",
-          "descMulti": "每次生成後由 sidecar LLM 識別當前角色及其表情。"
+          "descSingle": "每次回覆後選擇立繪。",
+          "descMulti": "每次回覆後辨識在場角色，並為每個角色選擇立繪。"
         },
         "council": {
           "name": "僅 Council 工具",
@@ -1276,6 +1276,12 @@
       "selectConnectionFirst": "請先選擇連接",
       "noModelsReturned": "未返回模型。請手動輸入。",
       "selectConnectionProfileFirst": "請先選擇連接配置",
+      "useDecisionModel": "使用決策模型選擇立繪",
+      "useDecisionModelHint": "根據表情標籤和圖庫說明比對最新回覆。",
+      "decisionConnection": "決策模型連線",
+      "selectDecisionConnection": "選擇決策模型連線",
+      "decisionInputLimit": "決策模型輸入上限（Token）",
+      "presenceConnection": "用於辨識在場角色的 Sidecar 連線",
       "sidecarFallbackHint": "回退到 Council 面板中配置的 sidecar LLM。",
       "messagesToAnalyze": "分析消息數：",
       "defaultExpression": "默認表情：",

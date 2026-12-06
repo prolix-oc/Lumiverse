@@ -96,9 +96,17 @@ Expression detection is controlled by the `expressionDetection` setting:
 
 | Mode | Behavior |
 |------|----------|
-| **Auto** | Uses the sidecar connection to detect expressions after each generation |
+| **Auto** | Chooses expressions after each generation using the sidecar LLM or a Decision model |
 | **Council** | Expression detection runs as a council tool (when council is active) |
 | **Off** | No automatic detection — expressions stay on the default |
+
+### Use a Decision model
+
+In the character editor’s **Expressions** tab, choose **Automatic**, enable **Use Decision model to pick sprites**, and select a saved [Decision connection](../connections/decisions.md). The setting applies across your characters and uses the model saved on that connection.
+
+On a multi-character card, the sidecar LLM identifies everyone visible in the latest reply. The Decision model then chooses a sprite from each visible character’s own collection. For single-character cards, selection starts with the Decision model. The display keeps the current sprite or uses a default when the model has no suitable choice or the connection fails.
+
+Decision selection reads expression labels and captions from the character’s Gallery. Use descriptive labels or captions such as “red apron, leaning forward, laughing” to distinguish similar sprites or numbered filenames. Large collections are narrowed before the final choice. Set **Decision input limit (tokens)** to the effective limit of your endpoint if it differs from the default of 16,384.
 
 ---
 

@@ -1253,8 +1253,8 @@
       "modes": {
         "auto": {
           "name": "Automatique",
-          "descSingle": "Un appel LLM léger side-car s'exécute après chaque génération pour détecter l'expression. Fonctionne sans le mode Conseil.",
-          "descMulti": "Un appel LLM side-car identifie le personnage actif et son expression après chaque génération."
+          "descSingle": "Sélectionne un sprite après chaque réponse.",
+          "descMulti": "Identifie les personnages visibles et sélectionne un sprite pour chacun après chaque réponse."
         },
         "council": {
           "name": "Outil du Conseil uniquement",
@@ -1276,6 +1276,12 @@
       "selectConnectionFirst": "Sélectionnez d'abord une connexion",
       "noModelsReturned": "Aucun modèle retourné. Saisissez-en un manuellement.",
       "selectConnectionProfileFirst": "Sélectionnez d'abord un profil de connexion.",
+      "useDecisionModel": "Utiliser un modèle de décision pour les sprites",
+      "useDecisionModelHint": "Compare la dernière réponse aux noms des expressions et aux légendes de la galerie.",
+      "decisionConnection": "Connexion de décision",
+      "selectDecisionConnection": "Sélectionner une connexion de décision",
+      "decisionInputLimit": "Limite d’entrée des décisions (jetons)",
+      "presenceConnection": "Connexion side-car pour détecter les personnages présents",
       "sidecarFallbackHint": "Revient au LLM side-car configuré dans le panneau Conseil.",
       "messagesToAnalyze": "Messages à analyser :",
       "defaultExpression": "Expression par défaut :",

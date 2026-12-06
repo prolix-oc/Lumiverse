@@ -1495,8 +1495,8 @@
       "modes": {
         "auto": {
           "name": "Automatic",
-          "descSingle": "A lightweight sidecar LLM call runs after each generation to detect the expression. Works without Council mode.",
-          "descMulti": "A sidecar LLM call identifies the active character and their expression after each generation."
+          "descSingle": "Selects a sprite after each reply.",
+          "descMulti": "Identifies visible characters and selects a sprite for each after every reply."
         },
         "council": {
           "name": "Council Tool Only",
@@ -1518,6 +1518,12 @@
       "selectConnectionFirst": "Select a connection first",
       "noModelsReturned": "No models returned. Enter one manually.",
       "selectConnectionProfileFirst": "Select a connection profile first.",
+      "useDecisionModel": "Use Decision model to pick sprites",
+      "useDecisionModelHint": "Matches the latest reply against expression labels and gallery captions.",
+      "decisionConnection": "Decision connection",
+      "selectDecisionConnection": "Select a Decision connection",
+      "decisionInputLimit": "Decision input limit (tokens)",
+      "presenceConnection": "Sidecar connection for character presence",
       "sidecarFallbackHint": "Falls back to the sidecar LLM configured in the Council panel.",
       "messagesToAnalyze": "Messages to analyze:",
       "defaultExpression": "Default expression:",

@@ -1486,8 +1486,8 @@
       "modes": {
         "auto": {
           "name": "자동",
-          "descSingle": "생성될 때마다 가벼운 보조 분석 LLM 호출을 실행하여 표정을 감지합니다. Council 모드 없이도 작동합니다.",
-          "descMulti": "생성될 때마다 보조 분석 LLM 호출을 통해 활성 캐릭터와 해당 표정을 식별합니다."
+          "descSingle": "답변이 생성될 때마다 스프라이트를 선택합니다.",
+          "descMulti": "답변이 생성될 때마다 장면에 등장하는 인물을 확인하고 각 인물의 스프라이트를 선택합니다."
         },
         "council": {
           "name": "Council 도구 전용",
@@ -1509,6 +1509,12 @@
       "selectConnectionFirst": "먼저 연결 선택",
       "noModelsReturned": "반환된 모델이 없습니다. 직접 입력하십시오.",
       "selectConnectionProfileFirst": "먼저 연결 프로필을 선택하십시오.",
+      "useDecisionModel": "결정 모델로 스프라이트 선택",
+      "useDecisionModelHint": "최신 답변을 표정 이름 및 갤러리 설명과 비교합니다.",
+      "decisionConnection": "결정 모델 연결",
+      "selectDecisionConnection": "결정 모델 연결 선택",
+      "decisionInputLimit": "결정 모델 입력 한도(토큰)",
+      "presenceConnection": "등장인물 확인용 보조 분석 연결",
       "sidecarFallbackHint": "Council 패널에 구성된 보조 분석 LLM으로 대체됩니다.",
       "messagesToAnalyze": "분석할 메시지 수:",
       "defaultExpression": "기본 표정:",

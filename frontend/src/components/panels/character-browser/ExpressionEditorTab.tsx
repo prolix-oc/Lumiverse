@@ -29,6 +29,9 @@ interface DetectionSettings {
   contextWindow: number
   connectionProfileId?: string
   model?: string
+  selector?: 'sidecar' | 'decision'
+  decisionConnectionProfileId?: string
+  decisionMaxInputTokens?: number
 }
 
 const DETECTION_DEFAULTS: DetectionSettings = { mode: 'auto', contextWindow: 5 }
@@ -423,9 +426,46 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
     [t],
   )
 
-  const renderAutoDetectionFields = (showContextWindow: boolean) => (
+  const renderAutoDetectionFields = (grouped: boolean) => (
     <>
-      {showContextWindow && (
+      <div className={styles.detectionField}>
+        <Toggle.Checkbox
+          checked={detection.selector === 'decision'}
+          onChange={(checked) => saveDetection({ ...detection, mode: 'auto', selector: checked ? 'decision' : 'sidecar' })}
+          label={t('characterEditor.expressionEditor.useDecisionModel')}
+          hint={t('characterEditor.expressionEditor.useDecisionModelHint')}
+        />
+      </div>
+      {detection.selector === 'decision' && (
+        <>
+          <div className={styles.detectionField}>
+            <span className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.decisionConnection')}</span>
+            <ConnectionSelect
+              kind="decision"
+              value={detection.decisionConnectionProfileId || ''}
+              onChange={(id) => saveDetection({ ...detection, decisionConnectionProfileId: id })}
+              ariaLabel={t('characterEditor.expressionEditor.decisionConnection')}
+              placeholder={t('characterEditor.expressionEditor.selectDecisionConnection')}
+              emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
+            />
+          </div>
+          <div className={styles.contextRow}>
+            <label htmlFor="expr-decision-tokens">{t('characterEditor.expressionEditor.decisionInputLimit')}</label>
+            <NumericInput
+              id="expr-decision-tokens"
+              value={detection.decisionMaxInputTokens ?? 16384}
+              min={1024}
+              max={262144}
+              step={1024}
+              integer
+              onChange={(value) => saveDetection({
+                ...detection, decisionMaxInputTokens: Math.max(1024, Math.min(262144, value ?? 16384)),
+              })}
+            />
+          </div>
+        </>
+      )}
+      {(!grouped || detection.selector === 'decision') && (
         <div className={styles.contextRow}>
           <label htmlFor="expr-context-window">{t('characterEditor.expressionEditor.messagesToAnalyze')}</label>
           <NumericInput
@@ -442,46 +482,52 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
           />
         </div>
       )}
-      <div className={styles.detectionField}>
-        <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.connectionProfile')}</label>
-        <ConnectionSelect
-          kind="llm"
-          value={detection.connectionProfileId || ''}
-          onChange={(val) => saveDetection({ ...detection, connectionProfileId: val, model: '' })}
-          placeholder={t('characterEditor.expressionEditor.useSidecarDefault')}
-          searchPlaceholder={t('characterEditor.expressionEditor.searchConnections')}
-          emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
-          clearable
-          clearLabel={t('characterEditor.expressionEditor.useSidecarDefault')}
-        />
-      </div>
-      <div className={styles.detectionField}>
-        <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.model')}</label>
-        <ModelCombobox
-          value={detection.model || ''}
-          onChange={(val) => saveDetection({ ...detection, model: val })}
-          placeholder={
-            detection.connectionProfileId
-              ? t('characterEditor.expressionEditor.modelPlaceholderWithConnection')
-              : t('characterEditor.expressionEditor.selectConnectionFirst')
-          }
-          models={exprModels}
-          modelLabels={exprModelLabels}
-          loading={exprModelsLoading}
-          onRefresh={fetchExprModels}
-          autoRefreshOnFocus
-          refreshKey={detection.connectionProfileId}
-          disabled={!detection.connectionProfileId}
-          emptyMessage={
-            detection.connectionProfileId
-              ? t('characterEditor.expressionEditor.noModelsReturned')
-              : t('characterEditor.expressionEditor.selectConnectionProfileFirst')
-          }
-        />
-        {!detection.connectionProfileId && (
-          <span className={styles.detectionFieldHint}>{t('characterEditor.expressionEditor.sidecarFallbackHint')}</span>
-        )}
-      </div>
+      {(grouped || detection.selector !== 'decision') && (
+        <>
+          <div className={styles.detectionField}>
+            <span className={styles.detectionFieldLabel}>
+              {t(detection.selector === 'decision' ? 'characterEditor.expressionEditor.presenceConnection' : 'characterEditor.expressionEditor.connectionProfile')}
+            </span>
+            <ConnectionSelect
+              kind="llm"
+              value={detection.connectionProfileId || ''}
+              onChange={(val) => saveDetection({ ...detection, connectionProfileId: val, model: '' })}
+              placeholder={t('characterEditor.expressionEditor.useSidecarDefault')}
+              searchPlaceholder={t('characterEditor.expressionEditor.searchConnections')}
+              emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
+              clearable
+              clearLabel={t('characterEditor.expressionEditor.useSidecarDefault')}
+            />
+          </div>
+          <div className={styles.detectionField}>
+            <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.model')}</label>
+            <ModelCombobox
+              value={detection.model || ''}
+              onChange={(val) => saveDetection({ ...detection, model: val })}
+              placeholder={
+                detection.connectionProfileId
+                  ? t('characterEditor.expressionEditor.modelPlaceholderWithConnection')
+                  : t('characterEditor.expressionEditor.selectConnectionFirst')
+              }
+              models={exprModels}
+              modelLabels={exprModelLabels}
+              loading={exprModelsLoading}
+              onRefresh={fetchExprModels}
+              autoRefreshOnFocus
+              refreshKey={detection.connectionProfileId}
+              disabled={!detection.connectionProfileId}
+              emptyMessage={
+                detection.connectionProfileId
+                  ? t('characterEditor.expressionEditor.noModelsReturned')
+                  : t('characterEditor.expressionEditor.selectConnectionProfileFirst')
+              }
+            />
+            {!detection.connectionProfileId && (
+              <span className={styles.detectionFieldHint}>{t('characterEditor.expressionEditor.sidecarFallbackHint')}</span>
+            )}
+          </div>
+        </>
+      )}
     </>
   )
 
@@ -653,6 +699,9 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
                   type="radio"
                   name="expr-detection-mode"
                   checked={detection.mode === mode || (detection.mode === 'council' && mode === 'auto')}
+                  onClick={() => {
+                    if (mode === 'auto' && detection.mode === 'council') saveDetection({ ...detection, mode })
+                  }}
                   onChange={() => saveDetection({ ...detection, mode })}
                 />
                 <span className={styles.modeLabel}>
@@ -662,7 +711,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </label>
             ))}
           </div>
-          {detection.mode === 'auto' && renderAutoDetectionFields(false)}
+          {detection.mode === 'auto' && renderAutoDetectionFields(true)}
         </div>
 
         {/* Character group tabs + add button */}
@@ -851,7 +900,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </label>
             ))}
           </div>
-          {detection.mode === 'auto' && renderAutoDetectionFields(true)}
+          {detection.mode === 'auto' && renderAutoDetectionFields(false)}
         </div>
       )}
 

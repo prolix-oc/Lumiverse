@@ -1253,8 +1253,8 @@
       "modes": {
         "auto": {
           "name": "自動",
-          "descSingle": "各生成後に軽量サイドカー LLM 呼び出しが実行され、表情を検出します。評議会モードなしで動作します。",
-          "descMulti": "A サイドカー LLM 呼び出しは、各世代後のアクティブ キャラクターとその表情を識別します。"
+          "descSingle": "返信ごとにスプライトを選びます。",
+          "descMulti": "返信ごとに登場キャラクターを判定し、それぞれのスプライトを選びます。"
         },
         "council": {
           "name": "Council ツールのみ",
@@ -1276,6 +1276,12 @@
       "selectConnectionFirst": "最初に接続を選択してください",
       "noModelsReturned": "モデルは返されませんでした。手動で入力します。",
       "selectConnectionProfileFirst": "最初に接続プロファイルを選択します。",
+      "useDecisionModel": "スプライトの選択に判断モデルを使用",
+      "useDecisionModelHint": "最新の返信を表情ラベルとギャラリーのキャプションに照らして選択します。",
+      "decisionConnection": "判断モデルの接続",
+      "selectDecisionConnection": "判断モデルの接続を選択",
+      "decisionInputLimit": "判断モデルの入力上限（トークン）",
+      "presenceConnection": "登場キャラクターを判定するサイドカー接続",
       "sidecarFallbackHint": "評議会パネルで設定されたサイドカー LLM に戻ります。",
       "messagesToAnalyze": "分析するメッセージ:",
       "defaultExpression": "デフォルトの式:",

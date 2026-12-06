@@ -10,6 +10,7 @@ type RawGenerateFn = (userId: string, input: {
   messages: LlmMessage[];
   connection_id: string;
   parameters?: Record<string, unknown>;
+  signal?: AbortSignal;
 }, options?: GenerationCallOptions) => Promise<GenerationResponse>;
 
 interface DetectExpressionInput {
@@ -163,17 +164,25 @@ export interface ExpressionDetectionSettings {
   contextWindow: number;
   connectionProfileId?: string;
   model?: string;
+  selector?: "sidecar" | "decision";
+  decisionConnectionProfileId?: string;
+  decisionMaxInputTokens?: number;
 }
 
 export function getExpressionDetectionSettings(userId: string): ExpressionDetectionSettings {
   const setting = settingsSvc.getSetting(userId, "expressionDetection");
   if (!setting) return { mode: "auto", contextWindow: 5 };
-  const val = setting.value as Partial<ExpressionDetectionSettings>;
+  const val = (setting.value ?? {}) as Partial<ExpressionDetectionSettings>;
   return {
     mode: val.mode ?? "auto",
     contextWindow: val.contextWindow ?? 5,
     connectionProfileId: val.connectionProfileId,
     model: val.model,
+    selector: val.selector === "decision" ? "decision" : "sidecar",
+    decisionConnectionProfileId: typeof val.decisionConnectionProfileId === "string"
+      ? val.decisionConnectionProfileId.trim() : undefined,
+    decisionMaxInputTokens: typeof val.decisionMaxInputTokens === "number" && Number.isFinite(val.decisionMaxInputTokens)
+      ? Math.max(1024, Math.min(262144, Math.floor(val.decisionMaxInputTokens))) : undefined,
   };
 }
 
@@ -284,6 +293,21 @@ function identifyCharactersHeuristic(
   return characterNames.filter((name) => contentLower.includes(name.toLowerCase()));
 }
 
+/** An unanswered presence check differs from a confirmed empty scene. */
+export async function identifyVisibleExpressionCharacters(
+  input: Omit<DetectMultiCharExpressionInput, "groups"> & { characterNames: string[]; signal: AbortSignal },
+  generateFn: RawGenerateFn,
+): Promise<string[] | null> {
+  const { userId, characterNames, recentMessages, signal } = input;
+  const selected = await identifyCharactersLLM(
+    userId, characterNames, recentMessages, generateFn, input.connectionId, input.modelOverride, { signal, chatId: input.chatId },
+  );
+  if (signal.aborted) return null;
+  if (selected !== null) return selected;
+  const mentioned = identifyCharactersHeuristic(recentMessages, characterNames);
+  return mentioned.length ? mentioned : null;
+}
+
 export function buildMultiCharacterSelectionPrompt(characterNames: string[]): string {
   return `You are steering a multi-character sprite display for a roleplay conversation. Read the LAST assistant message and identify EVERY listed character whose current visible state is conveyed: anyone speaking, acting, reacting, or being visibly described.
 
@@ -336,6 +360,7 @@ async function identifyCharactersLLM(
   generateFn: RawGenerateFn,
   connectionIdOverride?: string,
   modelOverride?: string,
+  options?: { signal: AbortSignal; chatId: string },
 ): Promise<string[] | null> {
   const sidecar = getSidecarSettings(userId);
 
@@ -371,7 +396,11 @@ async function identifyCharactersLLM(
       messages,
       connection_id: connectionId,
       parameters: { temperature: 0.1, max_tokens: 150 },
-    }, { origin: { kind: "sidecar", name: "Expression Detection", operation: "visible characters" } });
+      ...(options ? { signal: options.signal } : {}),
+    }, {
+      ...(options ? { chatId: options.chatId, leaseClass: "background" as const } : {}),
+      origin: { kind: "sidecar", name: "Expression Detection", operation: "visible characters" },
+    });
 
     return resolveDetectedCharacterNames(response.content || "", characterNames);
   } catch {

@@ -1486,8 +1486,8 @@
       "modes": {
         "auto": {
           "name": "Automatisch",
-          "descSingle": "Nach jeder Generierung läuft ein leichtgewichtiger Sidecar-LLM-Aufruf, um den Ausdruck zu erkennen. Funktioniert ohne Council-Modus.",
-          "descMulti": "Ein Sidecar-LLM-Aufruf erkennt nach jeder Generierung den aktiven Charakter und dessen Ausdruck."
+          "descSingle": "Wählt nach jeder Antwort einen Sprite aus.",
+          "descMulti": "Erkennt nach jeder Antwort die sichtbaren Figuren und wählt für jede einen Sprite aus."
         },
         "council": {
           "name": "Nur Council-Tool",
@@ -1509,6 +1509,12 @@
       "selectConnectionFirst": "Wähle zuerst eine Verbindung",
       "noModelsReturned": "Keine Modelle zurückgegeben. Gib eines manuell ein.",
       "selectConnectionProfileFirst": "Wähle zuerst ein Verbindungsprofil.",
+      "useDecisionModel": "Entscheidungsmodell für Sprites verwenden",
+      "useDecisionModelHint": "Vergleicht die letzte Antwort mit Ausdrucksbezeichnungen und Galeriebeschreibungen.",
+      "decisionConnection": "Entscheidungsverbindung",
+      "selectDecisionConnection": "Entscheidungsverbindung auswählen",
+      "decisionInputLimit": "Eingabelimit für Entscheidungen (Token)",
+      "presenceConnection": "Sidecar-Verbindung zur Erkennung anwesender Figuren",
       "sidecarFallbackHint": "Fällt auf das im Council-Panel konfigurierte Sidecar-LLM zurück.",
       "messagesToAnalyze": "Zu analysierende Nachrichten:",
       "defaultExpression": "Standardausdruck:",

@@ -118,6 +118,16 @@ export function listGallery(
   return rows.map((row) => rowToGalleryItem(row, registration.assetMap, registration.referenceNames));
 }
 
+/** Read captions without resolving or registering gallery references. */
+export function getGalleryCaptions(userId: string, characterId: string): Map<string, string> {
+  const rows = getDb().query<{ image_id: string; caption: string }, [string, string]>(
+    `SELECT image_id, caption FROM character_gallery
+     WHERE user_id = ? AND character_id = ? AND trim(caption) <> ''
+     ORDER BY sort_order DESC, id DESC`,
+  ).all(userId, characterId);
+  return new Map(rows.map(({ image_id, caption }) => [image_id, caption]));
+}
+
 const GALLERY_REFERENCE_IN_TEXT_RE = /gallery:\/\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}/g;
 
 function replaceGalleryReferences(
