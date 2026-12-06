@@ -526,6 +526,18 @@ export function getCortexWarmupCoverage(chatId: string, warmupSignature: string)
   };
 }
 
+/** Stop at the threshold without loading full message history or counting staged replies. */
+export function hasCortexStartupMessages(chatId: string, lag: number): boolean {
+  if (lag === 0) return true;
+  return getDb().query(`
+    SELECT 1 FROM messages
+    WHERE chat_id = ? AND (is_user = 1 OR content <> '')
+      AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.hidden') IS NOT 'true' ELSE 1 END
+    ORDER BY index_in_chat
+    LIMIT 1 OFFSET ?
+  `).get(chatId, lag - 1) !== null;
+}
+
 function buildCortexQueryKey(query: CortexQuery, config: MemoryCortexConfig): string {
   return JSON.stringify({
     chatId: query.chatId,
@@ -1465,13 +1477,17 @@ export function scheduleProcessChunk(
   if (!isChatMemoryVectorizationEnabled(data.userId)) {
     return Promise.resolve({ status: "skipped", reason: "chat_vectorization_disabled" });
   }
+  const config = getCortexConfig(data.userId);
+  if (!hasCortexStartupMessages(data.chatId, config.startupMessageLag)) {
+    return Promise.resolve({ status: "skipped", reason: "cortex_startup_lag" });
+  }
   const db = getDb();
   const queuedRow = db
     .query("SELECT updated_at FROM chat_chunks WHERE id = ? AND chat_id = ?")
     .get(data.chunkId, data.chatId) as { updated_at?: number } | null;
   const queuedRevision = queuedRow?.updated_at ?? null;
 
-  const activity = isCortexEnabledForStoredChat(data.userId, data.chatId, getCortexConfig(data.userId))
+  const activity = isCortexEnabledForStoredChat(data.userId, data.chatId, config)
     ? new CortexActivityTracker(data.userId, data.chatId, "ingestion") : null;
   return enqueueChatPipelineTask({
     chatId: data.chatId,
@@ -1485,6 +1501,9 @@ export function scheduleProcessChunk(
       const cfg = getCortexConfig(data.userId);
       if (!isCortexEnabledForStoredChat(data.userId, data.chatId, cfg)) {
         return { action: "skip", reason: "cortex_disabled" } as const;
+      }
+      if (!hasCortexStartupMessages(data.chatId, cfg.startupMessageLag)) {
+        return { action: "skip", reason: "cortex_startup_lag" } as const;
       }
 
       const row = db

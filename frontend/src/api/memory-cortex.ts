@@ -73,6 +73,7 @@ export interface CortexModelFallbackPair {
 export interface CortexConfig {
   enabled: boolean;
   autoWarmup: boolean;
+  startupMessageLag: number;
   presetMode: "simple" | "standard" | "advanced" | null;
   entityTracking: boolean;
   entityExtractionMode: "heuristic" | "sidecar" | "off";

@@ -1192,6 +1192,8 @@
     "deleting": "Wird gelöscht..."
   },
   "memoryCortex": {
+    "startupMessageLag": "Startverzögerung in Nachrichten",
+    "startupMessageLagHint": "Anzahl gespeicherter, sichtbarer Nachrichten bis zum Beginn der automatischen Analyse, einschließlich der Begrüßung. Mit 0 startet sie sofort.",
     "historyReplacement": "Verlauf ersetzen",
     "replaceConsolidatedMessagesInContext": "Durch konsolidierte Zusammenfassungen im Kontext ersetzen",
     "replaceConsolidatedMessagesInContextHint": "Ersetzt vollständige Szenen durch gespeicherte Zusammenfassungen mit der Rolle der letzten Quellnachricht.",

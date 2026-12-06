@@ -120,6 +120,9 @@ export interface MemoryCortexConfig {
   /** Automatically warm cortex state when a chat is opened */
   autoWarmup: boolean;
 
+  /** Visible, finalized messages required before automatic analysis starts. */
+  startupMessageLag: number;
+
   /** Active preset mode (controls which settings are visible in UI) */
   presetMode: CortexPresetMode;
 
@@ -274,6 +277,7 @@ export const DEFAULT_CONSOLIDATION_CONFIG: ConsolidationConfig = {
 export const DEFAULT_CORTEX_CONFIG: MemoryCortexConfig = {
   enabled: false,
   autoWarmup: false,
+  startupMessageLag: 6,
   presetMode: "simple",
   entityTracking: true,
   entityExtractionMode: "heuristic",
@@ -706,6 +710,7 @@ export function normalizeCortexConfig(
   return {
     enabled: input.enabled ?? defaults.enabled,
     autoWarmup: input.autoWarmup ?? defaults.autoWarmup,
+    startupMessageLag: Math.floor(boundedNumber(input.startupMessageLag, 0, 100, defaults.startupMessageLag)),
     presetMode: input.presetMode ?? defaults.presetMode,
     entityTracking: input.entityTracking ?? defaults.entityTracking,
     entityExtractionMode: input.entityExtractionMode ?? defaults.entityExtractionMode,

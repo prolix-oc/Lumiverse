@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useId } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import {
@@ -207,6 +207,7 @@ function CortexFallbackList({
 }
 
 export default function MemoryCortexSettings() {
+  const startupLagId = useId();
   const { t } = useTranslation("settings");
   const addToast = useStore((s) => s.addToast);
   const openModal = useStore((s) => s.openModal);
@@ -583,6 +584,24 @@ export default function MemoryCortexSettings() {
             onChange={(v) => updateConfig({ autoWarmup: v })}
             label={t("memoryCortex.warmup")}
             hint={t("memoryCortex.warmupHint")}
+          />
+        </div>
+        <div className={styles.infoRow}>
+          <div className={styles.infoLabel}>
+            <label htmlFor={startupLagId}>{t("memoryCortex.startupMessageLag")}</label>
+            <p id={`${startupLagId}-hint`} className={styles.pickerHint}>{t("memoryCortex.startupMessageLagHint")}</p>
+          </div>
+          <NumericInput
+            id={startupLagId}
+            className={styles.numberInput}
+            aria-describedby={`${startupLagId}-hint`}
+            value={config.startupMessageLag}
+            min={0}
+            max={100}
+            step={1}
+            integer
+            commitOnBlur
+            onChange={(value) => { if (value !== null) updateConfig({ startupMessageLag: value }); }}
           />
         </div>
       </div>

@@ -129,6 +129,7 @@ describe("chat chunk rebuild ordering", () => {
 
   test("a staged reply enters memory once, when it is finalized with its text", async () => {
     seedChat(1);
+    memoryCortex.putCortexConfig(USER_ID, { startupMessageLag: 0 });
     const vectorizationSpy = spyOn(embeddingsSvc, "isChatMemoryVectorizationEnabled").mockReturnValue(true);
     const cortexEnabledSpy = spyOn(memoryCortex, "isCortexEnabledForChat").mockReturnValue(true);
     const processChunkSpy = spyOn(memoryCortex, "scheduleProcessChunk").mockResolvedValue({ status: "completed" });
@@ -211,6 +212,7 @@ describe("chat chunk rebuild ordering", () => {
 
   test("a queued rebuild that sees the finished row is reused for Cortex without duplicating it", async () => {
     seedChat(3);
+    memoryCortex.putCortexConfig(USER_ID, { startupMessageLag: 0 });
     const vectorizationSpy = spyOn(embeddingsSvc, "isChatMemoryVectorizationEnabled").mockReturnValue(true);
     const cortexEnabledSpy = spyOn(memoryCortex, "isCortexEnabledForChat").mockReturnValue(true);
     const processChunkSpy = spyOn(memoryCortex, "scheduleProcessChunk").mockResolvedValue({ status: "completed" });

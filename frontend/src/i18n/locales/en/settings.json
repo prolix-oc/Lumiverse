@@ -1196,6 +1196,8 @@
     "deleting": "Deleting..."
   },
   "memoryCortex": {
+    "startupMessageLag": "Startup message lag",
+    "startupMessageLagHint": "Saved, visible messages before automatic analysis starts, including the greeting. Set to 0 to start immediately.",
     "historyReplacement": "History replacement",
     "replaceConsolidatedMessagesInContext": "Replace With Consolidated Messages in Context",
     "replaceConsolidatedMessagesInContextHint": "Replace complete scene histories with their saved summaries, using the final source message’s role.",

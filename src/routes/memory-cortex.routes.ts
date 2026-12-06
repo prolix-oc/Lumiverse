@@ -195,7 +195,8 @@ function passiveWarmupPolicy(userId: string, chat: NonNullable<ReturnType<typeof
       : !chatMemorySettings.autoWarmup ? "chat_memory_auto_warmup_disabled" : null,
     cortex: !memoryCortex.isCortexEnabledForChat(config, chat.metadata) ? "cortex_disabled"
       : !config.autoWarmup ? "cortex_auto_warmup_disabled"
-      : !vectorizationEnabled ? "chat_vectorization_disabled" : null,
+      : !vectorizationEnabled ? "chat_vectorization_disabled"
+      : !memoryCortex.hasCortexStartupMessages(chat.id, config.startupMessageLag) ? "cortex_startup_lag" : null,
   };
 }
 
@@ -407,6 +408,9 @@ function launchTrackedCortexRebuild(
     if (!memoryCortex.isCortexEnabledForChat(config, chat.metadata)) return "cortex_disabled";
     if (source === "warmup" && !config.autoWarmup) return "cortex_auto_warmup_disabled";
     if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return "chat_vectorization_disabled";
+    if (source === "warmup" && !memoryCortex.hasCortexStartupMessages(chatId, config.startupMessageLag)) {
+      return "cortex_startup_lag";
+    }
     return null;
   };
 
@@ -634,6 +638,8 @@ async function performChatWarmup(userId: string, chatId: string, force: boolean,
     cortex = { status: "skipped", reason: "cortex_auto_warmup_disabled" };
   } else if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) {
     cortex = { status: "skipped", reason: "chat_vectorization_disabled" };
+  } else if (!force && !memoryCortex.hasCortexStartupMessages(chatId, config.startupMessageLag)) {
+    cortex = { status: "skipped", reason: "cortex_startup_lag" };
   } else if (chatsSvc.isChatChunkRebuildInProgress(chatId)) {
     cortex = { status: "skipped", reason: "chunk_rebuild_in_progress" };
   } else if (!force && !chatMemoryFresh) {
@@ -660,8 +666,6 @@ async function performChatWarmup(userId: string, chatId: string, force: boolean,
           cortex = { status: "skipped", reason: sidecar.unavailableReason };
         } else if (snapshot.sourceChunkCount === 0) {
           cortex = { status: "skipped", reason: "no_chunks" };
-        } else if (!force && snapshot.sourceChunkCount <= 2 && Math.floor(Date.now() / 1000) - freshChat.updated_at < 20) {
-          cortex = { status: "skipped", reason: "recent_chat" };
         } else {
           const coverage = memoryCortex.getCortexWarmupCoverage(chatId, snapshot.rebuildSignature);
           if (!force && coverage.pendingChunks === 0 && !coverage.requiresFullRebuild) {

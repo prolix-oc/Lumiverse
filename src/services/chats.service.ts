@@ -4507,7 +4507,7 @@ async function finalizeStagedMessageChunks(userId: string, chatId: string, messa
 
 async function updateChatChunks(userId: string, chatId: string, newMessage: Message): Promise<void> {
   // A staged reply has no text yet; updateMessage chunks it when it is finalized.
-  if (!newMessage.is_user && !newMessage.content) return;
+  if (newMessage.extra?.hidden === true || (!newMessage.is_user && !newMessage.content)) return;
   if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return;
 
   const chat = getChat(userId, chatId);
@@ -4545,16 +4545,26 @@ async function updateChatChunks(userId: string, chatId: string, newMessage: Mess
   await scheduleChunkCortex(userId, chatId, chunkId);
 }
 
-async function scheduleChunkCortex(userId: string, chatId: string, chunkId: string): Promise<void> {
+function markCortexStartupPending(userId: string, chatId: string): void {
+  // Keep track of the deferred opening across restarts and chunk rebuilds.
+  getDb().query(`UPDATE chats SET metadata = json_set(metadata, '$.cortex_startup_pending', json('true'))
+    WHERE id = ? AND user_id = ? AND json_type(metadata, '$.cortex_startup_pending') IS NOT 'true'`).run(chatId, userId);
+}
+
+async function scheduleChunkCortex(userId: string, chatId: string, chunkId?: string): Promise<void> {
   // Memory Cortex: process chunk for entity extraction, salience scoring, etc.
   // Runs async and never blocks the main flow.
   try {
     const chat = getChat(userId, chatId);
-    const characterId = chat?.character_id ?? null;
-    const chunk = getDb().query("SELECT * FROM chat_chunks WHERE id = ?").get(chunkId) as any;
-    if (chunk) {
+    if (chat && (chunkId || chat.metadata?.cortex_startup_pending === true)) {
+      const characterId = chat.character_id;
       const cortexConfig = memoryCortex.getCortexConfig(userId);
-      if (!memoryCortex.isCortexEnabledForChat(cortexConfig, chat?.metadata)) return;
+      if (!memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata)) return;
+      if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return;
+      if (!memoryCortex.hasCortexStartupMessages(chatId, cortexConfig.startupMessageLag)) {
+        if (chat.metadata?.cortex_startup_pending !== true) markCortexStartupPending(userId, chatId);
+        return;
+      }
 
       const characterNames: string[] = [];
       const aliasMaps: Map<string, string>[] = [];
@@ -4622,30 +4632,45 @@ async function scheduleChunkCortex(userId: string, chatId: string, chunkId: stri
           })
         : undefined;
 
-      const chunkPayload = {
-        chunkId: chunk.id,
-        chatId,
-        userId,
-        characterId,
-        content: chunk.content,
-        messageIds: JSON.parse(chunk.message_ids || "[]"),
-        startMessageIndex: 0,
-        endMessageIndex: 0,
-        createdAt: chunk.created_at,
-      };
-
       // Kick the cortex pass onto the next macrotask so chat creation and
       // MESSAGE_SENT delivery complete before CPU-bound heuristics begin.
-      setTimeout(() => {
-        memoryCortex.scheduleProcessChunk(
-          chunkPayload,
-          characterNames,
-          generateRawFn,
-          sidecarConnectionId,
-          descriptionAliases.size > 0 ? descriptionAliases : undefined,
-        ).catch(err => {
+      setTimeout(async () => {
+        try {
+          const db = getDb();
+          const catchUp = getChat(userId, chatId)?.metadata?.cortex_startup_pending === true;
+          const chunks = (catchUp
+            ? db.query(`SELECT * FROM chat_chunks WHERE chat_id = ? AND (cortex_warmup_signature IS NULL OR id = ?)
+                ORDER BY message_range_start IS NULL, message_range_start, message_range_end, id`).all(chatId, chunkId ?? null)
+            : db.query("SELECT * FROM chat_chunks WHERE chat_id = ? AND id = ?").all(chatId, chunkId ?? null)
+          ).map(rowToChatChunk);
+          const results = await Promise.allSettled(chunks.map((chunk) => memoryCortex.scheduleProcessChunk({
+            chunkId: chunk.id,
+            chatId,
+            userId,
+            characterId,
+            content: chunk.content,
+            messageIds: chunk.message_ids,
+            startMessageIndex: chunk.message_range_start ?? 0,
+            endMessageIndex: chunk.message_range_end ?? 0,
+            createdAt: chunk.created_at,
+          }, characterNames, generateRawFn, sidecarConnectionId, descriptionAliases.size > 0 ? descriptionAliases : undefined)));
+          for (const result of results) {
+            if (result.status === "rejected") console.warn("[chats] Memory cortex processing failed:", result.reason);
+          }
+
+          if (results.some((result) => result.status === "fulfilled" && result.value.reason === "cortex_startup_lag")) {
+            markCortexStartupPending(userId, chatId);
+          }
+          // Keep the opening pending if an intervening edit replaces queued
+          // chunks. Provider errors count as attempts and use normal retry policy.
+          if (catchUp && chunks.length > 0 && results.every((result) => result.status === "rejected"
+            || result.value.status === "completed" || result.value.reason === "already_warm")) {
+            db.query(`UPDATE chats SET metadata = json_remove(metadata, '$.cortex_startup_pending')
+              WHERE id = ? AND user_id = ?`).run(chatId, userId);
+          }
+        } catch (err) {
           console.warn("[chats] Memory cortex processing failed:", err);
-        });
+        }
       }, 0);
     }
   } catch (err) {
@@ -4887,6 +4912,8 @@ async function drainChatChunkRebuilds(
           await _rebuildChatChunksBody(userId, chatId);
         } else {
           await _rebuildChatChunksFromBody(userId, chatId, scope.messageIndex);
+          // Revealing or inserting a message can also end the startup wait.
+          await scheduleChunkCortex(userId, chatId);
         }
       },
     });

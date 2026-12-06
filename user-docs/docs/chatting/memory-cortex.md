@@ -12,7 +12,7 @@ Memory Cortex adds entity tracking, relationship records, narrative importance s
 |----------|-------------------|
 | **Settings → Embeddings** | Configure embeddings and enable **Vectorise chat messages** |
 | **Settings → Advanced → Long-Term Chat Memory** | Shared chunking, exclusion, query settings, templates, and Injection Strategy; Conservative/Balanced/Aggressive/Manual modes |
-| **Settings → Memory Cortex** | Global switch, Simple/Standard/Advanced modes, sidecar connections, formatter, ranking, and consolidation |
+| **Settings → Memory Cortex** | Global switch, startup message lag, Simple/Standard/Advanced modes, sidecar connections, formatter, ranking, and consolidation |
 | Sidebar **Memory** | Inspect/edit this chat's entities, colors, chunks, relationships, consolidations, and links |
 | Sidebar **Memory → Stats** | Enable/disable Cortex for this chat; the global switch must also be on |
 | Chat input bar quick menu → **Recompile Memories** | Prepare Chat Memory and, when enabled for the chat, Cortex |
@@ -29,7 +29,9 @@ Cortex's **Advanced** mode is inside the Memory Cortex tab. **Settings → Advan
 
 **Warm Memory Cortex when opening a chat** is opt-in. It prepares state on chat open; manual recompilation works while it is off. Chat Memory's warmup toggle is separately located in Settings → Advanced.
 
-Automatic warmup and manual recompilation both require **Settings → Embeddings → Vectorize chat messages**. Turning warmup off still allows Cortex to analyze new messages, including a new chat's greeting, while chat vectorization is enabled. **Injection Strategy → Disabled** controls prompt output rather than background analysis.
+**Startup message lag** defaults to 6 in **Settings → Memory Cortex**. Automatic Cortex analysis starts when the chat has that many saved, visible messages, including the greeting. Cortex then catches up on the opening messages. Choose a value from 0 to 100. Set it to 0 to start immediately, or use **Recompile Memories** or **Rebuild** to process a short chat manually.
+
+Automatic Cortex analysis and manual recompilation require **Settings → Embeddings → Vectorize chat messages**. Live Cortex analysis runs after the startup delay even with chat-open warmup turned off. **Injection Strategy → Disabled** controls prompt output.
 
 ### What the Modes Actually Change
 

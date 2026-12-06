@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { DEFAULT_CORTEX_CONFIG, isCortexEnabledForChat, normalizeCortexConfig, shouldReviewCortexCandidates, shouldUseCortexSidecar } from "./config";
 
+test("startup message lag defaults to six and accepts bounded whole messages", () => {
+  expect(normalizeCortexConfig({}).startupMessageLag).toBe(6);
+  for (const [input, expected] of [[0, 0], [9.5, 9], [-1, 0], [101, 100], [NaN, 6]]) {
+    expect(normalizeCortexConfig({ startupMessageLag: input }).startupMessageLag).toBe(expected);
+  }
+});
+
 test("legacy retry settings are discarded while configured fallback connections survive", () => {
   const legacy = {
     ...DEFAULT_CORTEX_CONFIG,

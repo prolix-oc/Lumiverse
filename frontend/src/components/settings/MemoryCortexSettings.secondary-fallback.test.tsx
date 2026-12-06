@@ -7,6 +7,7 @@ import { JSDOM } from "jsdom";
 const config = {
   enabled: true,
   autoWarmup: false,
+  startupMessageLag: 6,
   presetMode: "advanced" as const,
   entityTracking: true,
   entityExtractionMode: "sidecar" as const,
@@ -199,9 +200,9 @@ mock.module("@/components/shared/ConnectionSelect", () => ({
     ),
 }));
 mock.module("@/components/shared/NumericInput", () => ({
-  default: ({ value, onChange, integer: _integer, commitOnBlur: _commit, ...props }: any) => createElement("input", {
+  default: ({ value, onChange, integer: _integer, commitOnBlur, ...props }: any) => createElement("input", {
     ...props, type: "number", defaultValue: String(value),
-    onInput: (event: any) => onChange(event.currentTarget.valueAsNumber),
+    [commitOnBlur ? "onBlur" : "onInput"]: (event: any) => onChange(event.currentTarget.valueAsNumber),
   }),
 }));
 mock.module("@/components/shared/Toggle", () => ({
@@ -327,6 +328,25 @@ describe("MemoryCortexSettings secondary fallback", () => {
     expect(patches.at(-1)).toMatchObject({ arbitration: { backend: "decision", connectionProfileId: "decision-conn", minConfidence: 0.8 } });
   });
 
+  test("startup message lag is available in Simple mode and saves zero on commit", async () => {
+    Object.assign(persistedConfig, { presetMode: "simple" });
+    const h = await mount();
+    const label = [...h.querySelectorAll("label")].find((el) => el.textContent === "memoryCortex.startupMessageLag");
+    const input = label?.control as HTMLInputElement;
+    expect(input.value).toBe("6");
+    expect(input.min).toBe("0");
+    expect(input.max).toBe("100");
+    const initialPatchCount = patches.length;
+    await act(async () => {
+      input.value = "0";
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    expect(patches).toHaveLength(initialPatchCount);
+    await act(async () => { input.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true })); });
+    expect(patches.slice(initialPatchCount)).toEqual([{ startupMessageLag: 0 }]);
+    expect(persistedConfig.startupMessageLag).toBe(0);
+  });
+
   test("consolidation intervals are visible and persist independently with their units", async () => {
     const h = await mount();
     await click(h.querySelector('[aria-label="memoryCortex.enableConsolidation"]'));
@@ -337,7 +357,7 @@ describe("MemoryCortexSettings secondary fallback", () => {
       expect(input.min).toBe("1");
       await act(async () => {
         input.value = String(value);
-        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+        input.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true }));
         await new Promise((resolve) => setTimeout(resolve, 0));
       });
     }

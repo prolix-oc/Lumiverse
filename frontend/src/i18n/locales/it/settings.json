@@ -969,6 +969,8 @@
     "deleting": "Eliminazione..."
   },
   "memoryCortex": {
+    "startupMessageLag": "Ritardo iniziale in messaggi",
+    "startupMessageLagHint": "Numero di messaggi salvati e visibili prima che inizi l’analisi automatica, incluso il saluto. Imposta 0 per iniziare subito.",
     "historyReplacement": "Sostituzione della cronologia",
     "replaceConsolidatedMessagesInContext": "Sostituisci con riepiloghi consolidati nel contesto",
     "replaceConsolidatedMessagesInContextHint": "Sostituisce le scene complete con i riepiloghi salvati, usando il ruolo dell’ultimo messaggio di origine.",
