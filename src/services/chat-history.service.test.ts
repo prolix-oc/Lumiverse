@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase, closeDatabase } from "../db/connection";
+import { ChatHistoryReader, type HistoryRequest } from "../db/chat-history-search";
 import { readChatHistory } from "./chat-history.service";
 import type { ChatHistoryPage, ChatHistoryScope, ChatHistoryWindow } from "../shared/chat-history-search";
 
@@ -72,7 +73,7 @@ describe("isolated chat history reader", () => {
     let next: string | undefined;
     do {
       const page = await search({all:true},"needle","messages",next);
-      expect(page.hits.length).toBeLessThanOrEqual(25);
+      expect(page.hits).toHaveLength(Math.min(25, 71 - ids.length));
       ids.push(...page.hits.map(h=>h.messageId!));
       expect(new Set(ids).size).toBe(ids.length);
       next = page.next ?? undefined;
@@ -80,6 +81,23 @@ describe("isolated chat history reader", () => {
     } while (next);
     expect(ids).toHaveLength(71);
     expect(new Set(ids).size).toBe(71);
+  });
+
+  test("time slices, including a yield on the 25th match, never create a user page", async () => {
+    for (let i = 0; i < 155; i++) message("id-" + i, "solo", i, i % 3 === 0 && i < 150 ? "match" : "unrelated");
+    // Force one inspected row per transaction, independent of machine speed.
+    const reader = new ChatHistoryReader(db, 0);
+    const request: HistoryRequest = { kind: "search", userId: "owner", scope: solo, query: "match", mode: "messages" };
+    const read = async (slice: HistoryRequest, signal: AbortSignal, remaining: number) =>
+      reader.run(slice, () => signal.aborted, remaining);
+    const first = await readChatHistory(request, signal, read) as ChatHistoryPage;
+    expect(first.hits).toHaveLength(25);
+    expect(first.next).toBeTruthy();
+    const last = await readChatHistory({ ...request, cursor: first.next! }, signal, read) as ChatHistoryPage;
+    expect(last.hits).toHaveLength(25);
+    expect(last.next).toBeNull();
+    expect([...first.hits, ...last.hits].map(hit => hit.messageId))
+      .toEqual(Array.from({ length: 50 }, (_, i) => "id-" + (147 - i * 3)));
   });
 
   test("resumes a chat updated between pages without replaying earlier chats", async () => {

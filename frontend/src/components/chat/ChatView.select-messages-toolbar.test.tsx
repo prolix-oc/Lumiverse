@@ -36,6 +36,7 @@ const moduleSources: Record<string, string> = {
   'react-router': `
     export const useOutletContext = () => null
     export const useNavigate = () => () => undefined
+    export const useLocation = () => ({ search: '', key: 'default' })
     export const useParams = () => ({ chatId: 'chat-test' })
   `,
   '@/router': `export const router = { navigate: () => undefined }`,

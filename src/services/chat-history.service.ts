@@ -1,6 +1,7 @@
 import { Worker } from "node:worker_threads";
 import { getDatabasePath, onDbReset } from "../db/connection";
-import type { HistoryRequest, HistoryResponse } from "../db/chat-history-search";
+import type { ChatHistoryHit } from "../shared/chat-history-search";
+import { HISTORY_PAGE_SIZE, type HistoryRequest, type HistoryResponse, type HistorySlice } from "../db/chat-history-search";
 
 export class HistoryReadError extends Error {
   constructor(readonly status: 400 | 503, message: string) { super(message); }
@@ -10,7 +11,7 @@ let worker: Worker | undefined;
 let idle: ReturnType<typeof setTimeout> | undefined;
 let sequence = 0;
 const pending = new Map<number, {
-  finish: (value: HistoryResponse, error?: Error) => void;
+  finish: (value: HistorySlice, error?: Error) => void;
 }>();
 function dispose() {
   clearTimeout(idle);
@@ -39,7 +40,7 @@ function getWorker() {
   return current;
 }
 
-export async function readChatHistory(request: HistoryRequest, signal: AbortSignal): Promise<HistoryResponse> {
+async function readSlice(request: HistoryRequest, signal: AbortSignal, remaining: number): Promise<HistorySlice> {
   signal.throwIfAborted();
   if (pending.size >= 16) throw new HistoryReadError(503, "History search busy");
   clearTimeout(idle);
@@ -57,7 +58,21 @@ export async function readChatHistory(request: HistoryRequest, signal: AbortSign
       if (error) reject(error);
       else resolve(result);
     } });
-    try { current.postMessage({ id, request, flag }); }
+    try { current.postMessage({ id, request, flag, remaining }); }
     catch { dispose(); }
   });
+}
+
+export async function readChatHistory(
+  request: HistoryRequest, signal: AbortSignal, read = readSlice,
+): Promise<HistoryResponse> {
+  const hits: ChatHistoryHit[] = [];
+  for (;;) {
+    const slice = await read(request, signal, HISTORY_PAGE_SIZE - hits.length);
+    if (!slice || !("hits" in slice)) return slice;
+    hits.push(...slice.hits);
+    if ("next" in slice) return { hits, next: slice.next };
+    if (request.kind !== "search") throw new Error("Unexpected search continuation");
+    request = { ...request, cursor: slice.resume };
+  }
 }

@@ -1,4 +1,4 @@
-import type { ChatHistoryPage, ChatHistoryScope, ChatHistoryWindow } from '../../../src/shared/chat-history-search'
+import type { ChatHistoryPage, ChatHistoryScope } from '../../../src/shared/chat-history-search'
 import type { AttachedLorebook } from '../../../src/shared/lorebook-controls'
 export type { ChatHistoryHit, ChatHistoryScope, ChatHistoryPage } from '../../../src/shared/chat-history-search'
 import { get, post, put, patch, del, upload, type RequestOptions } from './client'
@@ -75,10 +75,6 @@ export const chatsApi = {
     const params = 'characterId' in scope ? { character: scope.characterId }
       : 'memberIds' in scope ? { members: scope.memberIds.join(',') } : { all: true }
     return get<ChatHistoryPage>('/chats/history-search', { ...params, mode, q, cursor }, options)
-  },
-
-  historyWindow(chatId: string, messageId: string, options: RequestOptions) {
-    return get<ChatHistoryWindow>(`/chats/${encodeURIComponent(chatId)}/history/${encodeURIComponent(messageId)}`, undefined, options)
   },
 
   listHiddenFromRecent() {
@@ -268,6 +264,10 @@ export const chatsApi = {
 }
 
 export const messagesApi = {
+  position(chatId: string, messageId: string, options: RequestOptions) {
+    return get<{ index_in_chat: number }>(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/position`, undefined, options)
+  },
+
   before(chatId: string, boundary: { index: number; id: string }, limit: number, options?: RequestOptions) {
     return get<{ data: Message[]; has_more: boolean; limit: number }>(`/chats/${chatId}/messages`, {
       beforeIndex: boundary.index, beforeId: boundary.id, limit,

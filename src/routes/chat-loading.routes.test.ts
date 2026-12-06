@@ -117,7 +117,11 @@ describe("chat open and cursor history", () => {
   });
 
   test("boundaries are validated and all reads stay owner scoped", async () => {
-    for (const path of ["open", "messages?beforeIndex=5&beforeId=m5"]) {
+    expect(await (await app.request("/chats/chat/messages/m5/position")).json()).toEqual({ index_in_chat: 5 });
+    expect((await app.request("/chats/chat/messages/second-message/position")).status).toBe(404);
+    insertMessage("injection", 11, "chat", { _loom_inject: true });
+    expect((await app.request("/chats/chat/messages/injection/position")).status).toBe(404);
+    for (const path of ["open", "messages?beforeIndex=5&beforeId=m5", "messages/foreign-message/position"]) {
       expect((await app.request(`/chats/other-chat/${path}`)).status).toBe(404);
       expect((await app.request(`/chats/missing/${path}`)).status).toBe(404);
     }

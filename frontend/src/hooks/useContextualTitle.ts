@@ -14,7 +14,7 @@ import { useStore } from '@/store'
  * chat's state is still loading.
  */
 export function useContextualTitle(): string | null {
-  const { t } = useTranslation(['common', 'landing', 'modals'])
+  const { t } = useTranslation(['common', 'landing'])
   const { pathname } = useLocation()
   const routeChatId = matchPath('/chat/:chatId', pathname)?.params.chatId ?? null
 
@@ -58,8 +58,6 @@ export function useContextualTitle(): string | null {
           : recent.character_name
       }
     }
-  } else if (matchPath('/chat/:chatId/history/:messageId', pathname)) {
-    nextContext = t('modals:historySearch.context')
   } else if (pathname === '/') {
     nextContext = t('common:home')
   }

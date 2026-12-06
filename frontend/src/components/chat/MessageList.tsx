@@ -37,15 +37,22 @@ import {
   shouldPreserveScrollAnchorForLayout,
 } from '@/lib/message-content-layout'
 import type { Message } from '@/types/api'
-import type { ChatFindNavigationTarget } from './ChatFindBar'
+import { getHistoryBoundary } from '@/lib/history-page-loader'
+import { toast } from '@/lib/toast'
 import type { OOCStyleType } from '@/types/store'
 import styles from './MessageList.module.css'
+
+export interface MessageJumpTarget {
+  id: string
+  index_in_chat?: number
+  requestId: number | string
+}
 
 interface MessageListProps {
   messages: Message[]
   chatId: string
   isStreaming: boolean
-  findTarget?: ChatFindNavigationTarget | null
+  findTarget?: MessageJumpTarget | null
   findQuery?: string
 }
 
@@ -292,7 +299,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const previousSwipeIdByMessageIdRef = useRef<Map<string, number>>(new Map())
   const swipeVariantReflowUntilByMessageIdRef = useRef<Map<string, number>>(new Map())
   const findHighlightTimerRef = useRef<number | null>(null)
-  const focusedFindRequestRef = useRef(0)
+  const focusedFindRequestRef = useRef<number | string | null>(null)
   const keyboardRepinSuppressedUntilRef = useRef(0)
   const interceptorRegistryVersion = useSyncExternalStore(
     subscribeTagInterceptorRegistry,
@@ -388,6 +395,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     lastScrollTopRef.current = 0
     lastObservedScrollRef.current = null
     initialBottomPinnedChatRef.current = null
+    focusedFindRequestRef.current = null
     initialScrollStartedAtRef.current = 0
     initialScrollSettleUntilRef.current = 0
     userUnpinnedRef.current = false
@@ -1135,54 +1143,60 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     if (!findTarget) return
 
     const controller = new AbortController()
-    let cancelled = false
-
-    const loadTargetHistory = async () => {
-      const attemptedRanges = new Set<string>()
-
-      while (!cancelled && !controller.signal.aborted) {
+    async function loadTargetHistory(target: MessageJumpTarget) {
+      function activeState() {
         const state = useStore.getState()
-        if (state.activeChatId !== chatId) return
-        if (state.messages.some((message) => message.id === findTarget.id)) return
-
-        const persistedMessages = state.messages.filter((message) => (
-          message.chat_id === chatId && !isLocalMessagePlaceholder(message.id)
-        ))
-        const loadedCount = persistedMessages.length
-        const windowStart = Math.max(0, findTarget.messageTotal - loadedCount)
-
-        // A result inside the nominal tail window should already be present.
-        // If a new message arrived between the chat load and the search, refresh
-        // that tail range once rather than inserting an isolated row.
-        const request = findTarget.offset >= windowStart
-          ? {
-              offset: Math.max(0, findTarget.messageTotal - Math.min(1000, findTarget.messageTotal)),
-              limit: Math.min(1000, findTarget.messageTotal),
-            }
-          : {
-              offset: Math.max(0, windowStart - Math.min(1000, windowStart)),
-              limit: Math.min(1000, windowStart),
-            }
-
-        if (request.limit <= 0) return
-        const requestKey = `${request.offset}:${request.limit}`
-        if (attemptedRanges.has(requestKey)) return
-        attemptedRanges.add(requestKey)
-
-        const page = await messagesApi.list(chatId, request, { signal: controller.signal })
-        if (cancelled || controller.signal.aborted || useStore.getState().activeChatId !== chatId) return
-        if (page.data.length === 0) return
-
-        useStore.getState().prependMessages(page.data)
+        return !controller.signal.aborted && state.activeChatId === chatId ? state : null
       }
+      let state = activeState()
+      if (!state) return
+      const loaded = state.messages.find(message => message.id === target.id)
+      if (loaded) {
+        if (loaded.extra?._loom_inject) toast.info(t('modals:historySearch.missing'))
+        return
+      }
+      // Bookmarked links carry only an ID. Resolve its current position cheaply
+      // before paging, so a deleted message cannot trigger a whole-chat read.
+      const targetIndex = target.index_in_chat ?? (await messagesApi.position(chatId, target.id, { signal: controller.signal })).index_in_chat
+      // A result may have arrived on the server while the opening tail was in
+      // flight. Refresh that tail once if it should already contain the ID.
+      state = activeState()
+      if (!state) return
+      const persisted = state.messages.filter(message => !isLocalMessagePlaceholder(message.id))
+      const first = getHistoryBoundary(persisted)
+      if (!first || first.index_in_chat <= targetIndex) {
+        const requestSnapshot = { ids: persisted.map(message => message.id), total: state.totalChatLength }
+        const limit = Math.min(1000, Math.max(50, persisted.length))
+        const tail = await messagesApi.list(chatId, { tail: true, limit }, { signal: controller.signal })
+        const current = activeState()
+        if (!current) return
+        current.reconcileMessagesTail({ ...tail, requestSnapshot })
+      }
+      let previousBoundaryId: string | undefined
+      while ((state = activeState())) {
+        if (state.messages.some(message => message.id === target.id)) return
+        const boundary = getHistoryBoundary(state.messages.filter(message => !isLocalMessagePlaceholder(message.id)))
+        if (!boundary || boundary.id === previousBoundaryId || boundary.index_in_chat < targetIndex) break
+        previousBoundaryId = boundary.id
+        const limit = Math.min(1000, Math.max(50, boundary.index_in_chat - targetIndex + 10))
+        const page = await messagesApi.before(chatId, { index: boundary.index_in_chat, id: boundary.id }, limit, { signal: controller.signal })
+        const current = activeState()
+        if (!current) return
+        current.prependMessages(page.data)
+        const match = page.data.find(message => message.id === target.id)
+        if (match) {
+          if (match.extra?._loom_inject) toast.info(t('modals:historySearch.missing'))
+          return
+        }
+        if (!page.has_more || !page.data.length) break
+      }
+      if (activeState()) toast.info(t('modals:historySearch.missing'))
     }
-
-    void loadTargetHistory()
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [chatId, findTarget])
+    void loadTargetHistory(findTarget).catch(error => {
+      if (!controller.signal.aborted) toast.error(t(error?.status === 404 ? 'modals:historySearch.missing' : 'modals:historySearch.failed'))
+    })
+    return () => controller.abort()
+  }, [chatId, findTarget, t])
 
   // Once its row exists in the virtualizer, center the selected result and use
   // the app's established transient card highlight to make the destination

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useCallback, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useOutletContext, useNavigate, useParams } from 'react-router'
+import { useOutletContext, useNavigate, useParams, useLocation } from 'react-router'
 import { createPortal } from 'react-dom'
 import { ArrowUp, List, ListChecks, LoaderCircle, Pencil, UserRound, X } from 'lucide-react'
 import { useStore } from '@/store'
@@ -29,10 +29,10 @@ import { measureLayoutHeight } from '@/lib/uiScale'
 import { resolveCouncilForChat } from '@/hooks/useCouncilProfiles'
 import { CHAT_REVEAL_SETTLE_CAP_MS, getChatDisplaySettleDiagnostics } from '@/lib/chatDisplaySettle'
 import { playChatChromeMotion } from '@/lib/chatChromeMotion'
-import MessageList from './MessageList'
+import MessageList, { type MessageJumpTarget } from './MessageList'
 import MessageSelectBar from './MessageSelectBar'
 import InputArea from './InputArea'
-import ChatFindBar, { type ChatFindNavigationTarget } from './ChatFindBar'
+import ChatFindBar from './ChatFindBar'
 import ScrollToBottom from './ScrollToBottom'
 import MessageNavigator from './MessageNavigator'
 import CouncilPill from './CouncilPill'
@@ -129,6 +129,10 @@ function buildSpindleNotice(payload: SpindlePreGenerationActivityPayload, t: (ke
 export default function ChatView() {
   const { t } = useTranslation('chat')
   const { chatId } = useParams<{ chatId: string }>()
+  const location = useLocation()
+  const linkedMessage = new URLSearchParams(location.search).get('message')
+  const linkedQuery = typeof location.state?.historyQuery === 'string' ? location.state.historyQuery : ''
+  const [openedChatId, setOpenedChatId] = useState<string | null>(null)
   const chatBackdrop = useOutletContext<HTMLDivElement | null>()
   const navigate = useNavigate()
   const spindleActiveRef = useRef(new Map<string, SpindlePreGenerationActivityPayload>())
@@ -146,7 +150,7 @@ export default function ChatView() {
   const [chatFindOpen, setChatFindOpen] = useState(false)
   const [chatFindFocusRequest, setChatFindFocusRequest] = useState(0)
   const [chatFindQuery, setChatFindQuery] = useState('')
-  const [chatFindTarget, setChatFindTarget] = useState<ChatFindNavigationTarget | null>(null)
+  const [chatFindTarget, setChatFindTarget] = useState<MessageJumpTarget | null>(null)
   const [messageNavigatorOpen, setMessageNavigatorOpen] = useState(false)
   const [loadingOldestMessage, setLoadingOldestMessage] = useState(false)
   const setActiveChat = useStore((s) => s.setActiveChat)
@@ -258,6 +262,7 @@ export default function ChatView() {
   }, [])
 
   const openChatFind = useCallback(() => {
+    setChatFindQuery('')
     setChatFindOpen(true)
     setChatFindFocusRequest((request) => request + 1)
   }, [])
@@ -276,8 +281,6 @@ export default function ChatView() {
       setChatFindTarget({
         id: first.id,
         index_in_chat: first.index_in_chat,
-        offset: 0,
-        messageTotal: page.total,
         requestId: Date.now(),
       })
     } catch {
@@ -293,11 +296,9 @@ export default function ChatView() {
     setChatFindTarget({
       id: messageEditDraft.messageId,
       index_in_chat: messageEditDraft.messageIndexInChat,
-      offset: messageEditDraft.messageOffset,
-      messageTotal: totalChatLength,
       requestId: Date.now(),
     })
-  }, [chatId, messageEditDraft, resumeMessageEdit, totalChatLength])
+  }, [chatId, messageEditDraft, resumeMessageEdit])
 
   useEffect(() => {
     return registerChatDockerActionOwners({
@@ -329,6 +330,20 @@ export default function ChatView() {
     setChatFindTarget(null)
     setMessageNavigatorOpen(false)
   }, [chatId])
+
+  // The opening tail replaces the store's messages. Start the jump after that
+  // write, including when Manage Chats selects a hit in the already-open chat.
+  useEffect(() => {
+    if (!linkedMessage) {
+      setChatFindTarget(current => typeof current?.requestId === 'string' ? null : current)
+      setChatFindQuery('')
+      return
+    }
+    if (!chatId || openedChatId !== chatId) return
+    setChatFindOpen(false)
+    setChatFindQuery(linkedQuery)
+    setChatFindTarget({ id: linkedMessage, requestId: location.key })
+  }, [chatId, openedChatId, linkedMessage, linkedQuery, location.key])
 
   useSwipeKeyboard()
   useEditKeyboard()
@@ -710,6 +725,7 @@ export default function ChatView() {
     let stopPersonaResolution = () => {}
     const abort = new AbortController()
 
+    setOpenedChatId(null)
     const loadChat = async () => {
       // Multiplayer peers don't own this chat — the host's instance can't be
       // fetched via the owner API. The join hydration + room WS events populate
@@ -747,6 +763,7 @@ export default function ChatView() {
         useStore.getState().setActiveChatDisplayOwner(chat.character_display_owner ?? null)
         useStore.getState().setActiveChatName(chat.name ?? null)
         setMessages(msgPage.data, msgPage.total)
+        setOpenedChatId(chatId)
 
         if (msgPage.data.length === 0) {
           requestAnimationFrame(() => {

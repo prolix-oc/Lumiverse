@@ -5,10 +5,10 @@ import { ChatHistoryReader, InvalidHistoryCursor, type HistoryRequest } from "..
 const db = new Database(workerData, { readonly: true });
 db.exec("PRAGMA query_only=ON; PRAGMA mmap_size=0; PRAGMA busy_timeout=150; PRAGMA cache_size=-8192");
 const reader = new ChatHistoryReader(db);
-parentPort!.on("message", ({ id, request, flag }: { id: number; request: HistoryRequest; flag: Int32Array }) => {
+parentPort!.on("message", ({ id, request, flag, remaining }: { id: number; request: HistoryRequest; flag: Int32Array; remaining: number }) => {
   const cancelled = () => Atomics.load(flag, 0) !== 0;
   try {
-    const result = cancelled() ? null : reader.run(request, cancelled);
+    const result = cancelled() ? null : reader.run(request, cancelled, remaining);
     parentPort!.postMessage({ id, result });
   } catch (error) {
     parentPort!.postMessage({ id, error: error instanceof InvalidHistoryCursor ? "cursor" : "unavailable" });

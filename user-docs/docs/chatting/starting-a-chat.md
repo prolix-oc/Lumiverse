@@ -47,7 +47,7 @@ Chats are automatically named based on the character, but you can rename them fo
 
 Your chats are saved automatically. The landing page shows recent conversations with previews. If a character has several conversations, select their card to open **Resume Chat**. Inside a conversation, **Manage Chats** lets you search chats with that character or the same group of characters.
 
-Choose **Chats** to filter by chat name, or **Messages** to search the text of the currently selected swipe in each message. For a one- or two-character message search, press Enter or tap the keyboard’s search key. Select a message to read it in context. Use **Previous page** and **Next page** to read nearby messages, then **Return to live chat** to continue the conversation.
+Choose **Chats** to filter by chat name, or **Messages** to search the text of the currently selected swipe in each message. For a one- or two-character message search, press Enter or tap the keyboard’s search key. Select a result to open the live chat at the matching message. The message is highlighted, and you can edit or reply as usual. Use **Previous page** and **Next page** in the search results to browse more matches.
 
 If you don’t remember which character you spoke to, choose **Search all chats** beside the landing page search field. You can search visible conversations by chat name, character name, or message text. This search respects your hidden chats and characters and skips temporary chats.
 

@@ -8,13 +8,14 @@ export type HistoryRequest =
   | { kind: "search"; userId: string; scope: ChatHistoryScope; mode: "chats" | "messages"; query: string; cursor?: string }
   | { kind: "window"; userId: string; chatId: string; messageId: string };
 export type HistoryResponse = ChatHistoryPage | ChatHistoryWindow | null;
+export type HistorySlice = HistoryResponse | { hits: ChatHistoryHit[]; resume: string };
+export const HISTORY_PAGE_SIZE = 25;
 
 interface ChatRow { id: string; name: string; character_name: string; created_at: number; updated_at: number }
 interface MessageRow { id: string; index_in_chat: number; name: string; is_user: number; text: string | null }
-interface Cursor { key: string; time: number; chat: string; index: number | null; id: string }
+interface Cursor { key: string; time: number; chat: string; index: number | null; id: string; inclusive?: boolean }
 interface SearchRow { id: string; index: number; name: string; text: string; folded: string }
 const columns = `m.id,m.index_in_chat,m.name,m.is_user,${searchableMessageText} AS text`;
-const PAGE = 25;
 const cacheLimit = 4 * 1024 * 1024;
 
 export class InvalidHistoryCursor extends Error {}
@@ -22,7 +23,8 @@ function readCursor(token: string, key: string): Cursor {
   try {
     const c = JSON.parse(Buffer.from(token, "base64url").toString());
     if (c.key === key && Number.isSafeInteger(c.time) && typeof c.chat === "string" &&
-      (c.index === null || Number.isSafeInteger(c.index)) && typeof c.id === "string") return c;
+      (c.index === null || Number.isSafeInteger(c.index)) && typeof c.id === "string" &&
+      (c.inclusive === undefined || c.inclusive === true)) return c;
   } catch {}
   throw new InvalidHistoryCursor("Invalid search cursor");
 }
@@ -89,9 +91,9 @@ export class ChatHistoryReader {
   private version = -1;
   private cache = new Map<string, { rows: SearchRow[]; bytes: number }>();
   private bytes = 0;
-  constructor(private db: Database) {}
+  constructor(private db: Database, private readonly sliceMs = 80) {}
 
-  run(req: HistoryRequest, cancelled = () => false): HistoryResponse {
+  run(req: HistoryRequest, cancelled = () => false, remaining = HISTORY_PAGE_SIZE): HistorySlice {
     return this.db.transaction(() => {
       if (req.kind === "window") return contextWindow(this.db, req, cancelled);
       const { data_version } = this.db.query("PRAGMA data_version").get() as { data_version: number };
@@ -100,11 +102,11 @@ export class ChatHistoryReader {
         this.bytes = 0;
         this.version = data_version;
       }
-      return this.search(req, cancelled);
+      return this.search(req, cancelled, remaining);
     })();
   }
 
-  private search(req: Extract<HistoryRequest, { kind: "search" }>, cancelled: () => boolean): ChatHistoryPage {
+  private search(req: Extract<HistoryRequest, { kind: "search" }>, cancelled: () => boolean, remaining: number): HistorySlice {
     const needle = req.query.trim().toLocaleLowerCase();
     const key = createHash("sha256").update(JSON.stringify([req.userId, req.scope, req.mode, needle])).digest("base64url");
     const cursor = req.cursor ? readCursor(req.cursor, key) : null;
@@ -115,7 +117,7 @@ export class ChatHistoryReader {
       WHERE c.user_id=? AND ${filter}`;
     // Resume an unfinished chat by ID even if new messages moved it up the
     // recents list. Keep the original sort boundary when continuing onward.
-    const unfinished = cursor && cursor.index !== null
+    const unfinished = cursor && (cursor.index !== null || cursor.inclusive)
       ? this.db.query(`${select} AND c.id=?`).get(...bindings, cursor.chat) as ChatRow | null
       : null;
     const boundary = cursor ? "AND (c.updated_at,c.id) < (?,?) AND c.id != ?" : "";
@@ -126,18 +128,19 @@ export class ChatHistoryReader {
       yield* rest;
     }
     const hits: ChatHistoryHit[] = [];
-    const deadline = performance.now() + 80;
-    let full: Cursor | undefined;
-    const page = (boundary: Cursor): ChatHistoryPage => ({ hits, next: Buffer.from(JSON.stringify(boundary)).toString("base64url") });
+    const deadline = performance.now() + this.sliceMs;
+    const token = (position: Cursor) => Buffer.from(JSON.stringify(position)).toString("base64url");
+    // A public cursor includes the verified next hit. An internal cursor skips
+    // the last inspected row when the worker yields its read transaction.
+    const nextPage = (position: Cursor) => ({ hits, next: token({ ...position, inclusive: true }) });
     for (const chat of chats()) {
       if (cancelled()) throw new Error("Search cancelled");
       const base = { chatId: chat.id, chatName: chat.name, createdAt: chat.created_at, characterName: chat.character_name || "" };
       const position: Cursor = { key, time: cursor?.chat === chat.id ? cursor.time : chat.updated_at, chat: chat.id, index: null, id: "" };
       if (req.mode === "chats") {
         if ([base.chatName, base.characterName].some(name => name.toLocaleLowerCase().includes(needle))) {
-          if (full) return page(full);
+          if (hits.length === remaining) return nextPage(position);
           hits.push(base);
-          if (hits.length === PAGE) full = position;
         }
       } else {
         const resume = cursor?.chat === chat.id && cursor.index !== null ? cursor : null;
@@ -148,7 +151,9 @@ export class ChatHistoryReader {
         for (const row of rows) {
           // Match the SQLite BINARY tie-breaker when paging through cached rows.
           if (cached && resume && row.index >= resume.index!) {
-            if (row.index > resume.index! || Buffer.compare(Buffer.from(row.id), Buffer.from(resume.id)) >= 0) continue;
+            if (row.index > resume.index!) continue;
+            const order = Buffer.compare(Buffer.from(row.id), Buffer.from(resume.id));
+            if (order > 0 || (order === 0 && !resume.inclusive)) continue;
           }
           if (cancelled()) throw new Error("Search cancelled");
           if (buffered) {
@@ -158,13 +163,12 @@ export class ChatHistoryReader {
           }
           const at = row.folded.indexOf(needle);
           if (at >= 0) {
-            if (full) return page(full);
+            if (hits.length === remaining) return nextPage({ ...position, index: row.index, id: row.id });
             const start = excerptStart(row, at);
             hits.push({ ...base, messageId: row.id, speaker: row.name,
               excerpt: row.text.slice(Math.max(0, start - 55), start + Math.min(needle.length, 160) + 85).trim() });
-            if (hits.length === PAGE) full = { ...position, index: row.index, id: row.id };
           }
-          if (performance.now() >= deadline) return page({ ...position, index: row.index, id: row.id });
+          if (performance.now() >= deadline) return { hits, resume: token({ ...position, index: row.index, id: row.id }) };
         }
         if (buffered && buffered.length) {
           while (this.bytes + bytes > cacheLimit) {
@@ -176,13 +180,13 @@ export class ChatHistoryReader {
           this.bytes += bytes;
         }
       }
-      if (performance.now() >= deadline) return page(position);
+      if (performance.now() >= deadline) return { hits, resume: token(position) };
     }
     return { hits, next: null };
   }
 
   private *readRows(chatId: string, resume: Cursor | null): Generator<SearchRow> {
-    const boundary = resume ? "AND (index_in_chat,id) < (?,?)" : "";
+    const boundary = resume ? `AND (index_in_chat,id) ${resume.inclusive ? "<=" : "<"} (?,?)` : "";
     const args = resume ? [chatId, resume.index, resume.id] : [chatId];
     const rows = this.db.query(`SELECT ${columns} FROM messages m WHERE chat_id=? ${boundary}
       ORDER BY index_in_chat DESC,id DESC`).iterate(...args) as Iterable<MessageRow>;

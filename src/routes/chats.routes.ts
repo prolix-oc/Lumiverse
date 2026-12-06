@@ -3,6 +3,7 @@ import { HistoryReadError, readChatHistory } from "../services/chat-history.serv
 import type { HistoryRequest } from "../db/chat-history-search";
 import type { ChatHistoryScope } from "../shared/chat-history-search";
 import { getDb } from "../db/connection";
+import { searchableMessageText } from "../db/searchable-message";
 import { remapSwipeVariableOwnerWithDb } from "../db/swipe-variable-state";
 import * as svc from "../services/chats.service";
 import * as personasSvc from "../services/personas.service";
@@ -884,6 +885,14 @@ app.get("/:chatId/messages", async (c) => {
 
   const pagination = parsePagination(c.req.query("limit"), c.req.query("offset"));
   return c.json(svc.listMessages(userId, chatId, pagination, { light }));
+});
+
+app.get("/:chatId/messages/:id/position", (c) => {
+  const row = getDb().query(`SELECT m.index_in_chat FROM messages m JOIN chats c ON c.id=m.chat_id
+    WHERE m.id=? AND c.id=? AND c.user_id=? AND (${searchableMessageText}) IS NOT NULL`)
+    .get(c.req.param("id"), c.req.param("chatId"), c.get("userId"));
+  c.header("Cache-Control", "private, no-store");
+  return row ? c.json(row) : c.json({ error: "Message no longer available" }, 404);
 });
 
 app.get("/:chatId/messages/search", async (c) => {

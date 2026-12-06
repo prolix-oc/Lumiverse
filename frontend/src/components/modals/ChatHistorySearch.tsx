@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { chatsApi, type ChatHistoryPage, type ChatHistoryScope } from '@/api/chats'
 import SearchField from '@/components/shared/SearchField'
@@ -69,33 +69,36 @@ function ResultPages({ term, mode, scope, immediate, onOpen }: {
   term: string; mode: Search['mode']; scope: ChatHistoryScope; immediate: boolean; onOpen: OpenChatResult
 }) {
   const { t } = useTranslation('modals')
-  const [history, setHistory] = useState<(string | null)[]>([null])
-  const cursor = history[history.length - 1]
-  const [page, setPage] = useState<ChatHistoryPage | null>(null)
+  const [pages, setPages] = useState<ChatHistoryPage[]>([])
+  const [index, setIndex] = useState(0)
   const [failed, setFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
-  useEffect(() => {
-    const controller = new AbortController()
-    async function load() {
-      let next = cursor
-      try {
-        // A sparse search may yield its read transaction before it finds a hit.
-        // Continue from that boundary without flashing an empty-results state.
-        do {
-          const result = await chatsApi.searchHistory(scope, mode, term, next, { signal: controller.signal })
-          if (controller.signal.aborted) return
-          if (result.hits.length || !result.next) { setPage(result); return }
-          next = result.next
-        } while (!controller.signal.aborted)
-      } catch { if (!controller.signal.aborted) setFailed(true) }
-    }
-    const timer = window.setTimeout(load, immediate || cursor || attempt ? 0 : 150)
-    return () => { window.clearTimeout(timer); controller.abort() }
-  }, [scope, term, mode, cursor, immediate, attempt])
+  const status = useRef<HTMLDivElement>(null)
+  const page = pages[index]
+  const cursor = pages[index - 1]?.next ?? null
 
-  const changePage = (cursors: (string | null)[]) => { setPage(null); setFailed(false); setHistory(cursors) }
+  useEffect(() => {
+    if (page) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await chatsApi.searchHistory(scope, mode, term, cursor, { signal: controller.signal })
+        if (!controller.signal.aborted) setPages(previous => [...previous.slice(0, index), result])
+      } catch { if (!controller.signal.aborted) setFailed(true) }
+    }, immediate || index || attempt ? 0 : 150)
+    return () => { window.clearTimeout(timer); controller.abort() }
+  }, [scope, term, mode, index, cursor, page, immediate, attempt])
+
+  useLayoutEffect(() => {
+    const scroller = status.current?.parentElement
+    if (scroller) scroller.scrollTop = 0
+  }, [index])
+  function changePage(nextIndex: number) {
+    setFailed(false)
+    setIndex(nextIndex)
+  }
   return <>
-    <div role="status" className={page?.hits.length ? styles.visuallyHidden : styles.status} aria-live="polite">
+    <div ref={status} role="status" className={page?.hits.length ? styles.visuallyHidden : styles.status} aria-live="polite">
       {failed ? t('historySearch.failed') : !page ? t('chat:findInChat.loading') : !page.hits.length
         ? t('chat:findInChat.noMatches') : t('historySearch.showing', { count: page.hits.length })}
     </div>
@@ -106,7 +109,7 @@ function ResultPages({ term, mode, scope, immediate, onOpen }: {
       {(hit.speaker || hit.characterName) && <small>{hit.speaker || hit.characterName}</small>}
       {hit.excerpt && <span>{hit.excerpt}</span>}
     </button>)}
-    <SearchPager back={history.length > 1 ? () => changePage(history.slice(0, -1)) : undefined}
-      next={page?.next ? () => changePage([...history, page.next]) : undefined} />
+    <SearchPager back={index > 0 ? () => changePage(index - 1) : undefined}
+      next={page?.next ? () => changePage(index + 1) : undefined} />
   </>
 }

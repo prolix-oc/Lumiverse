@@ -72,7 +72,7 @@ describe('landing route animation completion', () => {
     const h = harness()
     h.open('chat-A', 'message/42', 'harbor')
     h.complete(h.deps.chatReturnInitial)
-    expect(h.navigations).toEqual(['/chat/chat-A/history/message%2F42'])
+    expect(h.navigations).toEqual(['/chat/chat-A?message=message%2F42'])
     expect(h.navigationStates).toEqual([{ historyQuery: 'harbor' }])
   })
 
