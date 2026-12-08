@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft, ArrowLeftRight, BookOpen, ChevronsUp, GripVertical, Maximize2, Minus, PanelLeft, PanelRight,
   Plus, Search, Square, X,
@@ -269,8 +270,12 @@ function encodeDocumentKey(path: string): string {
     .replace(/=+$/g, '')
 }
 
-function documentUrl(path: string): string {
-  return `/api/v1/docs/file/${encodeDocumentKey(path)}`
+function languageQuery(language: string): string {
+  return language === 'en' ? '' : `?lang=${encodeURIComponent(language)}`
+}
+
+function documentUrl(path: string, language = 'en'): string {
+  return `/api/v1/docs/file/${encodeDocumentKey(path)}${languageQuery(language)}`
 }
 
 function guidePageUrl(
@@ -408,13 +413,15 @@ function ReaderButton({ label, onClick, children, pressed, disabled }: {
 }
 
 export function GuideViewer(props: GuideViewerProps) {
+  const { i18n } = useTranslation('common')
+  const language = i18n.language || 'en'
   const key = props.guide.kind === 'builtin'
-    ? 'builtin:' + props.guide.path
+    ? 'builtin:' + props.guide.path + ':' + language
     : 'markdown:' + JSON.stringify([props.title, props.guide.title, props.guide.markdown, props.guide.pages])
-  return <GuideReader key={key} {...props} />
+  return <GuideReader key={key} {...props} language={language} />
 }
 
-function GuideReader({ isOpen, onClose, guide, title, activation = 0 }: GuideViewerProps) {
+function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }: GuideViewerProps & { language: string }) {
   const rootPath = guide.kind === 'builtin' ? guide.path : 'index.md'
   const [tabs, setTabs] = useState<GuideTab[]>([{ path: rootPath, title: guide.title ?? title }])
   const [activePath, setActivePath] = useState(rootPath)
@@ -464,7 +471,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0 }: GuideVie
   useEffect(() => {
     if (!isOpen || guide.kind !== 'builtin' || builtinCatalog) return
     const controller = new AbortController()
-    void fetch('/api/v1/docs/catalog', { signal: controller.signal })
+    void fetch(`/api/v1/docs/catalog${languageQuery(language)}`, { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error('Unable to load guide index')
         return response.json() as Promise<GuideCatalogEntry[]>
@@ -478,12 +485,12 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0 }: GuideVie
         if (!controller.signal.aborted) setCatalogError(true)
       })
     return () => controller.abort()
-  }, [isOpen, guide.kind, builtinCatalog, catalogAttempt])
+  }, [isOpen, guide.kind, builtinCatalog, catalogAttempt, language])
 
   useEffect(() => {
     if (!isOpen || guide.kind !== 'builtin' || cache.has(activePath)) return
     const controller = new AbortController()
-    void fetch(documentUrl(activePath), { signal: controller.signal })
+    void fetch(documentUrl(activePath, language), { signal: controller.signal })
       .then((response) => {
         if (!response.ok) throw new Error('Unable to load this guide (' + response.status + ').')
         return response.text()
@@ -499,7 +506,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0 }: GuideVie
         }
       })
     return () => controller.abort()
-  }, [isOpen, guide.kind, activePath, pageAttempt, cache])
+  }, [isOpen, guide.kind, activePath, pageAttempt, cache, language])
 
   const localPage = pages.get(activePath)
   const markdown = localPage?.markdown ?? cache.get(activePath)

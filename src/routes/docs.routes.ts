@@ -1,4 +1,5 @@
 import { Glob } from "bun";
+import { existsSync } from "node:fs";
 import { Hono } from "hono";
 import { Buffer } from "node:buffer";
 import { resolve, sep } from "node:path";
@@ -6,6 +7,13 @@ import { resolve, sep } from "node:path";
 const docsRoutes = new Hono();
 
 const DOCS_ROOT = resolve(import.meta.dir, "../../user-docs/docs");
+const KOREAN_DOCS_ROOT = resolve(import.meta.dir, "../../user-docs/docs-ko");
+
+function docsRoot(language?: string): string {
+  return /^ko(?:-|$)/i.test(language ?? "")
+    ? KOREAN_DOCS_ROOT
+    : DOCS_ROOT;
+}
 
 interface GuideCatalogEntry {
   path: string;
@@ -48,18 +56,36 @@ function extractDocumentTitle(
     .replace(/\b\w/g, (char) => char.toUpperCase());
 }
 
-async function buildGuideCatalog(): Promise<GuideCatalogEntry[]> {
+// Fall back to the English guide for untranslated documents.
+async function buildGuideCatalog(root: string): Promise<GuideCatalogEntry[]> {
+  const entries = await scanGuideCatalog(root);
+  if (root === DOCS_ROOT) return entries;
+
+  const have = new Set(entries.map((entry) => entry.path));
+  for (const entry of await scanGuideCatalog(DOCS_ROOT)) {
+    if (!have.has(entry.path)) entries.push(entry);
+  }
+  return entries.sort((a, b) =>
+    a.title.localeCompare(b.title),
+  );
+}
+
+async function scanGuideCatalog(root: string): Promise<GuideCatalogEntry[]> {
   const glob = new Glob("**/*.md");
   const entries: GuideCatalogEntry[] = [];
 
+  if (!existsSync(root)) {
+    return entries;
+  }
+
   for await (const relativePath of glob.scan({
-    cwd: DOCS_ROOT,
+    cwd: root,
     absolute: false,
   })) {
     const normalizedPath = relativePath.replace(/\\/g, "/");
 
     const file = Bun.file(
-      resolve(DOCS_ROOT, relativePath),
+      resolve(root, relativePath),
     );
 
     const markdown = await file.text();
@@ -83,18 +109,18 @@ async function buildGuideCatalog(): Promise<GuideCatalogEntry[]> {
   );
 }
 
-function resolveDocumentPath(requestPath: string): string | null {
+function resolveDocumentPath(requestPath: string, root: string): string | null {
   const cleanPath = requestPath.replace(/^[/\\]+/, "");
 
   if (!cleanPath) {
     return null;
   }
 
-  const filePath = resolve(DOCS_ROOT, cleanPath);
+  const filePath = resolve(root, cleanPath);
 
   if (
-    filePath !== DOCS_ROOT &&
-    !filePath.startsWith(`${DOCS_ROOT}${sep}`)
+    filePath !== root &&
+    !filePath.startsWith(`${root}${sep}`)
   ) {
     return null;
   }
@@ -104,8 +130,9 @@ function resolveDocumentPath(requestPath: string): string | null {
 
 async function documentResponse(
   requestPath: string,
+  root: string,
 ): Promise<Response> {
-  const filePath = resolveDocumentPath(requestPath);
+  const filePath = resolveDocumentPath(requestPath, root);
 
   if (!filePath) {
     return Response.json(
@@ -114,7 +141,12 @@ async function documentResponse(
     );
   }
 
-  const file = Bun.file(filePath);
+  let file = Bun.file(filePath);
+
+  if (!(await file.exists()) && root !== DOCS_ROOT) {
+    const fallbackPath = resolveDocumentPath(requestPath, DOCS_ROOT);
+    if (fallbackPath) file = Bun.file(fallbackPath);
+  }
 
   if (!(await file.exists())) {
     return Response.json(
@@ -133,7 +165,7 @@ async function documentResponse(
 }
 
 docsRoutes.get("/catalog", async (c) => {
-  const entries = await buildGuideCatalog();
+  const entries = await buildGuideCatalog(docsRoot(c.req.query("lang")));
 
   return c.json(entries, 200, {
     "Cache-Control": "no-cache",
@@ -168,7 +200,7 @@ docsRoutes.get("/file/:encoded", async (c) => {
     );
   }
 
-  return documentResponse(requestPath);
+  return documentResponse(requestPath, docsRoot(c.req.query("lang")));
 });
 
 /**
@@ -192,7 +224,7 @@ docsRoutes.get("/*", async (c) => {
     );
   }
 
-  return documentResponse(requestPath);
+  return documentResponse(requestPath, docsRoot(c.req.query("lang")));
 });
 
 export { docsRoutes };

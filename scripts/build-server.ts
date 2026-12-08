@@ -157,6 +157,7 @@ async function build(): Promise<void> {
     cpSync(join(ROOT, "frontend", "dist"), join(app, "frontend", "dist"), { recursive: true });
     copyFileSync(join(ROOT, "frontend", "package.json"), join(app, "frontend", "package.json"));
     cpSync(join(ROOT, "user-docs", "docs"), join(app, "user-docs", "docs"), { recursive: true });
+    cpSync(join(ROOT, "user-docs", "docs-ko"), join(app, "user-docs", "docs-ko"), { recursive: true });
     const { files, executableFiles } = collectBundleFiles(realpathSync(app));
     const requiredFiles = ["src/index.ts", "src/db/baseline.sql", "src/db/execution-subprocess.ts", "src/services/year-in-review-subprocess.ts", "src/services/chat-history-worker.ts", "src/spindle/native-runner-runtime.ts", "frontend/dist/index.html", "src/runtime/bundled-check.ts", "package.json", `runtime/${process.platform === "win32" ? "bun.exe" : "bun"}`,
       ...Object.keys(files).filter((path) => /\.(node|dylib|dll|so(?:\.\d+)*)$/.test(path))];

@@ -743,6 +743,14 @@
     "noModelsDynamic": "모델을 찾을 수 없습니다. 새로고침하거나 직접 입력하십시오.",
     "noModelsStatic": "이 프로바이더에서 사용할 수 있는 모델이 없습니다."
   },
+  "characterSearch": {
+    "placeholder": "캐릭터의 모든 필드 검색…",
+    "searchIn": "검색 범위",
+    "metadata": "이름, 제작자 및 태그",
+    "allFields": "모든 필드",
+    "allFieldsHint": "인사말, 캐릭터 필드, 대체 필드, 제작자 메모를 포함합니다. 각 검색어를 3자 이상 입력하세요.",
+    "minimumCharacters": "모든 필드를 검색하려면 각 검색어를 3자 이상 입력하세요."
+  },
   "characterToolbar": {
     "searchGroupChats": "그룹 채팅 검색...",
     "searchCharacters": "캐릭터 검색...",
@@ -1414,6 +1422,7 @@
     "uploading": "업로드 중...",
     "addImages": "이미지 추가",
     "embeddedImages": "포함된 이미지",
+    "embeddedImagesImportFailed": "포함된 이미지를 가져오지 못했습니다.",
     "embeddedImagesFound_one": "캐릭터 데이터에서 이미지 {{count}}개를 찾았습니다",
     "embeddedImagesFound_other": "캐릭터 데이터에서 이미지 {{count}}개를 찾았습니다",
     "importing": "가져오는 중...",
