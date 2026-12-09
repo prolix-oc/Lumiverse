@@ -13,7 +13,7 @@ test("a failed rebuild batch does not end tracking while another batch is still 
   db.run(await Bun.file(new URL("../../db/baseline.sql", import.meta.url)).text());
   const userId = "activity-integration-user", chatId = "activity-integration-chat";
   db.query("INSERT INTO chats (id, user_id) VALUES (?, ?)").run(chatId, userId);
-  putCortexConfig(userId, { ...DEFAULT_CORTEX_CONFIG, enabled: true, entityTracking: false,
+  putCortexConfig(userId, { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0, entityTracking: false,
     salienceScoringMode: "sidecar",
     sidecar: { ...DEFAULT_CORTEX_CONFIG.sidecar, connectionProfileId: "sidecar", model: "test-model", chunkBatchSize: 1, rebuildConcurrency: 2 },
     queryGeneration: { primary: { connectionProfileId: "sidecar", model: "test-model" }, secondary: null },

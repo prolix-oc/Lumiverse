@@ -35,6 +35,7 @@ import { paginatedQuery } from "./pagination";
 import * as embeddingsSvc from "./embeddings.service";
 import * as audioSvc from "./audio.service";
 import * as memoryCortex from "./memory-cortex";
+import { CORTEX_CHUNK_WITHIN_LAG, getCortexChunkEndLimit, hasCortexStartupMessages } from "./memory-cortex/message-lag";
 import * as regexScriptsSvc from "./regex-scripts.service";
 import * as breakdownSvc from "./breakdown.service";
 import { removePoolEntriesForChat } from "./generation-pool.service";
@@ -4361,7 +4362,8 @@ function appendToChunk(chunkId: string, message: Message, sanitizedContent: stri
         vectorized_at = NULL,
         vector_model = NULL,
         cortex_warmup_signature = NULL,
-        cortex_warmup_completed_at = NULL
+        cortex_warmup_completed_at = NULL,
+        cortex_live_attempted = 0
       WHERE id = ?`
     )
     .run(
@@ -4499,7 +4501,7 @@ async function finalizeStagedMessageChunks(userId: string, chatId: string, messa
         await _rebuildChatChunksFromBody(userId, chatId, message.index_in_chat);
         chunk = findChunk();
       }
-      if (chunk) await scheduleChunkCortex(userId, chatId, chunk.id);
+      if (chunk) scheduleChunkCortex(userId, chatId);
       else await updateChatChunks(userId, chatId, message);
     },
   });
@@ -4525,81 +4527,75 @@ async function updateChatChunks(userId: string, chatId: string, newMessage: Mess
   const env = contentHasMacroHints(memStripped) ? buildMacroEnvForChat(userId, chatId) : null;
   const sanitizedContent = await resolveAndSanitizeForVectorization(memStripped, env, reasoningStrip);
   const lastChunk = getLastChatChunk(chatId);
-  let chunkId: string;
 
   const startNewChunk = !lastChunk || (await shouldStartNewChunk(lastChunk, newMessage, userId));
   // Sanitization and chunk-boundary resolution can outlive a settings change.
   if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return;
   if (startNewChunk) {
     const newChunk = createChatChunk(chatId, [newMessage], [sanitizedContent]);
-    chunkId = newChunk.id;
     vectorizationQueue.queueChunkVectorization(userId, chatId, newChunk.id, 5);
   } else {
     appendToChunk(lastChunk.id, newMessage, sanitizedContent);
-    chunkId = lastChunk.id;
     vectorizationQueue.queueChunkVectorization(userId, chatId, lastChunk.id, 5);
   }
 
   scheduleChatMemoryRefresh(userId, chatId, 8);
 
-  await scheduleChunkCortex(userId, chatId, chunkId);
+  scheduleChunkCortex(userId, chatId);
 }
 
-function markCortexStartupPending(userId: string, chatId: string): void {
-  // Keep track of the deferred opening across restarts and chunk rebuilds.
-  getDb().query(`UPDATE chats SET metadata = json_set(metadata, '$.cortex_startup_pending', json('true'))
-    WHERE id = ? AND user_id = ? AND json_type(metadata, '$.cortex_startup_pending') IS NOT 'true'`).run(chatId, userId);
-}
-
-async function scheduleChunkCortex(userId: string, chatId: string, chunkId?: string): Promise<void> {
-  // Memory Cortex: process chunk for entity extraction, salience scoring, etc.
-  // Runs async and never blocks the main flow.
-  try {
-    const chat = getChat(userId, chatId);
-    if (chat && (chunkId || chat.metadata?.cortex_startup_pending === true)) {
-      const characterId = chat.character_id;
+function scheduleChunkCortex(userId: string, chatId: string): void {
+  // A new or revealed message can release an earlier chunk. Wait until the
+  // next macrotask so message delivery finishes before Cortex starts.
+  setTimeout(async () => {
+    try {
+      const chat = getChat(userId, chatId);
+      if (!chat || !embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return;
       const cortexConfig = memoryCortex.getCortexConfig(userId);
-      if (!memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata)) return;
-      if (!embeddingsSvc.isChatMemoryVectorizationEnabled(userId)) return;
-      if (!memoryCortex.hasCortexStartupMessages(chatId, cortexConfig.startupMessageLag)) {
-        if (chat.metadata?.cortex_startup_pending !== true) markCortexStartupPending(userId, chatId);
-        return;
-      }
+      if (!memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata)
+        || !hasCortexStartupMessages(chatId, cortexConfig.startupMessageLag)) return;
+
+      const endLimit = getCortexChunkEndLimit(chatId, cortexConfig.recentMessageLag);
+      if (endLimit === -1) return;
+      const chunks = getDb().query(`SELECT cc.* FROM chat_chunks cc
+        WHERE cc.chat_id = ? AND cc.cortex_warmup_signature IS NULL AND cc.cortex_live_attempted = 0
+          AND ${CORTEX_CHUNK_WITHIN_LAG}
+        ORDER BY cc.message_range_start IS NULL, cc.message_range_start, cc.message_range_end, cc.id`)
+        .all(chatId, endLimit, endLimit).map(rowToChatChunk);
+      if (chunks.length === 0) return;
 
       const characterNames: string[] = [];
       const aliasMaps: Map<string, string>[] = [];
-      if (chat) {
-        const character = chat.character_id ? (await getCharacterAsync(userId, chat.character_id)) : null;
-        if (character) {
-          const names = memoryCortex.getCortexCharacterNames(character.name);
-          characterNames.push(...names);
-          // A shared description cannot supply aliases for just one member.
-          if (names.length === 1) aliasMaps.push(memoryCortex.extractDescriptionAliases(
-            names[0]!, character.description, character.personality, character.scenario,
-          ));
-        }
-        // Group chat: add all character names + extract aliases
-        if (chat.metadata?.character_ids) {
-          for (const cid of chat.metadata.character_ids as string[]) {
-            const c = await getCharacterAsync(userId, cid);
-            if (!c) continue;
-            const names = memoryCortex.getCortexCharacterNames(c.name);
-            for (const name of names) if (!characterNames.includes(name)) characterNames.push(name);
-            if (names.length === 1) aliasMaps.push(memoryCortex.extractDescriptionAliases(names[0]!, c.description, c.personality));
-          }
-        }
-        // User's persona
-        try {
-          const persona = await resolvePersonaOrDefaultAsync(userId);
-          if (persona?.name) {
-            const normalized = memoryCortex.normalizeCharacterName(persona.name);
-            if (!characterNames.includes(normalized)) {
-              characterNames.push(normalized);
-              aliasMaps.push(memoryCortex.extractDescriptionAliases(normalized, persona.description));
-            }
-          }
-        } catch { /* non-fatal */ }
+      const character = chat.character_id ? (await getCharacterAsync(userId, chat.character_id)) : null;
+      if (character) {
+        const names = memoryCortex.getCortexCharacterNames(character.name);
+        characterNames.push(...names);
+        // A shared description cannot supply aliases for just one member.
+        if (names.length === 1) aliasMaps.push(memoryCortex.extractDescriptionAliases(
+          names[0]!, character.description, character.personality, character.scenario,
+        ));
       }
+      // Group chat: add all character names + extract aliases
+      if (chat.metadata?.character_ids) {
+        for (const cid of chat.metadata.character_ids as string[]) {
+          const c = await getCharacterAsync(userId, cid);
+          if (!c) continue;
+          const names = memoryCortex.getCortexCharacterNames(c.name);
+          for (const name of names) if (!characterNames.includes(name)) characterNames.push(name);
+          if (names.length === 1) aliasMaps.push(memoryCortex.extractDescriptionAliases(names[0]!, c.description, c.personality));
+        }
+      }
+      // User's persona
+      try {
+        const persona = await resolvePersonaOrDefaultAsync(userId);
+        if (persona?.name) {
+          const normalized = memoryCortex.normalizeCharacterName(persona.name);
+          if (!characterNames.includes(normalized)) {
+            characterNames.push(normalized);
+            aliasMaps.push(memoryCortex.extractDescriptionAliases(normalized, persona.description));
+          }
+        }
+      } catch { /* non-fatal */ }
       // Merge aliases with collision detection (safe for group chats)
       const descriptionAliases = memoryCortex.mergeDescriptionAliases(...aliasMaps);
 
@@ -4632,51 +4628,24 @@ async function scheduleChunkCortex(userId: string, chatId: string, chunkId?: str
           })
         : undefined;
 
-      // Kick the cortex pass onto the next macrotask so chat creation and
-      // MESSAGE_SENT delivery complete before CPU-bound heuristics begin.
-      setTimeout(async () => {
-        try {
-          const db = getDb();
-          const catchUp = getChat(userId, chatId)?.metadata?.cortex_startup_pending === true;
-          const chunks = (catchUp
-            ? db.query(`SELECT * FROM chat_chunks WHERE chat_id = ? AND (cortex_warmup_signature IS NULL OR id = ?)
-                ORDER BY message_range_start IS NULL, message_range_start, message_range_end, id`).all(chatId, chunkId ?? null)
-            : db.query("SELECT * FROM chat_chunks WHERE chat_id = ? AND id = ?").all(chatId, chunkId ?? null)
-          ).map(rowToChatChunk);
-          const results = await Promise.allSettled(chunks.map((chunk) => memoryCortex.scheduleProcessChunk({
-            chunkId: chunk.id,
-            chatId,
-            userId,
-            characterId,
-            content: chunk.content,
-            messageIds: chunk.message_ids,
-            startMessageIndex: chunk.message_range_start ?? 0,
-            endMessageIndex: chunk.message_range_end ?? 0,
-            createdAt: chunk.created_at,
-          }, characterNames, generateRawFn, sidecarConnectionId, descriptionAliases.size > 0 ? descriptionAliases : undefined)));
-          for (const result of results) {
-            if (result.status === "rejected") console.warn("[chats] Memory cortex processing failed:", result.reason);
-          }
-
-          if (results.some((result) => result.status === "fulfilled" && result.value.reason === "cortex_startup_lag")) {
-            markCortexStartupPending(userId, chatId);
-          }
-          // Keep the opening pending if an intervening edit replaces queued
-          // chunks. Provider errors count as attempts and use normal retry policy.
-          if (catchUp && chunks.length > 0 && results.every((result) => result.status === "rejected"
-            || result.value.status === "completed" || result.value.reason === "already_warm")) {
-            db.query(`UPDATE chats SET metadata = json_remove(metadata, '$.cortex_startup_pending')
-              WHERE id = ? AND user_id = ?`).run(chatId, userId);
-          }
-        } catch (err) {
-          console.warn("[chats] Memory cortex processing failed:", err);
-        }
-      }, 0);
+      const results = await Promise.allSettled(chunks.map((chunk) => memoryCortex.scheduleProcessChunk({
+        chunkId: chunk.id,
+        chatId,
+        userId,
+        characterId: chat.character_id,
+        content: chunk.content,
+        messageIds: chunk.message_ids,
+        startMessageIndex: chunk.message_range_start ?? 0,
+        endMessageIndex: chunk.message_range_end ?? 0,
+        createdAt: chunk.created_at,
+      }, characterNames, generateRawFn, sidecarConnectionId, descriptionAliases.size > 0 ? descriptionAliases : undefined)));
+      for (const result of results) {
+        if (result.status === "rejected") console.warn("[chats] Memory cortex processing failed:", result.reason);
+      }
+    } catch (err) {
+      console.warn("[chats] Memory cortex processing failed:", err);
     }
-  } catch (err) {
-    // Non-fatal: cortex processing should never break chunk creation
-    console.warn("[chats] Memory cortex hook error:", err);
-  }
+  }, 0);
 }
 
 /**
@@ -4912,8 +4881,8 @@ async function drainChatChunkRebuilds(
           await _rebuildChatChunksBody(userId, chatId);
         } else {
           await _rebuildChatChunksFromBody(userId, chatId, scope.messageIndex);
-          // Revealing or inserting a message can also end the startup wait.
-          await scheduleChunkCortex(userId, chatId);
+          // Revealing or inserting a message can release a deferred chunk.
+          scheduleChunkCortex(userId, chatId);
         }
       },
     });

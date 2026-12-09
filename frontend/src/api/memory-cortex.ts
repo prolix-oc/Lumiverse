@@ -48,7 +48,7 @@ async function announceCortexRequest<T>(chatId: string,
 
 function requestCortexRebuild(chatId: string) {
   return announceCortexRequest(chatId,
-    (timing) => post<{ status: string; chatId: string; activity?: CortexActivitySnapshot }>(`${BASE}/chats/${chatId}/rebuild`, timing),
+    (timing) => post<{ status: string; reason?: string; chatId: string; activity?: CortexActivitySnapshot }>(`${BASE}/chats/${chatId}/rebuild`, timing),
     (result) => result);
 }
 
@@ -74,6 +74,7 @@ export interface CortexConfig {
   enabled: boolean;
   autoWarmup: boolean;
   startupMessageLag: number;
+  recentMessageLag: number;
   presetMode: "simple" | "standard" | "advanced" | null;
   entityTracking: boolean;
   entityExtractionMode: "heuristic" | "sidecar" | "off";

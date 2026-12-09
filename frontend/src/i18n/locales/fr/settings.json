@@ -1055,6 +1055,9 @@
   "memoryCortex": {
     "startupMessageLag": "Délai initial en messages",
     "startupMessageLagHint": "Nombre de messages enregistrés et visibles avant le début de l’analyse automatique, message d’accueil compris. Saisissez 0 pour démarrer immédiatement.",
+    "recentMessageLag": "Délai pour les messages récents",
+    "recentMessageLagHint": "Exclut ce nombre de messages enregistrés et visibles parmi les plus récents de l’analyse Cortex. Saisissez 0 pour les inclure immédiatement.",
+    "recentMessageLagNoChunks": "Aucun bloc de mémoire ne se trouve encore hors de la zone réservée aux messages récents.",
     "historyReplacement": "Remplacement de l’historique",
     "replaceConsolidatedMessagesInContext": "Remplacer par les résumés de scène dans le contexte",
     "replaceConsolidatedMessagesInContextHint": "Remplace les scènes complètes par leurs résumés enregistrés, avec le rôle du dernier message source.",

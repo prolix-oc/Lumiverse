@@ -149,6 +149,7 @@ const BASELINE_MIGRATIONS: readonly string[] = [
   "133_android_notification_relay.sql",
   "134_better_auth_provider_account_identity.sql",
   "135_auth_session_impersonation.sql",
+  "138_cortex_live_ingestion_attempts.sql",
 ];
 
 const BASELINE_SET = new Set(BASELINE_MIGRATIONS);

@@ -27,7 +27,7 @@ const restore: Array<() => void> = [];
 let rebuild: ReturnType<typeof spyOn>;
 let resume: ReturnType<typeof spyOn>;
 let rebuildChunks: ReturnType<typeof spyOn>;
-const generate = mock(async () => ({ content: JSON.stringify({ importance: 5, key_facts: [], entities_present: [],
+const generate = mock(async (_request: { messages: Array<{ content: string }> }) => ({ content: JSON.stringify({ importance: 5, key_facts: [], entities_present: [],
   relationships_shown: [], emotional_tones: [], narrative_flags: [], status_changes: [],
   color_attributions: [], discovered_aliases: [] }) }));
 
@@ -44,10 +44,13 @@ function seedChat(greeting = false, messageCount = 6) {
       getDb().query("INSERT INTO messages (id, chat_id, index_in_chat, content) VALUES (?, ?, ?, 'Earlier conversation')")
         .run(`${chat.id}-message-${i}`, chat.id, i);
     }
-    for (let i = 0; i < 3; i++) getDb().query(`INSERT INTO chat_chunks
-      (id, chat_id, start_message_id, end_message_id, message_ids, content, token_count, message_count, created_at, updated_at)
-      VALUES (?, ?, 'm', 'm', '[]', 'Earlier conversation', 10, 1, 1, 1)`)
-      .run(`${chat.id}-${i}`, chat.id);
+    for (let i = 0; i < Math.min(3, messageCount); i++) {
+      const messageId = `${chat.id}-message-${i}`;
+      getDb().query(`INSERT INTO chat_chunks
+        (id, chat_id, start_message_id, end_message_id, message_ids, content, token_count, message_count, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'Earlier conversation', 10, 1, 1, 1)`)
+        .run(`${chat.id}-${i}`, chat.id, messageId, messageId, JSON.stringify([messageId]));
+    }
   }
   chats.updateChat(userId, chat.id, { metadata: { ltcm_config_hash: "current-hash" } });
   return chat;
@@ -87,7 +90,7 @@ beforeEach(async () => {
   db.query("INSERT INTO characters (id, user_id, name, first_mes) VALUES ('warmup-character', ?, 'Mara', 'Mara opened the observatory.')").run(userId);
   vectorization(true);
   chatMemory(false);
-  cortex.putCortexConfig(userId, { ...DEFAULT_CORTEX_CONFIG, enabled: true, autoWarmup: false,
+  cortex.putCortexConfig(userId, { ...DEFAULT_CORTEX_CONFIG, enabled: true, autoWarmup: false, recentMessageLag: 0,
     entityTracking: false, salienceScoring: true, salienceScoringMode: "sidecar",
     consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
     sidecar: { ...DEFAULT_CORTEX_CONFIG.sidecar, connectionProfileId: "sidecar", model: "fixture" },
@@ -198,7 +201,7 @@ test.each(["rebuild", "warm"])("manual %s respects disabled vectorization", asyn
 });
 
 describe("queued Cortex rebuilds", () => {
-  test.each(["warmup", "vectorization", "cortex", "chat", "startup lag"])("rechecks %s before running", async (setting) => {
+  test.each(["warmup", "vectorization", "cortex", "chat", "startup lag", "recent lag"])("rechecks %s before running", async (setting) => {
     cortex.putCortexConfig(userId, { autoWarmup: true });
     const chat = seedChat();
     const lane = blockLane(chat.id);
@@ -210,6 +213,7 @@ describe("queued Cortex rebuilds", () => {
       if (setting === "cortex") cortex.putCortexConfig(userId, { enabled: false });
       if (setting === "chat") chats.updateChat(userId, chat.id, { metadata: { cortex_settings: { enabled: false } } });
       if (setting === "startup lag") cortex.putCortexConfig(userId, { startupMessageLag: 7 });
+      if (setting === "recent lag") cortex.putCortexConfig(userId, { recentMessageLag: 6 });
     } finally { lane.release(); await lane.done; }
     await until(() => getCortexActivity(chat.id).runs.some((run) => run.status === "cancelled"));
     expect(rebuild).not.toHaveBeenCalled();
@@ -251,14 +255,15 @@ test("disabling vectorization during greeting preparation prevents chunk creatio
   expect(generate).not.toHaveBeenCalled();
 });
 
-test.each(["vectorization", "startup lag"])("queued ingestion rechecks %s before any provider call", async (setting) => {
+test.each(["vectorization", "startup lag", "recent lag"])("queued ingestion rechecks %s before any provider call", async (setting) => {
   const chat = seedChat();
   const lane = blockLane(chat.id);
   try {
     chats.createMessage(chat.id, { is_user: false, name: "Mara", content: "Mara opened the observatory." }, userId);
     await until(() => (getChatPipelineStatus(chat.id)?.queuedCounts.cortex_ingest ?? 0) > 0);
     if (setting === "vectorization") vectorization(false);
-    else cortex.putCortexConfig(userId, { startupMessageLag: 8 });
+    if (setting === "startup lag") cortex.putCortexConfig(userId, { startupMessageLag: 8 });
+    if (setting === "recent lag") cortex.putCortexConfig(userId, { recentMessageLag: 7 });
   } finally { lane.release(); await lane.done; }
   await until(() => getCortexActivity(chat.id).runs.some((run) => run.status === "cancelled"));
   expect(generate).not.toHaveBeenCalled();
@@ -307,16 +312,16 @@ test("live Cortex catches up its opening history when the sixth visible message 
   expect(generate).not.toHaveBeenCalled();
 
   chats.updateMessage(userId, staged.id, { content: "Mara closed the window.", finalizesStaged: true });
-  await until(() => chunked(staged.id) && chats.getChat(userId, chat.id)?.metadata.cortex_startup_pending !== true);
   const signature = cortex.getCortexStructuralSignature(cortex.getCortexConfig(userId));
+  await until(() => chunked(staged.id) && cortex.getCortexWarmupCoverage(chat.id, signature, null).pendingChunks === 0);
   expect(chunks().flatMap((chunk) => chunk.message_ids)).toEqual([...openingIds, staged.id]);
-  expect(cortex.getCortexWarmupCoverage(chat.id, signature).pendingChunks).toBe(0);
+  expect(cortex.getCortexWarmupCoverage(chat.id, signature, null).pendingChunks).toBe(0);
   expect(generate).toHaveBeenCalledTimes(chunks().length);
   expect(rebuild).not.toHaveBeenCalled();
 
   const priorRequests = generate.mock.calls.length;
   chats.createMessage(chat.id, { is_user: true, name: "User", content: "What did Mara see?" }, userId);
-  await until(() => chunks().length === priorRequests + 1 && cortex.getCortexWarmupCoverage(chat.id, signature).pendingChunks === 0);
+  await until(() => chunks().length === priorRequests + 1 && cortex.getCortexWarmupCoverage(chat.id, signature, null).pendingChunks === 0);
   expect(generate).toHaveBeenCalledTimes(priorRequests + 1);
 });
 
@@ -325,12 +330,68 @@ test("revealing a message can reach a customized startup threshold", async () =>
   const deleteEmbeddings = spyOn(embeddings, "deleteChatChunkEmbeddings").mockResolvedValue(undefined);
   restore.push(() => deleteEmbeddings.mockRestore());
   const chat = seedChat(true);
-  await until(() => chats.getChat(userId, chat.id)?.metadata.cortex_startup_pending === true);
+  await until(() => chats.getChatChunks(userId, chat.id).length === 1);
   const hidden = chats.createMessage(chat.id, { is_user: true, name: "User", content: "Hello Mara.", extra: { hidden: true } }, userId);
   expect(generate).not.toHaveBeenCalled();
 
   chats.bulkSetHidden(userId, chat.id, [hidden.id], false);
-  await until(() => chats.getChat(userId, chat.id)?.metadata.cortex_startup_pending !== true);
+  await until(() => generate.mock.calls.length === 2);
   expect(generate).toHaveBeenCalledTimes(2);
   expect(rebuild).not.toHaveBeenCalled();
+});
+
+test("a recent swiped reply waits for newer visible messages to clear its whole chunk", async () => {
+  cortex.putCortexConfig(userId, { startupMessageLag: 3, recentMessageLag: 2 });
+  const deleteEmbeddings = spyOn(embeddings, "deleteChatChunkEmbeddings").mockResolvedValue(undefined);
+  restore.push(() => deleteEmbeddings.mockRestore());
+  const chat = seedChat(true);
+  const chunks = () => chats.getChatChunks(userId, chat.id);
+  await until(() => chunks().length === 1);
+  const reply = chats.createMessage(chat.id, { is_user: false, name: "Mara", content: "Original reply" }, userId);
+  await until(() => chunks()[0]?.message_ids.includes(reply.id) === true);
+  chats.updateMessage(userId, reply.id, { content: "Updated reply", swipes: ["Original reply", "Updated reply"], swipe_id: 1 });
+  await until(() => chunks()[0]?.content.includes("Updated reply") === true);
+
+  const userMessage = chats.createMessage(chat.id, { is_user: true, name: "User", content: "What happened next?" }, userId);
+  await until(() => chunks().some((chunk) => chunk.message_ids.includes(userMessage.id)));
+  chats.createMessage(chat.id, { is_user: true, name: "User", content: "Hidden text", extra: { hidden: true } }, userId);
+  const staged = chats.createMessage(chat.id, { is_user: false, name: "Mara", content: "" }, userId);
+  await Bun.sleep(15);
+  expect(generate).not.toHaveBeenCalled();
+
+  chats.updateMessage(userId, staged.id, { content: "Newest reply", finalizesStaged: true });
+  await until(() => getCortexActivity(chat.id).runs.some((run) => run.status === "complete"));
+  expect(generate).toHaveBeenCalledTimes(1);
+  const providerInput = JSON.stringify(generate.mock.calls[0]);
+  expect(providerInput).toContain("Updated reply");
+  expect(providerInput).not.toContain("Original reply");
+  expect(providerInput).not.toContain("Newest reply");
+});
+
+test.each(["rebuild", "warm"])("manual %s analyzes only chunks beyond the recent buffer", async (endpoint) => {
+  cortex.putCortexConfig(userId, { recentMessageLag: 2 });
+  const chat = seedChat(false, 3);
+  rebuild.mockRestore();
+  expect((await request(chat.id, endpoint, true)).status).toBe("started");
+  await until(() => cortex.getRebuildStatus(chat.id)?.status === "complete");
+  expect(cortex.getRebuildStatus(chat.id)?.result?.chunksProcessed).toBe(1);
+  expect(getDb().query("SELECT id FROM chat_chunks WHERE chat_id = ? AND cortex_warmup_signature IS NOT NULL").all(chat.id))
+    .toEqual([{ id: `${chat.id}-0` }]);
+});
+
+test("new messages release pending chunks without retrying a failed live request", async () => {
+  const currentConfig = cortex.getCortexConfig(userId);
+  cortex.putCortexConfig(userId, { startupMessageLag: 0, recentMessageLag: 1,
+    sidecarReliability: { ...currentConfig.sidecarReliability, fallback: "skip" } });
+  const chat = seedChat(true);
+  await until(() => chats.getChatChunks(userId, chat.id).length === 1);
+  generate.mockRejectedValueOnce(new Error("Fixture provider failure"));
+  chats.createMessage(chat.id, { is_user: true, name: "User", content: "Next user message" }, userId);
+  await until(() => getDb().query("SELECT 1 FROM chat_chunks WHERE chat_id = ? AND cortex_live_attempted = 1").get(chat.id) !== null);
+  expect(generate).toHaveBeenCalledTimes(1);
+
+  chats.createMessage(chat.id, { is_user: false, name: "Mara", content: "Latest reply" }, userId);
+  await until(() => getDb().query("SELECT 1 FROM chat_chunks WHERE chat_id = ? AND cortex_warmup_signature IS NOT NULL").get(chat.id) !== null);
+  expect(generate).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(generate.mock.calls[1])).toContain("Next user message");
 });

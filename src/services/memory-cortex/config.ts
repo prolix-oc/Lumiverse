@@ -123,6 +123,9 @@ export interface MemoryCortexConfig {
   /** Visible, finalized messages required before automatic analysis starts. */
   startupMessageLag: number;
 
+  /** Keep this many saved, visible messages out of Cortex analysis. */
+  recentMessageLag: number;
+
   /** Active preset mode (controls which settings are visible in UI) */
   presetMode: CortexPresetMode;
 
@@ -278,6 +281,7 @@ export const DEFAULT_CORTEX_CONFIG: MemoryCortexConfig = {
   enabled: false,
   autoWarmup: false,
   startupMessageLag: 6,
+  recentMessageLag: 6,
   presetMode: "simple",
   entityTracking: true,
   entityExtractionMode: "heuristic",
@@ -711,6 +715,7 @@ export function normalizeCortexConfig(
     enabled: input.enabled ?? defaults.enabled,
     autoWarmup: input.autoWarmup ?? defaults.autoWarmup,
     startupMessageLag: Math.floor(boundedNumber(input.startupMessageLag, 0, 100, defaults.startupMessageLag)),
+    recentMessageLag: Math.floor(boundedNumber(input.recentMessageLag, 0, 100, defaults.recentMessageLag)),
     presetMode: input.presetMode ?? defaults.presetMode,
     entityTracking: input.entityTracking ?? defaults.entityTracking,
     entityExtractionMode: input.entityExtractionMode ?? defaults.entityExtractionMode,

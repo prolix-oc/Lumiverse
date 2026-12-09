@@ -1055,6 +1055,9 @@
   "memoryCortex": {
     "startupMessageLag": "啟動分析所需訊息數",
     "startupMessageLagHint": "開始自動分析前所需的已儲存可見訊息數，包含問候語。設為 0 可立即開始。",
+    "recentMessageLag": "近期訊息延遲",
+    "recentMessageLagHint": "將指定數量的最新已儲存可見訊息排除在 Cortex 分析之外。設為 0 可立即納入分析。",
+    "recentMessageLagNoChunks": "近期訊息的緩衝範圍之外還沒有記憶區塊。",
     "historyReplacement": "歷史記錄替換",
     "replaceConsolidatedMessagesInContext": "在上下文中用整合摘要替換訊息",
     "replaceConsolidatedMessagesInContextHint": "用已儲存的摘要替換完整的場景歷史，使用最後一則來源訊息的角色。",

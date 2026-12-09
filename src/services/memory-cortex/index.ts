@@ -64,6 +64,7 @@ import { getLinkedCortexData, reindexVault, getVaultRow } from "./vault";
 import { eventBus } from "../../ws/bus";
 import { EventType } from "../../ws/events";
 import { enqueueChatPipelineTask, type ChatPipelineTaskResult } from "../chat-pipeline-coordinator.service";
+import { CORTEX_CHUNK_WITHIN_LAG, getCortexChunkEndLimit, hasCortexStartupMessages, isCortexChunkWithinLag } from "./message-lag";
 import type {
   ChunkIngestionData,
   CortexQuery,
@@ -202,7 +203,6 @@ export interface CortexWarmupCoverage {
 
 export interface CortexRebuildOptions {
   resumable?: boolean;
-  warmupSignature?: string;
   /** Cooperative cancellation. When aborted (e.g. an explicit POST /rebuild
    *  preempts an in-flight passive warmup), the worker loop stops pulling new
    *  chunks and rebuildCortex rejects with the signal's abort reason instead of
@@ -481,28 +481,31 @@ function clearDerivedCortexData(chatId: string, options: { preserveSalience?: bo
   }
   db.query(
     options.preserveSalience
-      ? "UPDATE chat_chunks SET entity_ids = NULL, consolidation_id = NULL, cortex_warmup_signature = NULL, cortex_warmup_completed_at = NULL WHERE chat_id = ?"
-      : "UPDATE chat_chunks SET salience_score = NULL, emotional_tags = NULL, entity_ids = NULL, consolidation_id = NULL, cortex_warmup_signature = NULL, cortex_warmup_completed_at = NULL WHERE chat_id = ?",
+      ? "UPDATE chat_chunks SET entity_ids = NULL, consolidation_id = NULL, cortex_warmup_signature = NULL, cortex_warmup_completed_at = NULL, cortex_live_attempted = 0 WHERE chat_id = ?"
+      : "UPDATE chat_chunks SET salience_score = NULL, emotional_tags = NULL, entity_ids = NULL, consolidation_id = NULL, cortex_warmup_signature = NULL, cortex_warmup_completed_at = NULL, cortex_live_attempted = 0 WHERE chat_id = ?",
   ).run(chatId);
 }
 
-export function getCortexWarmupCoverage(chatId: string, warmupSignature: string): CortexWarmupCoverage {
+export function getCortexWarmupCoverage(chatId: string, warmupSignature: string, endLimit: number | null): CortexWarmupCoverage {
   const db = getDb();
-  // Single query: 2 chunk counts + 4 EXISTS probes for "has any derived
-  // data?". EXISTS short-circuits on the first matching row (O(1) on indexed
-  // chat_id), so this replaces the 8-COUNT getCortexUsageStats call where
-  // we only need 4 booleans for the requiresFullRebuild decision.
   const row = db.query(`
+    WITH coverage AS (
+      SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE cortex_warmup_signature = ?) AS completed
+      FROM chat_chunks cc
+      WHERE cc.chat_id = ? AND ${CORTEX_CHUNK_WITHIN_LAG}
+    )
     SELECT
-      (SELECT COUNT(*) FROM chat_chunks WHERE chat_id = ?) AS total,
-      (SELECT COUNT(*) FROM chat_chunks WHERE chat_id = ? AND cortex_warmup_signature = ?) AS completed,
+      total, completed,
+      EXISTS(SELECT 1 FROM chat_chunks WHERE chat_id = ? AND cortex_warmup_signature = ?) AS has_current_analysis,
       EXISTS(SELECT 1 FROM memory_entities WHERE chat_id = ?) AS has_entities,
       EXISTS(SELECT 1 FROM memory_relations WHERE chat_id = ?) AS has_relations,
       EXISTS(SELECT 1 FROM memory_salience WHERE chat_id = ?) AS has_salience,
       EXISTS(SELECT 1 FROM memory_consolidations WHERE chat_id = ?) AS has_consolidations
-  `).get(chatId, chatId, warmupSignature, chatId, chatId, chatId, chatId) as {
+    FROM coverage
+  `).get(warmupSignature, chatId, endLimit, endLimit, chatId, warmupSignature, chatId, chatId, chatId, chatId) as {
     total?: number;
     completed?: number;
+    has_current_analysis?: number;
     has_entities?: number;
     has_relations?: number;
     has_salience?: number;
@@ -516,7 +519,7 @@ export function getCortexWarmupCoverage(chatId: string, warmupSignature: string)
     !!row?.has_relations ||
     !!row?.has_salience ||
     !!row?.has_consolidations;
-  const requiresFullRebuild = completedChunks === 0 && hasDerivedData;
+  const requiresFullRebuild = totalChunks > 0 && !row?.has_current_analysis && hasDerivedData;
 
   return {
     totalChunks,
@@ -524,18 +527,6 @@ export function getCortexWarmupCoverage(chatId: string, warmupSignature: string)
     pendingChunks: requiresFullRebuild ? totalChunks : Math.max(0, totalChunks - completedChunks),
     requiresFullRebuild,
   };
-}
-
-/** Stop at the threshold without loading full message history or counting staged replies. */
-export function hasCortexStartupMessages(chatId: string, lag: number): boolean {
-  if (lag === 0) return true;
-  return getDb().query(`
-    SELECT 1 FROM messages
-    WHERE chat_id = ? AND (is_user = 1 OR content <> '')
-      AND CASE WHEN json_valid(extra) THEN json_type(extra, '$.hidden') IS NOT 'true' ELSE 1 END
-    ORDER BY index_in_chat
-    LIMIT 1 OFFSET ?
-  `).get(chatId, lag - 1) !== null;
 }
 
 function buildCortexQueryKey(query: CortexQuery, config: MemoryCortexConfig): string {
@@ -1481,6 +1472,9 @@ export function scheduleProcessChunk(
   if (!hasCortexStartupMessages(data.chatId, config.startupMessageLag)) {
     return Promise.resolve({ status: "skipped", reason: "cortex_startup_lag" });
   }
+  const isWithinLag = (cfg: MemoryCortexConfig) => isCortexChunkWithinLag(data.chatId, data.chunkId,
+    getCortexChunkEndLimit(data.chatId, cfg.recentMessageLag));
+  if (!isWithinLag(config)) return Promise.resolve({ status: "skipped", reason: "cortex_recent_lag" });
   const db = getDb();
   const queuedRow = db
     .query("SELECT updated_at FROM chat_chunks WHERE id = ? AND chat_id = ?")
@@ -1505,24 +1499,28 @@ export function scheduleProcessChunk(
       if (!hasCortexStartupMessages(data.chatId, cfg.startupMessageLag)) {
         return { action: "skip", reason: "cortex_startup_lag" } as const;
       }
+      if (!isWithinLag(cfg)) return { action: "skip", reason: "cortex_recent_lag" } as const;
 
       const row = db
         .query(
-          "SELECT updated_at, cortex_warmup_signature FROM chat_chunks WHERE id = ? AND chat_id = ?",
+          "SELECT updated_at, content, cortex_warmup_signature, cortex_live_attempted FROM chat_chunks WHERE id = ? AND chat_id = ?",
         )
-        .get(data.chunkId, data.chatId) as { updated_at?: number; cortex_warmup_signature?: string | null } | null;
+        .get(data.chunkId, data.chatId) as { updated_at: number; content: string; cortex_warmup_signature: string | null; cortex_live_attempted: number } | null;
       if (!row) return { action: "skip", reason: "chunk_deleted" } as const;
-      if (queuedRevision != null && row.updated_at !== queuedRevision) {
+      if (row.updated_at !== queuedRevision || row.content !== data.content) {
         return { action: "skip", reason: "chunk_revised" } as const;
       }
       if (row.cortex_warmup_signature === getCortexStructuralSignature(cfg)) {
         return { action: "skip", reason: "already_warm" } as const;
       }
+      if (row.cortex_live_attempted) return { action: "skip", reason: "already_attempted" } as const;
       return { action: "run" } as const;
     },
-    run: (laneSignal) => {
+    run: async (laneSignal) => {
       // The coordinator awaits preflight, so recheck at the execution boundary.
-      if (!isChatMemoryVectorizationEnabled(data.userId)) return Promise.resolve();
+      const cfg = getCortexConfig(data.userId);
+      if (!isChatMemoryVectorizationEnabled(data.userId) || !isCortexEnabledForStoredChat(data.userId, data.chatId, cfg)
+        || !hasCortexStartupMessages(data.chatId, cfg.startupMessageLag) || !isWithinLag(cfg)) return;
       const run = () => processChunk(
         data,
         characterNames,
@@ -1533,7 +1531,17 @@ export function scheduleProcessChunk(
         false,
         signal ? AbortSignal.any([signal, laneSignal]) : laneSignal,
       );
-      return activity ? activity.run(run) : run();
+      try {
+        await (activity ? activity.run(run) : run());
+      } finally {
+        // Live ingestion gets one attempt per chunk revision. A later warmup
+        // can still retry failures, and a chunk excluded by lag stays pending.
+        if (!laneSignal.aborted && !signal?.aborted && isWithinLag(getCortexConfig(data.userId))) {
+          db.query(`UPDATE chat_chunks SET cortex_live_attempted = 1
+            WHERE id = ? AND chat_id = ? AND updated_at = ? AND content = ? AND cortex_warmup_signature IS NULL`)
+            .run(data.chunkId, data.chatId, queuedRevision, data.content);
+        }
+      }
     },
   }).then((result) => {
     activity?.finish(result.status === "completed" ? "complete" : "cancelled");
@@ -1587,7 +1595,9 @@ async function processChunkImpl(
   const db = getDb();
   const sourceRevision = db.query("SELECT updated_at, content FROM chat_chunks WHERE id = ? AND chat_id = ?")
     .get(data.chunkId, data.chatId) as { updated_at: number; content: string } | null;
-  if (!sourceRevision || sourceRevision.content !== data.content) return;
+  const isWithinLag = (cfg: MemoryCortexConfig) => isCortexChunkWithinLag(data.chatId, data.chunkId,
+    getCortexChunkEndLimit(data.chatId, cfg.recentMessageLag));
+  if (!sourceRevision || sourceRevision.content !== data.content || !isWithinLag(config)) return;
   const now = Math.floor(Date.now() / 1000);
   const pipelineStartedAt = performance.now();
   beginIngestionTracking(data.userId, data.chatId, data.chunkId);
@@ -1620,6 +1630,10 @@ async function processChunkImpl(
       hydratedChunkContent,
       { characterId: data.characterId, chatId: data.chatId },
     );
+    if (!isWithinLag(getCortexConfig(data.userId))) {
+      failIngestionTracking(data.userId, data.chatId, "cortex_recent_lag", "aborted");
+      return;
+    }
     // Strip non-prose markup (HTML, <details>, <lumia_ooc>, scaffold blocks,
     // user-defined HUD tags, etc.) before any evaluator sees the chunk —
     // keeps font tags so attribution still works.
@@ -1991,8 +2005,9 @@ async function processChunkImpl(
     const chunkStillExists = db
       .query("SELECT updated_at, content FROM chat_chunks WHERE id = ? AND chat_id = ?")
       .get(data.chunkId, data.chatId) as { updated_at: number; content: string } | null;
+    const currentConfig = getCortexConfig(data.userId);
     if (!chunkStillExists || chunkStillExists.updated_at !== sourceRevision.updated_at || chunkStillExists.content !== sourceRevision.content
-      || getCortexStructuralSignature(getCortexConfig(data.userId)) !== warmupSignature) {
+      || getCortexStructuralSignature(currentConfig) !== warmupSignature || !isWithinLag(currentConfig)) {
       const skippedTimings: CortexIngestionTimings = {
         mode: extraction ? (heuristicResult ? "mixed" : "sidecar") : "heuristic",
         fontMs: timings.fontMs,
@@ -2379,7 +2394,8 @@ async function rebuildCortexImpl(
     return { chunksProcessed: 0, entitiesFound: 0, relationsFound: 0 };
   }
   const resumable = options.resumable === true;
-  const warmupSignature = options.warmupSignature || getCortexStructuralSignature(config);
+  const warmupSignature = getCortexStructuralSignature(config);
+  const endLimit = getCortexChunkEndLimit(chatId, config.recentMessageLag);
   const sidecarAvailable = shouldUseCortexSidecar(config) && !!generateRawFn && !!sidecarConnectionId;
   const sidecarAnalysisActive = shouldUseCortexSidecarForChunkAnalysis(config) && !!generateRawFn && !!sidecarConnectionId;
   const signal = options.signal;
@@ -2396,57 +2412,20 @@ async function rebuildCortexImpl(
     `[memory-cortex] ${resumable ? "Warming" : "Rebuilding"} cortex for chat ${chatId} (sidecar: ${sidecarAvailable ? "yes" : "heuristic only"})`,
   );
 
-  let completedBeforeStart = 0;
-  let totalChunks = 0;
-  let chunks: any[] = [];
-
-  if (!resumable) {
-    clearDerivedCortexData(chatId);
-    chunks = db
-      .query(
-        `SELECT * FROM chat_chunks
-         WHERE chat_id = ?
-         ORDER BY message_range_start IS NULL ASC,
-                  message_range_start ASC,
-                  message_range_end ASC,
-                  id ASC`,
-      )
-      .all(chatId) as any[];
-    totalChunks = chunks.length;
-  } else {
-    const coverage = getCortexWarmupCoverage(chatId, warmupSignature);
-    totalChunks = coverage.totalChunks;
-
-    if (coverage.requiresFullRebuild) {
-      // Passive warmup runs after chat activity. If the only warmed chunk was
-      // invalidated by an appended message, completedChunks can drop to zero;
-      // keep existing salience visible until replacement scores are upserted.
-      clearDerivedCortexData(chatId, { preserveSalience: true });
-      chunks = db
-        .query(
-          `SELECT * FROM chat_chunks
-           WHERE chat_id = ?
-           ORDER BY message_range_start IS NULL ASC,
-                    message_range_start ASC,
-                    message_range_end ASC,
-                    id ASC`,
-        )
-        .all(chatId) as any[];
-    } else {
-      completedBeforeStart = coverage.completedChunks;
-      chunks = db
-        .query(
-          `SELECT * FROM chat_chunks
-           WHERE chat_id = ?
-             AND (cortex_warmup_signature IS NULL OR cortex_warmup_signature != ?)
-           ORDER BY message_range_start IS NULL ASC,
-                    message_range_start ASC,
-                    message_range_end ASC,
-                    id ASC`,
-        )
-        .all(chatId, warmupSignature) as any[];
-    }
+  const coverage = getCortexWarmupCoverage(chatId, warmupSignature, endLimit);
+  const totalChunks = coverage.totalChunks;
+  if (endLimit !== null && totalChunks === 0) {
+    return { chunksProcessed: 0, entitiesFound: 0, relationsFound: 0 };
   }
+  if (!resumable || coverage.requiresFullRebuild) {
+    clearDerivedCortexData(chatId, { preserveSalience: resumable });
+  }
+  const completedBeforeStart = resumable ? coverage.completedChunks : 0;
+  const chunks = db.query(`SELECT cc.* FROM chat_chunks cc
+    WHERE cc.chat_id = ? AND ${CORTEX_CHUNK_WITHIN_LAG}
+      AND cc.cortex_warmup_signature IS NOT ?
+    ORDER BY cc.message_range_start IS NULL, cc.message_range_start, cc.message_range_end, cc.id`)
+    .all(chatId, endLimit, endLimit, warmupSignature) as any[];
 
   // Track state so the frontend can reconnect and see progress
   const state: RebuildState = {
@@ -2538,8 +2517,8 @@ async function rebuildCortexImpl(
           const batch = chunks.slice(start, end);
           const batchIdx = ++batchCounter;
           await withCortexBatch(batchIdx, batch.length, async () => {
-            const batchInput = await Promise.all(batch.map(async (chunk, i) => ({
-              index: i,
+            const prepared = await Promise.all(batch.map(async (chunk) => ({
+              chunk,
               // Strip non-prose content before the sidecar sees it — matching what
               // the live processChunk path does. Without this, Spindle extension
               // tags, HUD blocks, scaffold markup, and other XML-wrapped content
@@ -2555,6 +2534,14 @@ async function rebuildCortexImpl(
                 },
               ),
             })));
+            const currentLimit = getCortexChunkEndLimit(chatId, getCortexConfig(userId).recentMessageLag);
+            const eligible = prepared.filter(({ chunk }) => {
+              if (isCortexChunkWithinLag(chatId, chunk.id, currentLimit)) return true;
+              tickProgress();
+              return false;
+            });
+            if (eligible.length === 0 || signal?.aborted) return;
+            const batchInput = eligible.map(({ content }, index) => ({ index, content }));
 
             const requestStart = Date.now();
             state.inFlightBatches += 1;
@@ -2585,7 +2572,7 @@ async function rebuildCortexImpl(
               );
             } catch (err: any) {
               console.warn(`[memory-cortex] rebuild:batch-${batchIdx} threw, all chunks falling back to heuristic:`, err?.message ?? err);
-              sidecarResults = new Array(batch.length).fill(null);
+              sidecarResults = new Array(eligible.length).fill(null);
             } finally {
               state.inFlightBatches = Math.max(0, state.inFlightBatches - 1);
               state.lastProviderResponseMs = Date.now() - requestStart;
@@ -2595,12 +2582,12 @@ async function rebuildCortexImpl(
               emit();
             }
 
-            for (let i = 0; i < batch.length; i++) {
+            for (let i = 0; i < eligible.length; i++) {
               // Bail before persisting this batch if a superseding rebuild has
               // preempted us — its clearDerivedCortexData + reprocess owns the
               // chat now, so writing here would just be overwritten work.
               if (signal?.aborted) return;
-              const chunk = batch[i];
+              const { chunk } = eligible[i]!;
               try {
                 const sidecarResult = sidecarResults[i];
                 if (sidecarResult) {

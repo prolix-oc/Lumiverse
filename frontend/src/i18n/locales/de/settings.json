@@ -1194,6 +1194,9 @@
   "memoryCortex": {
     "startupMessageLag": "Startverzögerung in Nachrichten",
     "startupMessageLagHint": "Anzahl gespeicherter, sichtbarer Nachrichten bis zum Beginn der automatischen Analyse, einschließlich der Begrüßung. Mit 0 startet sie sofort.",
+    "recentMessageLag": "Verzögerung für neueste Nachrichten",
+    "recentMessageLagHint": "Lässt diese Anzahl der neuesten gespeicherten, sichtbaren Nachrichten bei der Cortex-Analyse aus. Mit 0 werden sie sofort einbezogen.",
+    "recentMessageLagNoChunks": "Es liegen noch keine Erinnerungsabschnitte außerhalb des Puffers für neue Nachrichten.",
     "historyReplacement": "Verlauf ersetzen",
     "replaceConsolidatedMessagesInContext": "Durch konsolidierte Zusammenfassungen im Kontext ersetzen",
     "replaceConsolidatedMessagesInContextHint": "Ersetzt vollständige Szenen durch gespeicherte Zusammenfassungen mit der Rolle der letzten Quellnachricht.",

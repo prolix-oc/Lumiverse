@@ -1197,6 +1197,9 @@
   "memoryCortex": {
     "startupMessageLag": "분석 시작까지 필요한 메시지 수",
     "startupMessageLagHint": "자동 분석을 시작하기까지 필요한 저장된 메시지 수입니다. 인사말도 포함되며 숨겨진 메시지는 제외됩니다. 0으로 설정하면 바로 시작합니다.",
+    "recentMessageLag": "최근 메시지 분석 유예",
+    "recentMessageLagHint": "저장된 메시지 중 숨겨지지 않은 최신 메시지를 이 개수만큼 Cortex 분석에서 제외합니다. 0으로 설정하면 즉시 포함됩니다.",
+    "recentMessageLagNoChunks": "최근 메시지 보호 범위를 벗어난 메모리 청크가 아직 없습니다.",
     "historyReplacement": "기록 대체",
     "replaceConsolidatedMessagesInContext": "컨텍스트의 기록을 통합 요약으로 대체",
     "replaceConsolidatedMessagesInContextHint": "완전한 장면 기록을 저장된 요약으로 대체하며, 마지막 원본 메시지의 역할을 사용합니다.",

@@ -971,6 +971,9 @@
   "memoryCortex": {
     "startupMessageLag": "Ritardo iniziale in messaggi",
     "startupMessageLagHint": "Numero di messaggi salvati e visibili prima che inizi l’analisi automatica, incluso il saluto. Imposta 0 per iniziare subito.",
+    "recentMessageLag": "Ritardo per i messaggi recenti",
+    "recentMessageLagHint": "Esclude dall’analisi di Cortex questo numero di messaggi visibili e salvati più recenti. Imposta 0 per includerli subito.",
+    "recentMessageLagNoChunks": "Nessun blocco di memoria è ancora al di fuori del buffer dei messaggi recenti.",
     "historyReplacement": "Sostituzione della cronologia",
     "replaceConsolidatedMessagesInContext": "Sostituisci con riepiloghi consolidati nel contesto",
     "replaceConsolidatedMessagesInContextHint": "Sostituisce le scene complete con i riepiloghi salvati, usando il ruolo dell’ultimo messaggio di origine.",

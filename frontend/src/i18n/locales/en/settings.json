@@ -1198,6 +1198,9 @@
   "memoryCortex": {
     "startupMessageLag": "Startup message lag",
     "startupMessageLagHint": "Saved, visible messages before automatic analysis starts, including the greeting. Set to 0 to start immediately.",
+    "recentMessageLag": "Recent message lag",
+    "recentMessageLagHint": "Keep this many of the newest saved, visible messages out of Cortex analysis. Set to 0 to include them immediately.",
+    "recentMessageLagNoChunks": "No memory chunks are outside the recent message buffer yet.",
     "historyReplacement": "History replacement",
     "replaceConsolidatedMessagesInContext": "Replace With Consolidated Messages in Context",
     "replaceConsolidatedMessagesInContextHint": "Replace complete scene histories with their saved summaries, using the final source message’s role.",
