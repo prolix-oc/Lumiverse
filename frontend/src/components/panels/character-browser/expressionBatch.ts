@@ -26,7 +26,6 @@ export interface BatchRenamePlan {
 export interface BatchMoveGroupResult {
   groups: ExpressionGroups
   movedCount: number
-  overwrittenCount: number
 }
 
 /** Case-insensitive substring filter over expression slots by label. */
@@ -113,16 +112,10 @@ export function batchDeleteFlatExpressions(
   config: ExpressionConfig,
   labelsToDelete: ReadonlySet<string>,
 ): ExpressionConfig {
-  const remaining: Record<string, string> = {}
-  for (const [label, imageId] of Object.entries(config.mappings)) {
-    if (!labelsToDelete.has(label)) {
-      remaining[label] = imageId
-    }
-  }
-  const nextDefault =
-    config.defaultExpression && remaining[config.defaultExpression]
-      ? config.defaultExpression
-      : (Object.keys(remaining)[0] || '')
+  const remaining = Object.fromEntries(Object.entries(config.mappings).filter(([label]) => !labelsToDelete.has(label)))
+  const nextDefault = labelsToDelete.has(config.defaultExpression)
+    ? (Object.keys(remaining)[0] ?? '')
+    : config.defaultExpression
 
   return {
     ...config,
@@ -140,15 +133,8 @@ export function batchDeleteGroupExpressions(
   groupName: string,
   labelsToDelete: ReadonlySet<string>,
 ): ExpressionGroups {
-  const source = groups[groupName]
-  if (!source) return { ...groups }
-
-  const remaining: Record<string, string> = {}
-  for (const [label, imageId] of Object.entries(source)) {
-    if (!labelsToDelete.has(label)) {
-      remaining[label] = imageId
-    }
-  }
+  if (!Object.hasOwn(groups, groupName)) return groups
+  const remaining = Object.fromEntries(Object.entries(groups[groupName]).filter(([label]) => !labelsToDelete.has(label)))
 
   const updated: ExpressionGroups = { ...groups }
   if (Object.keys(remaining).length === 0) {
@@ -169,41 +155,25 @@ export function batchMoveGroupExpressions(
   targetGroup: string,
   labelsToMove: ReadonlySet<string>,
 ): BatchMoveGroupResult {
-  const trimmedTarget = targetGroup.trim()
-  const source = groups[sourceGroup]
-  if (!source || !trimmedTarget || trimmedTarget === sourceGroup) {
-    return { groups: { ...groups }, movedCount: 0, overwrittenCount: 0 }
+  if (!Object.hasOwn(groups, sourceGroup) || !targetGroup.trim() || targetGroup === sourceGroup) {
+    return { groups, movedCount: 0 }
   }
 
-  const remainingSource: Record<string, string> = {}
-  const nextTarget: Record<string, string> = { ...(groups[trimmedTarget] ?? {}) }
-  let movedCount = 0
-  let overwrittenCount = 0
+  const sourceEntries = Object.entries(groups[sourceGroup])
+  const moved = sourceEntries.filter(([label]) => labelsToMove.has(label))
+  if (moved.length === 0) return { groups, movedCount: 0 }
 
-  for (const [label, imageId] of Object.entries(source)) {
-    if (labelsToMove.has(label)) {
-      if (Object.prototype.hasOwnProperty.call(nextTarget, label)) {
-        overwrittenCount++
-      }
-      nextTarget[label] = imageId
-      movedCount++
-    } else {
-      remainingSource[label] = imageId
-    }
+  const remaining = Object.fromEntries(sourceEntries.filter(([label]) => !labelsToMove.has(label)))
+  const updated: ExpressionGroups = {
+    ...groups,
+    [targetGroup]: { ...groups[targetGroup], ...Object.fromEntries(moved) },
   }
-
-  if (movedCount === 0) {
-    return { groups: { ...groups }, movedCount: 0, overwrittenCount: 0 }
-  }
-
-  const updated: ExpressionGroups = { ...groups, [trimmedTarget]: nextTarget }
-  if (Object.keys(remainingSource).length === 0) {
+  if (Object.keys(remaining).length === 0) {
     delete updated[sourceGroup]
   } else {
-    updated[sourceGroup] = remainingSource
+    updated[sourceGroup] = remaining
   }
-
-  return { groups: updated, movedCount, overwrittenCount }
+  return { groups: updated, movedCount: moved.length }
 }
 
 /** Count how many selected labels already exist in a target group. */
@@ -212,13 +182,8 @@ export function countGroupMoveCollisions(
   targetGroup: string,
   selectedLabels: ReadonlySet<string>,
 ): number {
-  const target = groups[targetGroup.trim()]
-  if (!target) return 0
-  let collisions = 0
-  for (const label of selectedLabels) {
-    if (Object.prototype.hasOwnProperty.call(target, label)) collisions++
-  }
-  return collisions
+  if (!Object.hasOwn(groups, targetGroup)) return 0
+  return [...selectedLabels].filter((label) => Object.hasOwn(groups[targetGroup], label)).length
 }
 
 /** Compute a validated preview plan for batch renaming selected expression labels. */
@@ -292,11 +257,7 @@ function applyRenamePlanToMappings(
     }
   }
 
-  const next: Record<string, string> = {}
-  for (const [label, imageId] of Object.entries(mappings)) {
-    const targetLabel = renamedMap.get(label) ?? label
-    next[targetLabel] = imageId
-  }
+  const next = Object.fromEntries(Object.entries(mappings).map(([label, imageId]) => [renamedMap.get(label) ?? label, imageId]))
   return { mappings: next, renamedMap }
 }
 
@@ -330,11 +291,10 @@ export function applyBatchRenameGroup(
   groupName: string,
   plan: BatchRenamePlan,
 ): { groups: ExpressionGroups; renamedMap: Map<string, string> } {
-  const source = groups[groupName]
-  if (!plan.canApply || !source) {
+  if (!plan.canApply || !Object.hasOwn(groups, groupName)) {
     return { groups, renamedMap: new Map() }
   }
-  const { mappings, renamedMap } = applyRenamePlanToMappings(source, plan)
+  const { mappings, renamedMap } = applyRenamePlanToMappings(groups[groupName], plan)
   return {
     groups: {
       ...groups,

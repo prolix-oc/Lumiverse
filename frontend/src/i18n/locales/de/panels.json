@@ -1611,6 +1611,7 @@
       "batchDeleteConfirmTitle": "Ausdrücke löschen",
       "batchDeleteConfirmMessage": "{{count}} ausgewählte Ausdrücke löschen? Dies kann nicht rückgängig gemacht werden.",
       "batchDeleteSuccess": "{{count}} Ausdrücke gelöscht.",
+      "batchEditConflict": "Die Ausdrücke wurden an anderer Stelle geändert. Die Liste wurde aktualisiert. Wähle die Ausdrücke erneut aus.",
       "batchActionFailed": "Ausdrücke konnten nicht aktualisiert werden."
     },
     "imageLora": {

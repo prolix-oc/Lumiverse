@@ -1363,6 +1363,7 @@
       "batchDeleteConfirmTitle": "Supprimer les expressions",
       "batchDeleteConfirmMessage": "Supprimer les {{count}} expressions sélectionnées ? Cela ne peut pas être annulé.",
       "batchDeleteSuccess": "{{count}} expressions supprimées.",
+      "batchEditConflict": "Les expressions ont été modifiées ailleurs. La liste a été actualisée. Sélectionnez à nouveau les expressions.",
       "batchActionFailed": "Impossible de mettre à jour les expressions."
     },
     "imageLora": {

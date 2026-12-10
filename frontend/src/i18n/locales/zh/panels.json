@@ -1363,6 +1363,7 @@
       "batchDeleteConfirmTitle": "删除表情",
       "batchDeleteConfirmMessage": "确定删除已选中的 {{count}} 个表情吗？此操作无法撤销。",
       "batchDeleteSuccess": "已删除 {{count}} 个表情。",
+      "batchEditConflict": "表情已在其他位置被修改，列表已刷新。请重新选择表情。",
       "batchActionFailed": "无法更新表情。"
     },
     "imageLora": {

@@ -106,6 +106,14 @@ describe('batch selection helpers', () => {
 })
 
 describe('batch delete helpers', () => {
+  test('keeps the explicit None default when deleting a different expression', () => {
+    const config = { enabled: true, defaultExpression: '', mappings: { happy: 'one', sad: 'two' } }
+    expect(batchDeleteFlatExpressions(config, new Set(['happy']))).toEqual({
+      ...config,
+      mappings: { sad: 'two' },
+    })
+  })
+
   test('batchDeleteFlatExpressions deletes selected labels and updates defaultExpression when removed', () => {
     const updated = batchDeleteFlatExpressions(
       FIXTURE_FLAT_CONFIG,
@@ -146,13 +154,11 @@ describe('batch move between groups', () => {
 
     const result = batchMoveGroupExpressions(FIXTURE_GROUPS, 'Alice', 'Bob', new Set(['happy', 'sad']))
     expect(result.movedCount).toBe(2)
-    expect(result.overwrittenCount).toBe(1)
     expect(result.groups.Alice).toEqual({ blush: 'img-a3' })
     expect(result.groups.Bob).toEqual({ happy: 'img-a1', angry: 'img-b2', sad: 'img-a2' })
 
     const emptySource = batchMoveGroupExpressions(FIXTURE_GROUPS, 'Bob', 'NewChar', new Set(['happy', 'angry']))
     expect(emptySource.movedCount).toBe(2)
-    expect(emptySource.overwrittenCount).toBe(0)
     expect(emptySource.groups.Bob).toBeUndefined()
     expect(emptySource.groups.NewChar).toEqual({ happy: 'img-b1', angry: 'img-b2' })
   })
@@ -274,6 +280,7 @@ describe('expression search & batch i18n coverage', () => {
     'batchDeleteConfirmMessage',
     'batchDeleteSuccess',
     'batchActionFailed',
+    'batchEditConflict',
   ] as const
 
   test('every supported locale translates all expression search and batch keys with matching variables', () => {

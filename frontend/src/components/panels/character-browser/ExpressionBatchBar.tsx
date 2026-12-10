@@ -10,7 +10,8 @@ import {
 } from './expressionBatch'
 import styles from './ExpressionBatchBar.module.css'
 
-const NEW_GROUP_VALUE = '__new__'
+const NEW_GROUP_VALUE = ''
+const groupOptionValue = (name: string) => `group:${name}`
 const MAX_PREVIEW_ITEMS = 6
 
 type SubPanel = 'rename' | 'move' | null
@@ -58,7 +59,7 @@ export default function ExpressionBatchBar({
   const [replaceText, setReplaceText] = useState('')
   const [prefixText, setPrefixText] = useState('')
   const [suffixText, setSuffixText] = useState('')
-  const [moveTargetChoice, setMoveTargetChoice] = useState<string>('')
+  const [moveTargetChoice, setMoveTargetChoice] = useState<string | null>(null)
   const [newGroupName, setNewGroupName] = useState('')
 
   const selectedCount = selectedLabels.size
@@ -76,14 +77,10 @@ export default function ExpressionBatchBar({
     [groupNames, activeGroup],
   )
 
-  const resolvedMoveChoice = useMemo(() => {
-    if (moveTargetChoice === NEW_GROUP_VALUE) return NEW_GROUP_VALUE
-    if (moveTargetChoice && otherGroups.includes(moveTargetChoice)) return moveTargetChoice
-    return otherGroups[0] ?? NEW_GROUP_VALUE
-  }, [moveTargetChoice, otherGroups])
-
-  const effectiveMoveTarget =
-    resolvedMoveChoice === NEW_GROUP_VALUE ? newGroupName.trim() : resolvedMoveChoice
+  const chosenGroup = otherGroups.find((name) => groupOptionValue(name) === moveTargetChoice)
+  const existingMoveTarget = moveTargetChoice === NEW_GROUP_VALUE ? undefined : (chosenGroup ?? otherGroups[0])
+  const resolvedMoveChoice = existingMoveTarget === undefined ? NEW_GROUP_VALUE : groupOptionValue(existingMoveTarget)
+  const effectiveMoveTarget = existingMoveTarget ?? newGroupName.trim()
 
   const moveTargetInvalid =
     !effectiveMoveTarget || effectiveMoveTarget === activeGroup
@@ -138,7 +135,7 @@ export default function ExpressionBatchBar({
     const ok = await onBatchMoveToGroup(effectiveMoveTarget)
     if (ok) {
       setNewGroupName('')
-      setMoveTargetChoice('')
+      setMoveTargetChoice(null)
       setSubPanel(null)
     }
   }
@@ -244,8 +241,9 @@ export default function ExpressionBatchBar({
                 value={findText}
                 onChange={(e) => setFindText(e.target.value)}
                 placeholder={t('batchRenameFindPlaceholder')}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleApplyRename() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleApplyRename() }}
                 spellCheck={false}
+                disabled={busy}
               />
             </label>
             <label className={styles.field}>
@@ -256,8 +254,9 @@ export default function ExpressionBatchBar({
                 value={replaceText}
                 onChange={(e) => setReplaceText(e.target.value)}
                 placeholder={t('batchRenameReplacePlaceholder')}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleApplyRename() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleApplyRename() }}
                 spellCheck={false}
+                disabled={busy}
               />
             </label>
             <label className={styles.field}>
@@ -268,8 +267,9 @@ export default function ExpressionBatchBar({
                 value={prefixText}
                 onChange={(e) => setPrefixText(e.target.value)}
                 placeholder={t('batchRenamePrefixPlaceholder')}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleApplyRename() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleApplyRename() }}
                 spellCheck={false}
+                disabled={busy}
               />
             </label>
             <label className={styles.field}>
@@ -280,8 +280,9 @@ export default function ExpressionBatchBar({
                 value={suffixText}
                 onChange={(e) => setSuffixText(e.target.value)}
                 placeholder={t('batchRenameSuffixPlaceholder')}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleApplyRename() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleApplyRename() }}
                 spellCheck={false}
+                disabled={busy}
               />
             </label>
           </div>
@@ -371,7 +372,7 @@ export default function ExpressionBatchBar({
               disabled={busy}
             >
               {otherGroups.map((name) => (
-                <option key={name} value={name}>
+                <option key={name} value={groupOptionValue(name)}>
                   {name === '_default' ? t('defaultGroup') : name}
                 </option>
               ))}
@@ -386,7 +387,7 @@ export default function ExpressionBatchBar({
                 onChange={(e) => setNewGroupName(e.target.value)}
                 placeholder={t('newGroupPlaceholder')}
                 aria-label={t('batchMoveNewGroupLabel')}
-                onKeyDown={(e) => { if (e.key === 'Enter') void handleApplyMove() }}
+                onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleApplyMove() }}
                 autoFocus
                 disabled={busy}
               />
@@ -401,7 +402,7 @@ export default function ExpressionBatchBar({
           )}
 
           {moveCollisionCount > 0 && (
-            <div className={styles.warningRow}>
+            <div className={styles.warningRow} role="alert">
               <AlertTriangle size={13} aria-hidden />
               <span>
                 {t('batchMoveOverwriteWarning', {

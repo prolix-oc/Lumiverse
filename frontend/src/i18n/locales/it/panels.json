@@ -1362,6 +1362,7 @@
       "batchDeleteConfirmTitle": "Elimina espressioni",
       "batchDeleteConfirmMessage": "Eliminare {{count}} espressioni selezionate? Questa operazione non può essere annullata.",
       "batchDeleteSuccess": "{{count}} espressioni eliminate.",
+      "batchEditConflict": "Le espressioni sono state modificate altrove. L’elenco è stato aggiornato. Seleziona di nuovo le espressioni.",
       "batchActionFailed": "Impossibile aggiornare le espressioni."
     },
     "imageLora": {

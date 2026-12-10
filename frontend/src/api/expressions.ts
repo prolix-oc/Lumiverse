@@ -1,5 +1,5 @@
 import { THUMBNAIL_VERSION } from '../../../src/shared/image-animation'
-import { get, put, post, del, upload, BASE_URL } from './client'
+import { get, put, patch, post, del, upload, BASE_URL } from './client'
 import type { ExpressionConfig, ExpressionGroups } from '@/types/expressions'
 
 const basePath = (characterId: string) => `/characters/${characterId}/expressions`
@@ -11,6 +11,10 @@ export const expressionsApi = {
 
   put(characterId: string, config: ExpressionConfig): Promise<ExpressionConfig> {
     return put<ExpressionConfig>(basePath(characterId), config)
+  },
+
+  commitBatch(characterId: string, expected: ExpressionConfig, updated: ExpressionConfig): Promise<ExpressionConfig> {
+    return patch<ExpressionConfig>(basePath(characterId), { expected, updated })
   },
 
   uploadZip(characterId: string, file: File): Promise<ExpressionConfig> {
@@ -35,6 +39,10 @@ export const expressionsApi = {
 
   putGroups(characterId: string, groups: ExpressionGroups): Promise<ExpressionGroups> {
     return put<ExpressionGroups>(`${basePath(characterId)}/groups`, groups)
+  },
+
+  commitGroupBatch(characterId: string, expected: ExpressionGroups, updated: ExpressionGroups): Promise<ExpressionGroups> {
+    return patch<ExpressionGroups>(`${basePath(characterId)}/groups`, { expected, updated })
   },
 
   removeGroup(characterId: string, groupName: string): Promise<ExpressionGroups> {

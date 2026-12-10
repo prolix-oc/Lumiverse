@@ -1611,6 +1611,7 @@
       "batchDeleteConfirmTitle": "Delete Expressions",
       "batchDeleteConfirmMessage": "Delete {{count}} selected expressions? This cannot be undone.",
       "batchDeleteSuccess": "Deleted {{count}} expressions.",
+      "batchEditConflict": "Expressions changed elsewhere. The list was refreshed. Select the expressions again.",
       "batchActionFailed": "Could not update expressions."
     },
     "imageLora": {

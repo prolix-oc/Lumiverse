@@ -29,18 +29,18 @@ const getMock = mock(async (_characterId: string): Promise<ExpressionConfig> => 
   defaultExpression: 'alice_happy',
   mappings: {},
 }))
-const putMock = mock(async (_characterId: string, config: ExpressionConfig): Promise<ExpressionConfig> => config)
+const commitBatchMock = mock(async (_characterId: string, _expected: ExpressionConfig, config: ExpressionConfig): Promise<ExpressionConfig> => config)
 const getGroupsMock = mock(async (_characterId: string): Promise<ExpressionGroups> => ({}))
-const putGroupsMock = mock(async (_characterId: string, groups: ExpressionGroups): Promise<ExpressionGroups> => groups)
+const commitGroupBatchMock = mock(async (_characterId: string, _expected: ExpressionGroups, groups: ExpressionGroups): Promise<ExpressionGroups> => groups)
 const toastSuccess = mock((_msg: string) => {})
 const toastError = mock((_msg: string) => {})
 
 mock.module('@/api/expressions', () => ({
   expressionsApi: {
     get: getMock,
-    put: putMock,
+    commitBatch: commitBatchMock,
     getGroups: getGroupsMock,
-    putGroups: putGroupsMock,
+    commitGroupBatch: commitGroupBatchMock,
     uploadZip: mock(async () => ({ enabled: true, defaultExpression: '', mappings: {} })),
     removeLabel: mock(async () => ({ enabled: true, defaultExpression: '', mappings: {} })),
     removeGroup: mock(async () => ({})),
@@ -105,13 +105,13 @@ let host: HTMLDivElement
 
 beforeEach(() => {
   getMock.mockReset()
-  putMock.mockReset()
+  commitBatchMock.mockReset()
   getGroupsMock.mockReset()
-  putGroupsMock.mockReset()
+  commitGroupBatchMock.mockReset()
   toastSuccess.mockReset()
   toastError.mockReset()
-  putMock.mockImplementation(async (_id, cfg) => cfg)
-  putGroupsMock.mockImplementation(async (_id, grps) => grps)
+  commitBatchMock.mockImplementation(async (_id, _expected, cfg) => cfg)
+  commitGroupBatchMock.mockImplementation(async (_id, _expected, grps) => grps)
 
   host = document.createElement('div')
   document.body.append(host)
@@ -244,8 +244,9 @@ describe('ExpressionEditorTab search & batch controls (flat view)', () => {
       await Promise.resolve()
     })
 
-    expect(putMock).toHaveBeenCalledTimes(1)
-    const savedAfterRename = putMock.mock.calls[0]?.[1]
+    expect(commitBatchMock).toHaveBeenCalledTimes(1)
+    expect(commitBatchMock.mock.calls[0]?.[1]).toEqual(flatFixture)
+    const savedAfterRename = commitBatchMock.mock.calls[0]?.[2]
     expect(savedAfterRename).toEqual({
       enabled: true,
       useAsAvatar: false,
@@ -275,8 +276,8 @@ describe('ExpressionEditorTab search & batch controls (flat view)', () => {
       await Promise.resolve()
     })
 
-    expect(putMock).toHaveBeenCalledTimes(2)
-    const savedAfterDelete = putMock.mock.calls[1]?.[1]
+    expect(commitBatchMock).toHaveBeenCalledTimes(2)
+    const savedAfterDelete = commitBatchMock.mock.calls[1]?.[2]
     expect(savedAfterDelete).toEqual({
       enabled: true,
       useAsAvatar: false,
@@ -300,6 +301,7 @@ describe('ExpressionEditorTab search & batch controls (multi-character grouped v
       happy: 'img-b1',
       angry: 'img-b2',
     },
+    __new__: { neutral: 'img-c1' },
   }
 
   beforeEach(() => {
@@ -331,11 +333,12 @@ describe('ExpressionEditorTab search & batch controls (multi-character grouped v
     })
     expect(host.textContent).toContain('1 label(s) already exist in "Bob" and will be replaced.')
 
-    // Switch destination to a brand-new group "Carol"
     const destSelect = host.querySelector('select[aria-label="Destination group"]') as HTMLSelectElement
-    await act(async () => {
-      setSelectValue(destSelect, '__new__')
-    })
+    const existingGroupOption = [...destSelect.options].find((option) => option.text === '__new__')!
+    await act(async () => { setSelectValue(destSelect, existingGroupOption.value) })
+    expect(host.querySelector('input[aria-label="New group name"]')).toBeNull()
+
+    await act(async () => { setSelectValue(destSelect, '') })
     const newGroupInput = host.querySelector('input[aria-label="New group name"]') as HTMLInputElement
     await act(async () => {
       setInputValue(newGroupInput, 'Carol')
@@ -345,11 +348,13 @@ describe('ExpressionEditorTab search & batch controls (multi-character grouped v
       await Promise.resolve()
     })
 
-    expect(putGroupsMock).toHaveBeenCalledTimes(1)
-    expect(putGroupsMock.mock.calls[0]?.[1]).toEqual({
+    expect(commitGroupBatchMock).toHaveBeenCalledTimes(1)
+    expect(commitGroupBatchMock.mock.calls[0]?.[1]).toEqual(groupFixture)
+    expect(commitGroupBatchMock.mock.calls[0]?.[2]).toEqual({
       Alice: { blush: 'img-a3' },
       Bob: { happy: 'img-b1', angry: 'img-b2' },
       Carol: { happy: 'img-a1', sad: 'img-a2' },
+      __new__: { neutral: 'img-c1' },
     })
     expect(toastSuccess).toHaveBeenCalled()
   })
@@ -367,6 +372,10 @@ describe('ExpressionEditorTab search & batch controls (multi-character grouped v
     })
     expect(host.textContent).toContain('1 of 3 selected')
 
+    await act(async () => { findButton('Rename').click() })
+    const prefix = host.querySelector('input[placeholder="Add to start..."]') as HTMLInputElement
+    await act(async () => { setInputValue(prefix, 'alice-') })
+
     // Switch to Bob tab
     const bobTab = [...host.querySelectorAll('button')].find((b) => b.textContent?.startsWith('Bob'))!
     await act(async () => {
@@ -375,5 +384,9 @@ describe('ExpressionEditorTab search & batch controls (multi-character grouped v
     expect(getGroupsMock).toHaveBeenCalledTimes(1)
     expect(host.textContent).toContain('0 of 2 selected')
     expect(host.querySelectorAll('img')).toHaveLength(2)
+    await act(async () => { (host.querySelector('[aria-label="Select happy"]') as HTMLElement).click() })
+    expect(host.querySelector('input[placeholder="Add to start..."]')).toBeNull()
+    await act(async () => { findButton('Rename').click() })
+    expect((host.querySelector('input[placeholder="Add to start..."]') as HTMLInputElement).value).toBe('')
   })
 })

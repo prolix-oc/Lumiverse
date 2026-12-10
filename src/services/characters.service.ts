@@ -923,6 +923,26 @@ export function updateCharacter(
   return finishCharacterUpdate(userId, id, input, options, updateCharacterRowWithDb(getDb(), userId, id, input, options));
 }
 
+/** Update only the relevant extensions after checking their current value under the write lock. */
+export function updateCharacterExtensions(
+  userId: string,
+  id: string,
+  apply: (current: NonNullable<Character["extensions"]>) => NonNullable<Character["extensions"]> | undefined,
+): "updated" | "missing" | "conflict" {
+  const db = getDb();
+  const result = db.transaction(() => {
+    const character = getCharacter(userId, id);
+    if (!character) return null;
+    const extensions = apply(character.extensions ?? {});
+    if (!extensions) return false;
+    return { extensions, rows: updateCharacterRowWithDb(db, userId, id, { extensions }) };
+  }).immediate();
+  if (result === null) return "missing";
+  if (result === false) return "conflict";
+  finishCharacterUpdate(userId, id, { extensions: result.extensions }, {}, result.rows);
+  return "updated";
+}
+
 export async function updateCharacterAsync(
   userId: string, id: string, input: UpdateCharacterInput, options: UpdateCharacterOptions = {},
 ): Promise<Character | null> {

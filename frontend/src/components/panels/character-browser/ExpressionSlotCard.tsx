@@ -11,6 +11,7 @@ interface Props {
   imageId: string
   batchMode?: boolean
   isSelected?: boolean
+  selectionDisabled?: boolean
   onToggleSelect?: (label: string, shiftKey: boolean) => void
   onDelete: (label: string) => void
   onRename: (oldLabel: string, newLabel: string) => void
@@ -22,6 +23,7 @@ export default function ExpressionSlotCard({
   imageId,
   batchMode = false,
   isSelected = false,
+  selectionDisabled = false,
   onToggleSelect,
   onDelete,
   onRename,
@@ -55,13 +57,14 @@ export default function ExpressionSlotCard({
         className={clsx(styles.card, styles.selectable, isSelected && styles.selected)}
         role="checkbox"
         aria-checked={isSelected}
+        aria-disabled={selectionDisabled || undefined}
         aria-label={t('selectSlotAria', { label })}
         tabIndex={0}
-        onClick={(e) => onToggleSelect?.(label, e.shiftKey)}
+        onClick={(e) => { if (!selectionDisabled) onToggleSelect?.(label, e.shiftKey) }}
         onKeyDown={(e) => {
           if (e.key === ' ' || e.key === 'Enter') {
             e.preventDefault()
-            onToggleSelect?.(label, e.shiftKey)
+            if (!selectionDisabled) onToggleSelect?.(label, e.shiftKey)
           }
         }}
       >

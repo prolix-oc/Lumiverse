@@ -1363,6 +1363,7 @@
       "batchDeleteConfirmTitle": "表情を削除",
       "batchDeleteConfirmMessage": "選択した {{count}} 件の表情を削除しますか？この操作は元に戻せません。",
       "batchDeleteSuccess": "{{count}} 件の表情を削除しました。",
+      "batchEditConflict": "別の場所で表情が変更されたため、一覧を更新しました。表情を選び直してください。",
       "batchActionFailed": "表情を更新できませんでした。"
     },
     "imageLora": {
