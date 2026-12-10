@@ -123,6 +123,21 @@ Set `opts.handlesOwnedSources: true` to exclusively resolve macro-bearing regex 
 
 With this opt-in, stored messages on characters whose extension namespace has `display_owner: true` also remain verbatim for the extension's [display pipeline](../frontend-api/display-resolver.md#ownership).
 
+### Extension-owned preset evaluation
+
+Check `spindle.host.capabilities['owned-preset-evaluation-v1'] >= 1` before importing preset templates in a foreign macro dialect. Register a macro interceptor with `handlesOwnedSources: true` and save `prompt_owner: true` under `preset.metadata[manifest.identifier]`. The host rejects multiple owner claims. If the only owner is unavailable, the host rejects evaluation unless that namespace explicitly sets `prompt_owner_fallback: 'host'`.
+
+Preset blocks and supported preset prompt settings are sent to the owner using `phase: 'prompt'` and the source hints `prompt_source:preset_block` and `prompt_source:preset_setting`. Blocks can be dispatched even when empty or free of macros. Chat history and the dedicated World Info placement markers still use host assembly. Character system instructions, post-history instructions, and the author's note are available in the macro context for the owner to place explicitly. Prompt-target regex and configured message formatting can still affect the assembled request.
+
+| Field | Contents |
+|---|---|
+| `ctx.assemblyId` | Correlates calls for one assembly or preview batch. Token-count probes get a separate ID. |
+| `ctx.env.promptBlock` | Current block's `id`, `name`, `marker`, `role`, `position`, and `depth`, when evaluating a block. |
+| `ctx.env.extra.presetMetadata` | Preset metadata keyed by the owning extension's identifier, containing that extension's namespace. |
+| `ctx.env.extra.activatedWorldInfoEntries` | During assembly, selected entries after activation and budgeting, before native macro expansion. Entries moved to outlet-only placement report position `8`. |
+
+Loom previews, dry runs and token-count probes pass `ctx.commit === false`. Keep extension state changes behind this flag. Spindle's macro write guard rejects host mutations covered by the guard and keeps nested macro resolves in dry mode for owned preset calls. An owner must return a string or a result with a string `text`, including when the intended output is empty.
+
 ## Resolving Macros Programmatically
 
 Resolve `{{macro}}` placeholders in arbitrary text using the full Lumiverse macro engine. Useful for extensions that build their own prompts and want to support the same macro syntax users are familiar with.

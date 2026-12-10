@@ -1,5 +1,6 @@
 import { shieldMessageLiterals } from "./message-literals";
 import { macroInterceptorChain } from "../spindle/macro-interceptor";
+import { getMessageRole } from "../utils/message-role";
 import type { Character } from "../types/character";
 import { getEffectiveCharacterName } from "../types/character";
 import type { Persona } from "../types/persona";
@@ -169,7 +170,26 @@ export function buildEnv(ctx: BuildEnvContext): MacroEnv {
       characterId: character.id,
       preserveMessageSource: macroInterceptorChain.ownsMessageSource(character.extensions, ctx.userId ?? (chat as any).user_id),
       groupFocusedCharacter: buildFocusedCharacterMacroState(focusedCharacter, chat, messages),
-      messages: messages.map((m) => ({ content: m.content, name: m.name, is_user: m.is_user })),
+      messages: messages.map((m) => {
+        const extra = (m.extra ?? {}) as { greeting?: unknown; greeting_index?: unknown; hidden?: unknown };
+        const isGreeting = extra.greeting === true;
+        const greetingIndex =
+          isGreeting && typeof extra.greeting_index === "number"
+            ? extra.greeting_index
+            : undefined;
+        return {
+          id: m.id,
+          role: getMessageRole(m),
+          content: m.content,
+          name: m.name,
+          is_user: m.is_user,
+          is_greeting: isGreeting,
+          ...(greetingIndex !== undefined ? { greeting_index: greetingIndex } : {}),
+          index_in_chat: m.index_in_chat,
+          hidden: extra.hidden === true,
+        };
+      }),
+      authorsNote: (chat.metadata?.authors_note as Record<string, unknown> | null | undefined) ?? null,
       chatCreatedAt: (chat as any).created_at as number | undefined,
       characterTags: Array.isArray((character as any).tags) ? (character as any).tags : [],
       // Idle duration is relative to the most recent character/assistant
@@ -223,6 +243,7 @@ export function cloneEnv(env: MacroEnv): MacroEnv {
     },
     ...(env._chatVarsDirty ? { _chatVarsDirty: true } : {}),
     ...(env.promptBlock ? { promptBlock: { ...env.promptBlock } } : {}),
+    ownedPresetWorldInfoEntries: env.ownedPresetWorldInfoEntries,
     dynamicMacros: { ...env.dynamicMacros },
     _dynamicMacrosLower: env._dynamicMacrosLower
       ? new Map(env._dynamicMacrosLower)
@@ -243,7 +264,8 @@ export async function withPromptBlockContext<T>(
   work: () => T | Promise<T>,
 ): Promise<T> {
   const previous = env.promptBlock;
-  env.promptBlock = { ...block };
+  const { id, name, marker, role, position, depth } = block;
+  env.promptBlock = { id, name, marker, role, position, depth };
 
   // Prompt-variable values are stored by block, but the legacy macro surface
   // ({{var::name}}, {{getvar::name}}, and {{.name}}) reads the flat local map.

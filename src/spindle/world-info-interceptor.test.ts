@@ -322,4 +322,73 @@ describe("world info interceptor runtime placement", () => {
     ]]);
     expect(result.entries[0]?.position).toBe(0);
   });
+
+  test("exposes outlet_name on DTOs and supports outlet_only runtime placement", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    let seenOutletName: string | null | undefined;
+    let seenPlacement: unknown;
+
+    chain.register({
+      extensionId: "first",
+      priority: 10,
+      handler: async (ctx) => {
+        seenOutletName = ctx.entries.find((e) => e.id === "a")?.outlet_name;
+        return {
+          additionalEntries: [{
+            id: "local-outlet",
+            world_book_id: "",
+            comment: "local",
+            disabled: false,
+            constant: true,
+            extensions: {},
+            key: [],
+            keysecondary: [],
+            position: 8,
+            depth: 0,
+            role: null,
+            priority: 100,
+            outlet_name: "slot_a",
+            probability: 100,
+            use_probability: false,
+            content: "local content",
+            automation_id: null,
+            selective: false,
+            selective_logic: 0,
+            group_name: "",
+            group_override: false,
+            group_weight: 100,
+            match_whole_words: false,
+            case_sensitive: false,
+            use_regex: false,
+            prevent_recursion: false,
+            exclude_recursion: false,
+            delay_until_recursion: false,
+            exclude_greeting: false,
+            scan_depth: null,
+            order_value: 100,
+            sticky: 0,
+            cooldown: 0,
+            delay: 0,
+          }],
+          mutated: [{ id: "a", placement: { type: "outlet_only" } }],
+        };
+      },
+    });
+
+    chain.register({
+      extensionId: "second",
+      priority: 20,
+      handler: async (ctx) => {
+        seenPlacement = ctx.entries.find((e) => e.id === "a")?.placement;
+      },
+    });
+
+    const entryA = { ...makeEntry("a"), outlet_name: "pt_lore" };
+    const result = await chain.run([entryA], context);
+
+    expect(seenOutletName).toBe("pt_lore");
+    expect(seenPlacement).toEqual({ type: "outlet_only" });
+    expect(result.placementByEntryId.get("a")).toEqual({ type: "outlet_only" });
+    expect(result.additionalEntries?.[0]?.outlet_name).toBe("slot_a");
+  });
 });

@@ -1165,8 +1165,15 @@ async function runPromptPipeline(opts: {
         assemblyResult = await assemblePromptInWorker(assemblyCtx);
       } catch (err: any) {
         if (opts.signal?.aborted || err?.name === "AbortError") throw err;
-        // The worker preserves this error name; a rejected edit is terminal.
-        if (err?.name === EDIT_AND_SEND_CONTEXT_ERROR_NAME) throw err;
+        // The worker preserves these error names; rejected edits and owned
+        // preset evaluation failures are terminal and must not fall back.
+        if (
+          err?.name === EDIT_AND_SEND_CONTEXT_ERROR_NAME ||
+          err?.name === "PresetPromptOwnerError" ||
+          err?.name === "OwnedMacroResultError"
+        ) {
+          throw err;
+        }
         console.warn(
           "[generate] Prompt assembly worker failed; falling back to in-process assembly:",
           err?.message || err,

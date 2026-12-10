@@ -127,6 +127,8 @@ import {
   type FileTransferWorkerMessage,
 } from "lumiverse-spindle-types";
 import type { DryRunResultDTO, GetBreakdownWorkerMessage, SavedBreakdownDTO } from "./generation-contract";
+import type { MacroInterceptorCtx, MacroInterceptorResult } from "./macro-interceptor";
+import type { WorldInfoInterceptorCtxDTO, WorldInfoInterceptorResultDTO } from "./world-info-interceptor";
 import type { ImageReadBinaryMessage } from "./image-binary-contract";
 import type { CharacterGalleryItemDTO, CharacterGalleryWorkerMessage, ConnectionModelDTO, ConnectionModelsWorkerMessage } from "./gallery-models-contract";
 import type { ActivationPatternsMessage, ActivationPatternsOptions, ActivationPatternsResult } from "./activation-patterns-contract";
@@ -304,6 +306,7 @@ type SharedRpcPermissionScope = {
 
 type MacroInvocationState = {
   commit: boolean;
+  ownedPreset?: boolean;
 };
 
 
@@ -504,6 +507,7 @@ type RuntimeWorkerToHost =
       type: "macro_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | { type: "register_world_info_interceptor"; priority?: number }
   | {
@@ -632,7 +636,7 @@ type RuntimeHostToWorker =
   | OrganizationHostMessage
   | { type: 'context_handler_abort'; requestId: string; reason: string }
   | { type: 'frontend_message'; payload: unknown; userId: string; frontendSessionId?: string }
-  | Exclude<HostToWorker, { type: 'command_invoked' }>
+  | Exclude<HostToWorker, { type: 'command_invoked' | 'macro_interceptor_request' | 'world_info_interceptor_request' }>
   | { type: 'command_invoked'; commandId: string; context: SpindleCommandContextDTO; userId: string; frontendSessionId?: string }
   | {
       type: "rpc_pool_request";
@@ -650,12 +654,12 @@ type RuntimeHostToWorker =
   | {
       type: "macro_interceptor_request";
       requestId: string;
-      ctx: unknown;
+      ctx: MacroInterceptorCtx;
     }
   | {
       type: "world_info_interceptor_request";
       requestId: string;
-      ctx: unknown;
+      ctx: WorldInfoInterceptorCtxDTO;
     }
   | {
       type: "permission_changed";
@@ -740,7 +744,7 @@ interface RuntimeLumiverseVersionInfo {
   branch: string | null;
 }
 
-type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeState" | "desktop" | "generate" | "images" | "regex_scripts" | "version" | "liveActivities" | "uuid"> & {
+type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeState" | "desktop" | "generate" | "images" | "regex_scripts" | "version" | "liveActivities" | "uuid" | "registerMacroInterceptor" | "registerWorldInfoInterceptor"> & {
   readonly uuid: import("./uuid-contract").SpindleUUIDAPI;
   liveActivities: import("./live-activities-contract").SpindleLiveActivitiesAPI;
   chat: SpindleAPI["chat"] & {
@@ -833,88 +837,12 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
     priority?: number
   ): void;
   registerMacroInterceptor(
-    handler: (ctx: {
-      template: string;
-      env: {
-        commit: boolean;
-        names: Record<string, string>;
-        character: Record<string, unknown>;
-        chat: Record<string, unknown>;
-        system: Record<string, unknown>;
-        variables: {
-          local: Record<string, string>;
-          global: Record<string, string>;
-          chat: Record<string, string>;
-        };
-        extra: Record<string, unknown>;
-      };
-      commit: boolean;
-      phase: "prompt" | "display" | "response" | "other";
-      sourceHint?: string;
-      sourceOwner?: { extensionIdentifier: string };
-      userId?: string;
-    }) => Promise<
-      | string
-      | {
-          text: string;
-          touchedVars?: readonly string[];
-          volatile?: boolean;
-        }
-      | void
-    >,
+    handler: (ctx: MacroInterceptorCtx) => Promise<MacroInterceptorResult>,
     priority?: number,
     opts?: { handlesOwnedSources?: boolean }
   ): void;
   registerWorldInfoInterceptor(
-    handler: (ctx: {
-      chatId: string;
-      characterId: string;
-      userId?: string;
-      entries: ReadonlyArray<{
-        id: string;
-        world_book_id: string;
-        comment: string;
-        disabled: boolean;
-        constant: boolean;
-        extensions: Readonly<Record<string, unknown>>;
-        key: readonly string[];
-        keysecondary: readonly string[];
-        position: number;
-        depth: number;
-        priority: number;
-        probability: number;
-        use_probability: boolean;
-        content: string;
-        automation_id: string | null;
-        selective: boolean;
-        selective_logic: number;
-        match_whole_words: boolean;
-        case_sensitive: boolean;
-        use_regex: boolean;
-        prevent_recursion: boolean;
-        exclude_recursion: boolean;
-        delay_until_recursion: boolean;
-        scan_depth: number | null;
-        order_value: number;
-      }>;
-      messages: ReadonlyArray<{
-        id: string;
-        role: "system" | "user" | "assistant";
-        content: string;
-        is_user: boolean;
-        is_greeting: boolean;
-        greeting_index?: number;
-        swipe_id: number;
-        index_in_chat: number;
-      }>;
-      chatTurn: number;
-      chatMetadata: Readonly<Record<string, unknown>>;
-    }) => Promise<{
-      disabled?: readonly string[];
-      enabled?: readonly string[];
-      forced?: readonly string[];
-      mutated?: ReadonlyArray<{ id: string; content?: string }>;
-    } | void>,
+    handler: (ctx: WorldInfoInterceptorCtxDTO) => Promise<WorldInfoInterceptorResultDTO | void>,
     priority?: number
   ): void;
   presets: {
@@ -1149,10 +1077,10 @@ let messageContentProcessorFn:
   | ((ctx: unknown) => Promise<unknown>)
   | null = null;
 let macroInterceptorFn:
-  | ((ctx: unknown) => Promise<unknown>)
+  | Parameters<RuntimeSpindleAPI["registerMacroInterceptor"]>[0]
   | null = null;
 let worldInfoInterceptorFn:
-  | ((ctx: unknown) => Promise<unknown>)
+  | Parameters<RuntimeSpindleAPI["registerWorldInfoInterceptor"]>[0]
   | null = null;
 let oauthCallbackHandler:
   | ((params: Record<string, string>) => Promise<{ html?: string } | void>)
@@ -1172,7 +1100,7 @@ const sharedRpcHandlers = new Map<
 >();
 const grantedPermissions = new Set<string>();
 const extensionMacroHandlers = new Map<string, (ctx: unknown) => unknown | Promise<unknown>>();
-const macroInvocationStack: MacroInvocationState[] = [];
+const macroInvocationScope = new AsyncLocalStorage<MacroInvocationState>();
 const sharedRpcPermissionScope = new AsyncLocalStorage<SharedRpcPermissionScope | undefined>();
 
 function isLocalRuntimeEvent(event: string): boolean {
@@ -1291,12 +1219,8 @@ function createBackendProcessHandle(info: BackendProcessInfo): {
   };
 }
 
-function getActiveMacroInvocation(): MacroInvocationState | null {
-  return macroInvocationStack.length > 0 ? macroInvocationStack[macroInvocationStack.length - 1]! : null;
-}
-
 function assertMutationAllowed(operation: string): void {
-  if (getActiveMacroInvocation()?.commit === false) {
+  if (macroInvocationScope.getStore()?.commit === false) {
     throw new Error(`${operation} is not allowed during non-committing macro resolution`);
   }
 }
@@ -4215,7 +4139,10 @@ const spindleApi: RuntimeSpindleAPI = {
       options?: { chatId?: string; characterId?: string; userId?: string; commit?: boolean },
     ): Promise<{ text: string; diagnostics: Array<{ message: string; offset: number; length: number }> }> {
       const requestId = uuidv4();
-      const commit = options?.commit ?? getActiveMacroInvocation()?.commit ?? true;
+      const scope = macroInvocationScope.getStore();
+      const commit = scope?.ownedPreset && !scope.commit
+        ? false
+        : options?.commit ?? scope?.commit ?? true;
       const result = await request({
         type: "macros_resolve",
         requestId,
@@ -4308,13 +4235,13 @@ const spindleApi: RuntimeSpindleAPI = {
 
   registerMacroInterceptor(handler, priority?, opts?: { handlesOwnedSources?: boolean }): void {
     assertMutationAllowed("spindle.registerMacroInterceptor()");
-    macroInterceptorFn = handler as (ctx: unknown) => Promise<unknown>;
+    macroInterceptorFn = handler;
     post({ type: "register_macro_interceptor", priority, handlesOwnedSources: opts?.handlesOwnedSources });
   },
 
   registerWorldInfoInterceptor(handler, priority?): void {
     assertMutationAllowed("spindle.registerWorldInfoInterceptor()");
-    worldInfoInterceptorFn = handler as (ctx: unknown) => Promise<unknown>;
+    worldInfoInterceptorFn = handler;
     post({ type: "register_world_info_interceptor", priority });
   },
 
@@ -4774,8 +4701,10 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
         }
 
         try {
-          macroInvocationStack.push({ commit: payload.context?.commit !== false });
-          const value = await Promise.resolve(handler(payload.context ?? {}));
+          const value = await macroInvocationScope.run(
+            { commit: payload.context?.commit !== false },
+            () => handler(payload.context ?? {}),
+          );
           post({
             type: "macro_result",
             requestId,
@@ -4787,8 +4716,6 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
             requestId,
             error: err?.message || "Macro execution failed",
           });
-        } finally {
-          macroInvocationStack.pop();
         }
         break;
       }
@@ -4966,26 +4893,38 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
     }
 
     case "macro_interceptor_request": {
-      if (macroInterceptorFn) {
+      const handler = macroInterceptorFn;
+      if (handler) {
         try {
-          const result = await macroInterceptorFn(msg.ctx);
+          const ctx = msg.ctx;
+          const result = ctx.sourceOwner && ctx.assemblyId
+            ? await macroInvocationScope.run({ commit: ctx.commit, ownedPreset: true }, () => handler(ctx))
+            : await handler(ctx);
           post({
             type: "macro_interceptor_result",
             requestId: msg.requestId,
             result,
           });
-        } catch (err: any) {
+        } catch (err) {
+          const errMessage = err instanceof Error ? err.message : String(err);
           post({
             type: "log",
             level: "error",
-            message: `Macro interceptor error: ${err.message}`,
+            message: `Macro interceptor error: ${errMessage}`,
           });
           post({
             type: "macro_interceptor_result",
             requestId: msg.requestId,
             result: undefined,
+            error: errMessage,
           });
         }
+      } else {
+        post({
+          type: "macro_interceptor_result",
+          requestId: msg.requestId,
+          result: undefined,
+        });
       }
       break;
     }

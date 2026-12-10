@@ -1,4 +1,6 @@
 import type { MacroEnv } from "../macros/types";
+import type { Preset } from "../types/preset";
+import { isExtensionPresetMetadataNamespace } from "./preset-metadata-context";
 
 export type MacroInterceptorPhase =
   | "prompt"
@@ -17,6 +19,7 @@ export interface MacroInterceptorEnv {
     readonly global: Record<string, string>;
     readonly chat: Record<string, string>;
   };
+  readonly promptBlock?: MacroEnv["promptBlock"];
   readonly dynamicMacros: Record<string, string>;
   readonly extra: Record<string, unknown>;
 }
@@ -28,6 +31,7 @@ export interface MacroInterceptorCtx {
   readonly phase: MacroInterceptorPhase;
   readonly sourceHint?: string;
   readonly sourceOwner?: { readonly extensionIdentifier: string };
+  readonly assemblyId?: string;
   readonly userId?: string;
 }
 
@@ -78,12 +82,25 @@ class MacroInterceptorChain {
       && extensions[h.extensionIdentifier]?.display_owner === true);
   }
 
+  hasOwnedSourceHandler(extensionIdentifier: string, userId: string | undefined): boolean {
+    return this.handlers.some((h) => h.handlesOwnedSources
+      && h.extensionIdentifier === extensionIdentifier
+      && (!h.userId || h.userId === userId));
+  }
+
   async runOwned(ctx: MacroInterceptorCtx): Promise<MacroInterceptorRunResult | undefined> {
     const handler = this.handlers.find((h) => h.handlesOwnedSources
       && h.extensionIdentifier === ctx.sourceOwner?.extensionIdentifier
       && (!h.userId || h.userId === ctx.userId));
     if (!handler) return undefined;
-    const result = await handler.handler(ctx);
+    let result: MacroInterceptorResult;
+    try {
+      result = await handler.handler(ctx);
+    } catch (err) {
+      if (err instanceof OwnedMacroResultError) throw err;
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new OwnedMacroResultError(handler.extensionIdentifier!, detail);
+    }
     if (typeof result === "string") {
       return { text: result, touchedVars: [], volatile: false, opaque: true };
     }
@@ -138,10 +155,69 @@ class MacroInterceptorChain {
 }
 
 export class OwnedMacroResultError extends Error {
-  constructor(identifier: string) {
-    super(`Macro source owner ${identifier} returned no result`);
+  readonly extensionIdentifier: string;
+  constructor(identifier: string, detail?: string) {
+    super(detail
+      ? `Macro source owner ${identifier} failed: ${detail}`
+      : `Macro source owner ${identifier} returned no result`);
     this.name = "OwnedMacroResultError";
+    this.extensionIdentifier = identifier;
   }
+}
+
+export class PresetPromptOwnerError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "PresetPromptOwnerError";
+  }
+}
+
+export interface PresetPromptOwner {
+  readonly extensionIdentifier: string;
+}
+
+/**
+ * Resolve the extension claiming `prompt_owner: true` under its own
+ * `preset.metadata[<extId>]` namespace. Mirrors character `display_owner`
+ * opt-in, failing loudly on ambiguous multi-owner metadata or an inactive
+ * owner unless `prompt_owner_fallback: "host"` is explicitly configured.
+ */
+export function resolvePresetSourceOwner(
+  preset: Pick<Preset, "metadata"> | null | undefined,
+  userId: string | undefined,
+): PresetPromptOwner | null {
+  const metadata = preset?.metadata;
+  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)) {
+    return null;
+  }
+
+  const claims: Array<{ extensionIdentifier: string; fallback: unknown }> = [];
+  for (const [key, value] of Object.entries(metadata)) {
+    if (!isExtensionPresetMetadataNamespace(key)) continue;
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const ns = value as Record<string, unknown>;
+    if (ns.prompt_owner === true) {
+      claims.push({ extensionIdentifier: key, fallback: ns.prompt_owner_fallback });
+    }
+  }
+
+  if (claims.length === 0) return null;
+  if (claims.length > 1) {
+    const ids = claims.map((c) => c.extensionIdentifier).join(", ");
+    throw new PresetPromptOwnerError(
+      `Preset declares multiple prompt owners (${ids}); only one extension may claim prompt_owner`,
+    );
+  }
+
+  const [{ extensionIdentifier, fallback }] = claims;
+  if (macroInterceptorChain.hasOwnedSourceHandler(extensionIdentifier, userId)) {
+    return { extensionIdentifier };
+  }
+  if (fallback === "host") return null;
+
+  throw new PresetPromptOwnerError(
+    `Preset requires extension "${extensionIdentifier}" to evaluate prompts, but it is not active or has not enabled owned source handling`,
+  );
 }
 
 export const macroInterceptorChain = new MacroInterceptorChain();

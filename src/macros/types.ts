@@ -1,3 +1,6 @@
+import type { WorldBookEntry } from "../types/world-book";
+import type { BookSource } from "../services/world-info-sources.service";
+
 // ============================================================================
 // TOKEN TYPES
 // ============================================================================
@@ -238,13 +241,22 @@ export interface MacroEnv {
    *  macro expansion (e.g. nested {{evalm}} / recursive custom macros) rather
    *  than holding the event loop until the 5-pass loop converges. */
   signal?: AbortSignal;
+  /** Snapshot sent only to the extension evaluating the owned preset. */
+  ownedPresetWorldInfoEntries?: readonly OwnedPresetWorldInfoEntry[];
   extra: Record<string, any>;
 }
+
+type OwnedPresetWorldInfoEntry = Pick<WorldBookEntry,
+  "id" | "uid" | "world_book_id" | "comment" | "content" | "position" | "depth" |
+  "role" | "priority" | "order_value" | "outlet_name" | "constant" | "extensions"
+> & { book_source: BookSource | null };
 
 /** Read-only placement configuration for the preset block currently rendering. */
 export interface PromptBlockMacroContext {
   /** Stable block identity used to resolve block-scoped prompt variables. */
   id?: string;
+  name?: string;
+  marker?: string | null;
   role: string;
   position: string;
   depth: number;

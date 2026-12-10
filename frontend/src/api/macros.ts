@@ -4,6 +4,7 @@ import type { PromptBlock, PromptVariableValues } from '@/lib/loom/types'
 
 export interface MacroResolveRequest {
   template: string
+  preset_id?: string
   chat_id?: string
   character_id?: string
   persona_id?: string
@@ -46,6 +47,7 @@ export interface MacroBatchResolveRequest {
   message_id?: string
   swipe_index?: number
   use_message_preset?: boolean
+  preset_id?: string
   templates: Record<string, string>
   chat_id?: string
   character_id?: string

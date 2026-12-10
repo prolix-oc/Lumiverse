@@ -562,6 +562,7 @@ type RuntimeWorkerToHost =
       type: "macro_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | { type: "register_world_info_interceptor"; priority?: number }
   | {
@@ -666,7 +667,7 @@ type RuntimeHostToWorker =
   | OrganizationHostMessage
   | { type: 'context_handler_abort'; requestId: string; reason: string }
   | { type: 'frontend_message'; payload: unknown; userId: string; frontendSessionId?: string }
-  | HostToWorker
+  | Exclude<HostToWorker, { type: "macro_interceptor_request" | "world_info_interceptor_request" }>
   | {
       type: "rpc_pool_request";
       requestId: string;
@@ -1432,6 +1433,7 @@ export class WorkerHost {
           "desktop-capture-displays-v1": 1,
           "desktop-capture-approval-status-v1": 1,
           [NATIVE_RUNNER_CAPABILITY]: 1,
+          "owned-preset-evaluation-v1": 1,
         }),
         extensionInstallationId: this.extensionId,
       },
@@ -2132,7 +2134,11 @@ export class WorkerHost {
         this.handleRegisterMacroInterceptor(msg.priority, (msg as { handlesOwnedSources?: boolean }).handlesOwnedSources);
         break;
       case "macro_interceptor_result":
-        this.resolveRequest(msg.requestId, msg.result);
+        if ("error" in msg && typeof msg.error === "string") {
+          this.rejectRequest(msg.requestId, new Error(msg.error));
+        } else {
+          this.resolveRequest(msg.requestId, msg.result);
+        }
         break;
       case "register_world_info_interceptor":
         this.handleRegisterWorldInfoInterceptor(msg.priority);
@@ -4919,19 +4925,17 @@ export class WorkerHost {
       handler: async (ctx: MacroInterceptorCtx) => {
         const requestId = uuidv4();
 
-        this.postToWorker({
-          type: "macro_interceptor_request",
-          requestId,
-          ctx,
-        });
-
         return new Promise<MacroInterceptorResult | void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
             console.warn(
               `[Spindle] Macro interceptor from ${this.manifest.identifier} timed out after 10s; skipping`
             );
-            resolve(undefined);
+            if (ctx.sourceOwner) {
+              reject(new Error(`Macro interceptor from ${this.manifest.identifier} timed out after 10s`));
+            } else {
+              resolve(undefined);
+            }
           }, 10_000);
 
           this.pendingRequests.set(requestId, {
@@ -4943,6 +4947,12 @@ export class WorkerHost {
               clearTimeout(timeout);
               reject(err);
             },
+          });
+
+          this.postToWorker({
+            type: "macro_interceptor_request",
+            requestId,
+            ctx,
           });
         });
       },

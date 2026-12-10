@@ -90,7 +90,12 @@ import { getMessageRole } from "../utils/message-role";
 import {
   worldInfoInterceptorChain,
   type WorldInfoInterceptorPlacementDTO,
+  type WorldInfoRuntimePlacementDTO,
 } from "../spindle/world-info-interceptor";
+import {
+  resolvePresetSourceOwner,
+  type PresetPromptOwner,
+} from "../spindle/macro-interceptor";
 import { buildWorldInfoCaptureMap } from "../spindle/world-info-capture";
 import {
   getSourceMessageMetadata,
@@ -219,6 +224,22 @@ const CONTEXT_ANCHOR_PROTECTED_KEY = "__contextAnchorProtected";
 const PRESERVE_DISPLAY_REASONING_DELIMS_KEY =
   "__preserveDisplayReasoningDelimiters";
 const CONTINUE_NUDGE_KEY = "__continueNudge";
+const OPAQUE_MACRO_OUTPUT_KEY = "__opaqueMacroOutput";
+
+function markAsOpaqueMacroOutput(msg: LlmMessage): LlmMessage {
+  (msg as any)[OPAQUE_MACRO_OUTPUT_KEY] = true;
+  return msg;
+}
+
+export function isOpaqueMacroOutputMessage(msg: LlmMessage): boolean {
+  return (msg as any)[OPAQUE_MACRO_OUTPUT_KEY] === true;
+}
+
+function clearOpaqueMacroOutput(msg: LlmMessage): void {
+  if (OPAQUE_MACRO_OUTPUT_KEY in (msg as any)) {
+    delete (msg as any)[OPAQUE_MACRO_OUTPUT_KEY];
+  }
+}
 
 function markAsChatHistory(
   msg: LlmMessage,
@@ -384,6 +405,7 @@ export function insertBlocksIntoTaggedHistory(
     Pick<LlmMessage, "role" | "content"> & {
       depth: number;
       worldInfo?: boolean;
+      opaque?: boolean;
     }
   >,
 ): void {
@@ -402,6 +424,7 @@ export function insertBlocksIntoTaggedHistory(
       content: block.content,
     });
     if (block.worldInfo) markAsWorldInfoEntry(messages[insertAt]);
+    if (block.opaque) markAsOpaqueMacroOutput(messages[insertAt]);
   }
 }
 
@@ -417,13 +440,13 @@ export function buildRuntimeWorldInfoChatPlacements(
   entries: readonly WorldBookEntry[],
   placementByEntryId: ReadonlyMap<
     string,
-    WorldInfoInterceptorPlacementDTO
+    WorldInfoRuntimePlacementDTO
   >,
 ): RuntimeWorldInfoChatPlacementEntry[] {
   const placed: RuntimeWorldInfoChatPlacementEntry[] = [];
   for (const entry of entries) {
     const placement = placementByEntryId.get(entry.id);
-    if (!placement) continue;
+    if (!placement || placement.type !== "chat_depth") continue;
     placed.push({
       id: entry.id,
       content: entry.content,
@@ -849,6 +872,7 @@ async function applyPromptRegexScriptsBeforeClipping(
     const depth = chatHistoryDepth.get(i);
 
     if (typeof msg.content === "string") {
+      const mutationInfo = { modified: false, modifiedByUnowned: false };
       result[i] = {
         ...msg,
         content: await regexScriptsSvc.applyRegexScripts(
@@ -858,11 +882,13 @@ async function applyPromptRegexScriptsBeforeClipping(
           depth,
           macroEnv,
           undefined,
-          regexOptionsFor(i, msg),
+          { ...regexOptionsFor(i, msg), outMutationInfo: mutationInfo },
         ),
       };
       if (isChatHistoryMessage(msg)) markAsChatHistory(result[i]);
+      if (mutationInfo.modifiedByUnowned) clearOpaqueMacroOutput(result[i]);
     } else if (Array.isArray(msg.content)) {
+      const mutationInfo = { modified: false, modifiedByUnowned: false };
       const resolvedParts = await Promise.all(
         msg.content.map(async (part: any) =>
           part.type === "text"
@@ -875,7 +901,7 @@ async function applyPromptRegexScriptsBeforeClipping(
                   depth,
                   macroEnv,
                   undefined,
-                  regexOptionsFor(i, msg),
+                  { ...regexOptionsFor(i, msg), outMutationInfo: mutationInfo },
                 ),
               }
             : part,
@@ -883,6 +909,7 @@ async function applyPromptRegexScriptsBeforeClipping(
       );
       result[i] = { ...msg, content: resolvedParts };
       if (isChatHistoryMessage(msg)) markAsChatHistory(result[i]);
+      if (mutationInfo.modifiedByUnowned) clearOpaqueMacroOutput(result[i]);
     }
   }
 }
@@ -960,6 +987,7 @@ export async function resolvePromptMacrosAfterRegexPass(
   for (let i = 0; i < result.length; i++) {
     const msg = result[i];
     if ((msg as any)[CORTEX_HISTORY_SUMMARY_KEY]) continue;
+    if (isOpaqueMacroOutputMessage(msg)) continue;
     if (typeof msg.content === "string") {
       if (!msg.content.includes("{{") && !msg.content.includes("<")) continue;
       const resolved = await withJsonBlocksProtected(msg.content, macroEnv, async (protectedContent) =>
@@ -1490,13 +1518,46 @@ export async function resolveRegenFeedbackPrompt(
   return resolved.split(guard).join(regenInput);
 }
 
+async function evaluatePresetPromptSource(
+  content: string,
+  macroEnv: MacroEnv,
+  sourceHint = "prompt_source:preset_setting",
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
+): Promise<string> {
+  if (presetOwner) {
+    return (await evaluateForPromptAssembly(content, macroEnv, {
+      phase: "prompt",
+      sourceHint,
+      sourceOwner: { extensionIdentifier: presetOwner.extensionIdentifier },
+      alwaysDispatchOwned: true,
+      assemblyId,
+    })).text;
+  }
+  return evaluateHostPromptSource(content, macroEnv, sourceHint);
+}
+
 async function evaluatePromptBlockContent(
   content: string,
   macroEnv: MacroEnv,
-  block: Pick<PromptBlock, "id" | "role" | "position" | "depth">,
+  block: Pick<PromptBlock, "id" | "role" | "position" | "depth"> & {
+    name?: string;
+    marker?: string | null;
+  },
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
 ): Promise<string> {
-  return withPromptBlockContext(macroEnv, block, async () =>
-    evaluateHostPromptSource(content, macroEnv, "prompt_source:preset_block"),
+  return withPromptBlockContext(
+    macroEnv,
+    block,
+    async () =>
+      evaluatePresetPromptSource(
+        content,
+        macroEnv,
+        "prompt_source:preset_block",
+        presetOwner,
+        assemblyId,
+      ),
   );
 }
 
@@ -1510,14 +1571,25 @@ const WI_MARKER_MACRO_RE = /\{\{\s*wi_?marker\s*(?:\}\}|::)/i;
 export async function evaluatePromptBlockTokenCountContent(
   content: string,
   macroEnv: MacroEnv,
-  block: Pick<PromptBlock, "id" | "role" | "position" | "depth">,
+  block: Pick<PromptBlock, "id" | "role" | "position" | "depth"> & {
+    name?: string;
+    marker?: string | null;
+  },
+  presetOwner?: PresetPromptOwner | null,
 ): Promise<string | undefined> {
   if (!WI_MARKER_MACRO_RE.test(content)) return undefined;
 
   const tokenCountEnv = cloneEnv(macroEnv);
   tokenCountEnv.commit = false;
   tokenCountEnv.extra.worldInfoAtMarker = "";
-  return evaluatePromptBlockContent(content, tokenCountEnv, block);
+  const tokenCountAssemblyId = presetOwner ? crypto.randomUUID() : undefined;
+  return evaluatePromptBlockContent(
+    content,
+    tokenCountEnv,
+    block,
+    presetOwner,
+    tokenCountAssemblyId,
+  );
 }
 
 export function attributeExpandedMarkerWorldInfoTokens(
@@ -1646,6 +1718,7 @@ function detectPromptContentPlacements(
   blocks: PromptBlock[],
   generationType: GenerationType,
   characterTags: string[],
+  skipNativeMacroScan = false,
 ): { memory: boolean; databank: boolean; systemPrompt: boolean; postHistoryInstructions: boolean } {
   const usage = { memory: false, databank: false, systemPrompt: false, postHistoryInstructions: false };
   for (const block of blocks) {
@@ -1653,6 +1726,7 @@ function detectPromptContentPlacements(
     // This lets presets suppress a card field without fallback re-injecting it.
     if (block.marker === "system_prompt") usage.systemPrompt = true;
     if (block.marker === "post_history_instructions") usage.postHistoryInstructions = true;
+    if (skipNativeMacroScan) continue;
     if (!block.enabled || !block.content) continue;
     if (block.injectionTrigger?.length && !block.injectionTrigger.includes(generationType)) continue;
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, characterTags)) continue;
@@ -1750,6 +1824,7 @@ interface PendingAppend {
   attributesWorldInfoMarkerTokens?: boolean;
   blockName: string;
   blockId: string;
+  opaque?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1996,6 +2071,11 @@ export async function assemblePrompt(
   } else {
     preset = prefetchedPreset;
   }
+
+  const presetOwner = ctx.worldInfoQuery
+    ? null
+    : resolvePresetSourceOwner(preset, ctx.userId);
+  const assemblyId = presetOwner ? crypto.randomUUID() : undefined;
 
   // Extract Loom structures from preset
   const blocks: PromptBlock[] = (preset?.prompt_order ?? []).map(
@@ -2479,18 +2559,28 @@ export async function assemblePrompt(
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
+  const outletOnlyPlacementIds = new Set<string>();
+  for (const entry of mergedWorldInfo.activatedEntries) {
+    if (interception.placementByEntryId.get(entry.id)?.type === "outlet_only") {
+      outletOnlyPlacementIds.add(entry.id);
+    }
+  }
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
     interception.insertionOrderByEntryId,
     ctx.worldInfoQuery ? new Set<string>() : runtimePlacementIds,
   );
+  const excludedFromCacheIds =
+    runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
+      ? null
+      : new Set<string>([...runtimePlacementIds, ...outletOnlyPlacementIds]);
   const wiCache =
-    runtimePlacementIds.size === 0 && outputWorldInfo === mergedWorldInfo.activatedEntries
+    excludedFromCacheIds === null && outputWorldInfo === mergedWorldInfo.activatedEntries
       ? mergedWorldInfo.cache
       : materializeWorldInfoCache(
-          runtimePlacementIds.size === 0
+          excludedFromCacheIds === null
             ? outputWorldInfo
-            : outputWorldInfo.filter((entry) => !runtimePlacementIds.has(entry.id)),
+            : outputWorldInfo.filter((entry) => !excludedFromCacheIds.has(entry.id)),
         );
   wiResult.activatedEntries = mergedWorldInfo.activatedEntries;
   const activatedWorldInfo = mergedWorldInfo.activatedWorldInfo;
@@ -2667,6 +2757,22 @@ export async function assemblePrompt(
   }
   macroEnv.extra.promptActivation = promptActivation;
   macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
+  macroEnv.ownedPresetWorldInfoEntries = presetOwner ? outputWorldInfo.map((entry) => ({
+    id: entry.id,
+    uid: entry.uid,
+    world_book_id: entry.world_book_id,
+    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
+    comment: entry.comment,
+    content: entry.content,
+    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
+    depth: entry.depth,
+    role: entry.role,
+    priority: entry.priority,
+    order_value: entry.order_value,
+    outlet_name: entry.outlet_name,
+    constant: entry.constant,
+    extensions: entry.extensions ?? {},
+  })) : undefined;
 
   // Prompt variables — resolve creator-defined schemas + end-user overrides and
   // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
@@ -2765,7 +2871,8 @@ export async function assemblePrompt(
       const size = counter?.count(content) ?? 0;
       if (tokens + size > limit) break;
       tokens += size;
-      const role = interception.placementByEntryId.get(entry.id)?.role ?? entry.role;
+      const entryPlacement = interception.placementByEntryId.get(entry.id);
+      const role = entryPlacement?.type === "chat_depth" ? entryPlacement.role : entry.role;
       resolved.push({ content, role: role === "assistant" || role === "user" ? role : "system" });
     }
     return { messages: resolved, breakdown: [], parameters, activatedWorldInfo };
@@ -2789,6 +2896,8 @@ export async function assemblePrompt(
       ctx,
       macroEnv,
       reasoningVal,
+      presetOwner,
+      assemblyId,
     );
   }
 
@@ -2903,6 +3012,7 @@ export async function assemblePrompt(
     effectiveBlocks,
     ctx.generationType,
     focusedCharacter.tags,
+    presetOwner !== null,
   );
 
   // ---- Resolve #mentions in user messages ----
@@ -3064,6 +3174,7 @@ export async function assemblePrompt(
     blockId: string;
     marker?: string;
     worldInfo?: boolean;
+    opaque?: boolean;
   }[] = [];
   let chatHistoryInserted = false;
   let chatHistoryCount = 0;
@@ -3076,7 +3187,7 @@ export async function assemblePrompt(
   // Older presets have no character-instruction slots. Keep populated card
   // fields useful by default while allowing explicit markers/macros to place
   // them (or disabled markers to suppress them).
-  if (!hasSystemPromptPlacement && effectiveCharacter.system_prompt) {
+  if (!presetOwner && !hasSystemPromptPlacement && effectiveCharacter.system_prompt) {
     const resolved = normalizePromptBlockText(await evaluateHostPromptSource(
       "{{system}}", macroEnv, "prompt_source:character_wrapper",
     ));
@@ -3202,15 +3313,23 @@ export async function assemblePrompt(
           chat.metadata?.group === true,
         );
         if (newChatPrompt) {
-          const resolved = await evaluateHostPromptSource(newChatPrompt, macroEnv);
+          const resolved = await evaluatePresetPromptSource(
+            newChatPrompt,
+            macroEnv,
+            "prompt_source:preset_setting",
+            presetOwner,
+            assemblyId,
+          );
           const trimmed = resolved.trim();
           if (trimmed && !isDecorativeNewChatSeparator(trimmed)) {
-            result.push({ role: "system", content: trimmed });
+            const msg: LlmMessage = { role: "system", content: presetOwner ? resolved : trimmed };
+            if (presetOwner) markAsOpaqueMacroOutput(msg);
+            result.push(msg);
             breakdown.push({
               type: "separator",
               name: newChatPromptLabel,
               role: "system",
-              content: trimmed,
+              content: presetOwner ? resolved : trimmed,
             });
           }
         }
@@ -3563,16 +3682,27 @@ export async function assemblePrompt(
       continue;
     }
 
-    // Structural markers → resolve via macro
+    // Structural markers → resolve via macro (or verbatim owner dispatch)
     if (
       block.marker &&
       STRUCTURAL_MARKERS.has(block.marker) &&
       MARKER_TO_MACRO[block.marker]
     ) {
-      const macro = MARKER_TO_MACRO[block.marker];
-      const resolved = normalizePromptBlockText(
-        await evaluatePromptBlockContent(macro, macroEnv, block),
+      const template = presetOwner
+        ? block.content || ""
+        : MARKER_TO_MACRO[block.marker];
+      const rawResolved = await evaluatePromptBlockContent(
+        template,
+        macroEnv,
+        block,
+        presetOwner,
+        assemblyId,
       );
+      const resolved = presetOwner
+        ? rawResolved.trim().length > 0
+          ? rawResolved
+          : ""
+        : normalizePromptBlockText(rawResolved);
       if (resolved) {
         const role = (block.role || "system") as LlmMessage["role"];
         if (block.position === "in_history") {
@@ -3583,9 +3713,12 @@ export async function assemblePrompt(
             blockName: block.name,
             blockId: block.id,
             marker: block.marker,
+            opaque: presetOwner !== null,
           });
         } else {
-          result.push({ role, content: resolved });
+          const message: LlmMessage = { role, content: resolved };
+          if (presetOwner) markAsOpaqueMacroOutput(message);
+          result.push(message);
           breakdown.push({
             type: "block",
             name: block.name,
@@ -3605,12 +3738,15 @@ export async function assemblePrompt(
       content,
       macroEnv,
       block,
+      presetOwner,
     );
     delete macroEnv.extra._worldInfoAtMarkerMacroUsed;
     const rawResolved = await evaluatePromptBlockContent(
       content,
       macroEnv,
       block,
+      presetOwner,
+      assemblyId,
     );
     const attributesWorldInfoMarkerTokens =
       macroEnv.extra._worldInfoAtMarkerMacroUsed === true
@@ -3632,16 +3768,25 @@ export async function assemblePrompt(
           attributesWorldInfoMarkerTokens,
           blockName: block.name,
           blockId: block.id,
+          opaque: presetOwner !== null,
         });
       }
       continue;
     }
 
-    const resolved = normalizePromptBlockText(rawResolved);
+    const resolved = presetOwner
+      ? rawResolved.trim().length > 0
+        ? rawResolved
+        : ""
+      : normalizePromptBlockText(rawResolved);
     const tokenCountContent = !attributesWorldInfoMarkerTokens
       || rawTokenCountContent === undefined
       ? undefined
-      : normalizePromptBlockText(rawTokenCountContent);
+      : presetOwner
+        ? rawTokenCountContent.trim().length > 0
+          ? rawTokenCountContent
+          : ""
+        : normalizePromptBlockText(rawTokenCountContent);
     if (resolved) {
       const role: LlmMessage["role"] =
         (block.role as LlmMessage["role"]) || "system";
@@ -3658,9 +3803,12 @@ export async function assemblePrompt(
           blockName: block.name,
           blockId: block.id,
           marker: block.marker ?? undefined,
+          opaque: presetOwner !== null,
         });
       } else {
-        result.push({ role, content: resolved });
+        const message: LlmMessage = { role, content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(message);
+        result.push(message);
         breakdown.push({
           type: "block",
           name: block.name,
@@ -3683,7 +3831,7 @@ export async function assemblePrompt(
 
   // ---- Post-history instructions ----
   phaseStartedAt = performance.now();
-  if (!hasPostHistoryInstructionsPlacement && effectiveCharacter.post_history_instructions) {
+  if (!presetOwner && !hasPostHistoryInstructionsPlacement && effectiveCharacter.post_history_instructions) {
     const resolved = (await evaluateHostPromptSource(
       "{{charPostHistoryInstructions}}",
       macroEnv,
@@ -3852,7 +4000,7 @@ export async function assemblePrompt(
 
   // ---- Author's Note injection ----
   const authorsNote: AuthorsNote | null = chat.metadata?.authors_note ?? null;
-  if (authorsNote && authorsNote.content) {
+  if (!presetOwner && authorsNote && authorsNote.content) {
     const resolvedAN = (
       await evaluateForPromptAssembly(authorsNote.content, macroEnv)
     ).text;
@@ -3997,9 +4145,17 @@ export async function assemblePrompt(
   ) {
     const nudge = promptBehavior.continueNudge;
     if (nudge) {
-      const resolved = await evaluateHostPromptSource(nudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        nudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push(markAsContinueNudge({ role: "system", content: resolved }));
+        const msg = markAsContinueNudge({ role: "system", content: resolved });
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Continue Nudge",
@@ -4019,7 +4175,13 @@ export async function assemblePrompt(
         : "";
     let resolved = "";
     if (prompt) {
-      resolved = await evaluateHostPromptSource(prompt, macroEnv);
+      resolved = await evaluatePresetPromptSource(
+        prompt,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
     }
     if (userInput) {
       resolved = resolved ? `${resolved}\n\n${userInput}` : userInput;
@@ -4032,7 +4194,9 @@ export async function assemblePrompt(
       const role = completionSettings.continuePrefill === true
         ? "system"
         : "user";
-      result.push({ role, content: resolved });
+      const msg: LlmMessage = { role, content: resolved };
+      if (presetOwner && prompt) markAsOpaqueMacroOutput(msg);
+      result.push(msg);
       breakdown.push({
         type: "utility",
         name: "Impersonation Prompt",
@@ -4050,12 +4214,17 @@ export async function assemblePrompt(
       typeof last.content === "string" &&
       !last.content.trim()
     ) {
-      const resolved = await evaluateHostPromptSource(
+      const resolved = await evaluatePresetPromptSource(
         promptBehavior.sendIfEmpty,
         macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
       );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Send If Empty",
@@ -4079,9 +4248,17 @@ export async function assemblePrompt(
   ) {
     const nudge = promptBehavior.emptySendNudge;
     if (nudge) {
-      const resolved = await evaluateHostPromptSource(nudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        nudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Empty Send Nudge",
@@ -4107,9 +4284,17 @@ export async function assemblePrompt(
   ) {
     const groupNudge = promptBehavior.groupNudge;
     if (groupNudge) {
-      const resolved = await evaluateHostPromptSource(groupNudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        groupNudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Group Nudge",
@@ -4125,6 +4310,7 @@ export async function assemblePrompt(
   // assistant prefill would make the provider continue that text instead, while
   // the response still gets appended to the original chat message.
   const prefillParts: string[] = [];
+  let hasOwnedPrefill = false;
   let assistantReasoningPrefill: string | undefined;
   const impersonationPrefillEnabled =
     ctx.generationType !== "impersonate" ||
@@ -4160,8 +4346,17 @@ export async function assemblePrompt(
         ? completionSettings.assistantImpersonation
         : completionSettings.assistantPrefill;
   if (csPrefill) {
-    const resolvedPrefill = await evaluateHostPromptSource(csPrefill, macroEnv);
-    if (resolvedPrefill) prefillParts.push(resolvedPrefill);
+    const resolvedPrefill = await evaluatePresetPromptSource(
+      csPrefill,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
+    if (resolvedPrefill) {
+      prefillParts.push(resolvedPrefill);
+      if (presetOwner) hasOwnedPrefill = true;
+    }
   }
 
   // Moonshot/Kimi Partial Mode and DeepSeek Chat Prefix Completion can continue
@@ -4174,25 +4369,31 @@ export async function assemblePrompt(
     (connection?.provider === "moonshot" || connection?.provider === "deepseek") &&
     completionSettings.reasoningPrefill
   ) {
-    const resolvedReasoningPrefill = await evaluateHostPromptSource(
+    const resolvedReasoningPrefill = await evaluatePresetPromptSource(
       completionSettings.reasoningPrefill,
       macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
     );
     if (resolvedReasoningPrefill) {
       assistantReasoningPrefill = resolvedReasoningPrefill;
+      if (presetOwner) hasOwnedPrefill = true;
     }
   }
 
   if (prefillParts.length > 0 || assistantReasoningPrefill) {
     assistantPrefill = prefillParts.length > 0 ? prefillParts.join("") : undefined;
-    result.push({
+    const prefillMsg: LlmMessage = {
       role: "assistant",
       content: assistantPrefill ?? "",
       partial: true,
       ...(assistantReasoningPrefill
         ? { reasoning_content: assistantReasoningPrefill }
         : {}),
-    });
+    };
+    if (hasOwnedPrefill) markAsOpaqueMacroOutput(prefillMsg);
+    result.push(prefillMsg);
     breakdown.push({
       type: "utility",
       name: "Assistant Prefill",
@@ -6725,6 +6926,9 @@ function applyAppendGroup(
           result[i] = { ...result[i], content: parts };
         }
         markPreserveDisplayReasoningDelimiters(result[i]);
+        if (group.some((append) => append.opaque)) {
+          markAsOpaqueMacroOutput(result[i]);
+        }
         for (const append of group) {
           breakdown.push({
             type: "append",
@@ -7158,7 +7362,9 @@ function applyCompletionSettings(
       isSystem &&
       !isContinueNudge(msg) &&
       write > 0 &&
-      (result[write - 1] as any)._fromSystem
+      (result[write - 1] as any)._fromSystem &&
+      isOpaqueMacroOutputMessage(msg) ===
+        isOpaqueMacroOutputMessage(result[write - 1])
     ) {
       const prev = result[write - 1];
       let newContent = "";
@@ -8168,6 +8374,8 @@ async function onelinerImpersonation(
     reasoningEffort?: string;
     thinkingDisplay?: string;
   } | null,
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
 ): Promise<AssemblyResult> {
   const result: LlmMessage[] = [];
   const breakdown: AssemblyBreakdownEntry[] = [];
@@ -8233,7 +8441,13 @@ async function onelinerImpersonation(
     typeof ctx.impersonateInput === "string" ? ctx.impersonateInput.trim() : "";
   let resolved = "";
   if (prompt) {
-    resolved = await evaluateHostPromptSource(prompt, macroEnv);
+    resolved = await evaluatePresetPromptSource(
+      prompt,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
   }
   if (userInput) {
     resolved = resolved ? `${resolved}\n\n${userInput}` : userInput;
@@ -8242,7 +8456,9 @@ async function onelinerImpersonation(
     const role = completionSettings.continuePrefill === true
       ? "system"
       : "user";
-    result.push({ role, content: resolved });
+    const msg: LlmMessage = { role, content: resolved };
+    if (presetOwner && prompt) markAsOpaqueMacroOutput(msg);
+    result.push(msg);
     breakdown.push({
       type: "utility",
       name: "Impersonation Prompt",
@@ -8260,10 +8476,18 @@ async function onelinerImpersonation(
     completionSettings.assistantImpersonation ||
     completionSettings.assistantPrefill;
   if (prefillEnabled && csPrefill) {
-    const resolvedPrefill = await evaluateHostPromptSource(csPrefill, macroEnv);
+    const resolvedPrefill = await evaluatePresetPromptSource(
+      csPrefill,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
     if (resolvedPrefill) {
       assistantPrefill = resolvedPrefill;
-      result.push({ role: "assistant", content: assistantPrefill, partial: true });
+      const prefillMsg: LlmMessage = { role: "assistant", content: assistantPrefill, partial: true };
+      if (presetOwner) markAsOpaqueMacroOutput(prefillMsg);
+      result.push(prefillMsg);
       breakdown.push({
         type: "utility",
         name: "Assistant Prefill",
@@ -8278,9 +8502,12 @@ async function onelinerImpersonation(
     (connection?.provider === "moonshot" || connection?.provider === "deepseek") &&
     completionSettings.reasoningPrefill
   ) {
-    const resolvedReasoningPrefill = await evaluateHostPromptSource(
+    const resolvedReasoningPrefill = await evaluatePresetPromptSource(
       completionSettings.reasoningPrefill,
       macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
     );
     if (resolvedReasoningPrefill) {
       assistantReasoningPrefill = resolvedReasoningPrefill;
@@ -8289,13 +8516,16 @@ async function onelinerImpersonation(
       );
       if (prefillMessage) {
         prefillMessage.reasoning_content = assistantReasoningPrefill;
+        if (presetOwner) markAsOpaqueMacroOutput(prefillMessage);
       } else {
-        result.push({
+        const prefillMsg: LlmMessage = {
           role: "assistant",
           content: "",
           partial: true,
           reasoning_content: assistantReasoningPrefill,
-        });
+        };
+        if (presetOwner) markAsOpaqueMacroOutput(prefillMsg);
+        result.push(prefillMsg);
       }
       breakdown.push({
         type: "utility",
