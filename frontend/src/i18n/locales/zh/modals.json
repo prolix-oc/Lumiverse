@@ -138,9 +138,11 @@
     "title": "导入世界书",
     "fileUpload": "文件上传",
     "fromUrl": "从 URL",
-    "dropZone": "将 JSON 文件拖放到此处或点击浏览",
+    "dropZone": "将一个或多个 JSON 文件拖到此处，或点击选择文件",
     "dropZoneSub": "支持标准世界书 /  lorebook 格式",
     "importing": "导入中…",
+    "batchProgress": "正在导入第 {{current}} 个文件，共 {{total}} 个…",
+    "batchResult": "共 {{total}} 个文件，已导入 {{imported}} 个。",
     "urlLabel": "世界书 URL",
     "importFailed": "导入文件失败",
     "urlImportFailed": "从 URL 导入失败"

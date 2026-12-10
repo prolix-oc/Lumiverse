@@ -421,18 +421,22 @@ export default function WorldBookPanel() {
     setShowDiagnosticsModal(true)
   }, [selectedBookId, activeChatId])
 
-  const handleImport = useCallback((result: WorldBookImportResult) => {
-    setBooks((prev) => upsertById(prev, result.world_book))
-    setSelectedBookId(result.world_book.id)
-    setShowImport(false)
-    setPostImportBook(result.world_book)
+  const handleImport = useCallback(({ books: imported, offerAttachment }: WorldBookImportResult) => {
+    const book = imported.at(-1)
+    if (!book) return
+    setBooks((prev) => imported.reduce(upsertById, prev))
+    setSelectedBookId(book.id)
+    if (offerAttachment) {
+      setShowImport(false)
+      setPostImportBook(book)
+    }
   }, [])
 
   useEffect(() => subscribeWindowFileImport('worldbook', async (files) => {
     for (const file of files) {
       try {
-        const result = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
-        handleImport(result)
+        const { world_book } = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
+        handleImport({ books: [world_book], offerAttachment: true })
       } catch (error: any) {
         toast.error(`${file.name}: ${error?.body?.error || error?.message || t('importWorldBook.importFailed', { ns: 'modals' })}`)
       }

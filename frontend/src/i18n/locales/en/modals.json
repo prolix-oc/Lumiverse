@@ -165,9 +165,11 @@
     "title": "Import World Book",
     "fileUpload": "File Upload",
     "fromUrl": "From URL",
-    "dropZone": "Drop a JSON file here or click to browse",
+    "dropZone": "Drop one or more JSON files here or click to browse",
     "dropZoneSub": "Supports standard world book / lorebook format",
     "importing": "Importing...",
+    "batchProgress": "Importing file {{current}} of {{total}}…",
+    "batchResult": "Imported {{imported}} of {{total}} files.",
     "urlLabel": "World Book URL",
     "importFailed": "Failed to import file",
     "urlImportFailed": "Failed to import from URL"

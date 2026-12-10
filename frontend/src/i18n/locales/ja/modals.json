@@ -138,9 +138,11 @@
     "title": "世界の書のインポート",
     "fileUpload": "ファイルのアップロード",
     "fromUrl": "URL から",
-    "dropZone": "ここに JSON ファイルをドロップするか、クリックして参照してください",
+    "dropZone": "ここに 1 つ以上の JSON ファイルをドロップするか、クリックして選択してください",
     "dropZoneSub": "標準の世界の書 / 伝承の形式をサポート",
     "importing": "インポート中...",
+    "batchProgress": "{{total}} 件中 {{current}} 件目のファイルをインポート中…",
+    "batchResult": "{{total}} 件中 {{imported}} 件のファイルをインポートしました。",
     "urlLabel": "世界の本の URL",
     "importFailed": "ファイルのインポートに失敗しました",
     "urlImportFailed": "URL からのインポートに失敗しました"

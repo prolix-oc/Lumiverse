@@ -165,9 +165,11 @@
     "title": "Weltbuch importieren",
     "fileUpload": "Datei hochladen",
     "fromUrl": "Von URL",
-    "dropZone": "JSON-Datei hier ablegen oder klicken, um zu durchsuchen",
+    "dropZone": "Eine oder mehrere JSON-Dateien hier ablegen oder per Klick auswählen",
     "dropZoneSub": "Unterstützt das Standardformat für Weltbücher / Lorebooks",
     "importing": "Wird importiert...",
+    "batchProgress": "Datei {{current}} von {{total}} wird importiert…",
+    "batchResult": "{{imported}} von {{total}} Dateien importiert.",
     "urlLabel": "Weltbuch-URL",
     "importFailed": "Datei konnte nicht importiert werden",
     "urlImportFailed": "Import von URL fehlgeschlagen"

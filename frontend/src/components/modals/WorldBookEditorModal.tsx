@@ -553,11 +553,15 @@ export default function WorldBookEditorModal() {
     setShowDiagnosticsModal(true)
   }, [selectedBookId, activeChatId])
 
-  const handleImport = useCallback((result: WorldBookImportResult) => {
-    setBooks((prev) => upsertById(prev, result.world_book))
-    setSelectedBookId(result.world_book.id)
-    setShowImport(false)
-    setPostImportBook(result.world_book)
+  const handleImport = useCallback(({ books: imported, offerAttachment }: WorldBookImportResult) => {
+    const book = imported.at(-1)
+    if (!book) return
+    setBooks((prev) => imported.reduce(upsertById, prev))
+    setSelectedBookId(book.id)
+    if (offerAttachment) {
+      setShowImport(false)
+      setPostImportBook(book)
+    }
   }, [])
 
   return (

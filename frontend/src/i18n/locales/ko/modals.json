@@ -165,9 +165,11 @@
     "title": "월드북 가져오기",
     "fileUpload": "파일 업로드",
     "fromUrl": "URL에서 가져오기",
-    "dropZone": "JSON 파일을 여기에 끌어다 놓거나 클릭하여 찾아보기",
+    "dropZone": "하나 이상의 JSON 파일을 여기에 끌어다 놓거나 클릭하여 선택하세요",
     "dropZoneSub": "표준 월드북 / 로어북 형식 지원",
     "importing": "가져오는 중...",
+    "batchProgress": "파일 {{total}}개 중 {{current}}번째 파일을 가져오는 중…",
+    "batchResult": "파일 {{total}}개 중 {{imported}}개를 가져왔습니다.",
     "urlLabel": "월드북 URL",
     "importFailed": "파일을 가져오지 못했습니다",
     "urlImportFailed": "URL에서 가져오지 못했습니다"

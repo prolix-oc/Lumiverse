@@ -2728,16 +2728,19 @@ export function importWorldBook(
   const bookName = payload.name || payload.originalName || "Imported World Book";
   const description = payload.description || "";
 
-  const worldBook = createWorldBook(userId, {
-    name: bookName,
-    description,
-    metadata: { source: "import" },
-  });
-
   const rawEntries = normalizeImportedEntries(payload.entries);
   const inputs = rawEntries.map((raw, i) => normalizeImportedEntryInput(raw, i, { format: payload.type === "lumiverse_world_book" ? "lumiverse" : "standard" }));
 
-  const result = bulkInsertEntries(worldBook.id, inputs, { signal: options.signal });
+  // A failed file must roll back both the book and any earlier entry chunks.
+  const { worldBook, result } = getDb().transaction(() => {
+    const worldBook = createWorldBook(userId, {
+      name: bookName,
+      description,
+      metadata: { source: "import" },
+    }, { emitEvent: false });
+    const result = bulkInsertEntries(worldBook.id, inputs, { signal: options.signal });
+    return { worldBook, result };
+  })();
   queueVectorizationsBatch(userId, result.vectorizedIds);
 
   emitWorldBookChanged(userId, worldBook.id);

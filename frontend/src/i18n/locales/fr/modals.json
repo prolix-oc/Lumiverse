@@ -138,9 +138,11 @@
     "title": "Importer le livre mondial",
     "fileUpload": "Télécharger un fichier",
     "fromUrl": "Depuis l'URL",
-    "dropZone": "Déposez un fichier JSON ici ou cliquez pour parcourir",
+    "dropZone": "Déposez un ou plusieurs fichiers JSON ici ou cliquez pour les sélectionner",
     "dropZoneSub": "Prend en charge le format standard de livre mondial/livre d'histoire",
     "importing": "Importation...",
+    "batchProgress": "Importation du fichier {{current}} sur {{total}}…",
+    "batchResult": "Importation réussie pour {{imported}} des {{total}} fichiers.",
     "urlLabel": "URL du livre mondial",
     "importFailed": "Échec de l'importation du fichier",
     "urlImportFailed": "Échec de l'importation depuis l'URL"

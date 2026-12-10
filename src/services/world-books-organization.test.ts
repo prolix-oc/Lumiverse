@@ -165,6 +165,19 @@ function databaseSnapshot() {
 }
 
 describe("organization operations and failure boundaries", () => {
+  test("a failed standalone import rolls back its book and earlier entry chunks", () => {
+    svc.importWorldBook(owner, { name: "Existing", entries: [{ content: "Keep this entry" }] });
+    const before = databaseSnapshot();
+    getDb().run(`CREATE TRIGGER fail_import BEFORE INSERT ON world_book_entries
+      WHEN NEW.content = 'Rejected' BEGIN SELECT RAISE(ABORT, 'forced import failure'); END`);
+
+    const entries = Array.from({ length: 501 }, () => ({ content: "Lore", vectorized: true }));
+    entries.push({ content: "Rejected", vectorized: false });
+    expect(() => svc.importWorldBook(owner, { name: "Failed import", entries })).toThrow("forced import failure");
+    expect(databaseSnapshot()).toEqual(before);
+    expect(queued).toEqual([]);
+  });
+
   for (const targetFolder of ["Locations", "", " Characters ", "All entries", "Unfiled", "📚 世界 / %_'\" OR 1=1 --"]) {
     test(`same-book move to ${JSON.stringify(targetFolder)} preserves order and indexed vector state`, async () => {
       const f = organizationFixture();

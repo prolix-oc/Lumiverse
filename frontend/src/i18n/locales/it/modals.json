@@ -138,9 +138,11 @@
     "title": "Importa libro mondo",
     "fileUpload": "Carica un file",
     "fromUrl": "Da URL",
-    "dropZone": "Trascina un file JSON qui o clicca per sfogliare",
+    "dropZone": "Trascina qui uno o più file JSON o fai clic per selezionarli",
     "dropZoneSub": "Supporta il formato standard libro mondo/libro lore",
     "importing": "Importazione...",
+    "batchProgress": "Importazione del file {{current}} di {{total}}…",
+    "batchResult": "Importazione riuscita per {{imported}} file su {{total}}.",
     "urlLabel": "URL libro mondo",
     "importFailed": "Importazione file fallita",
     "urlImportFailed": "Importazione da URL fallita"
