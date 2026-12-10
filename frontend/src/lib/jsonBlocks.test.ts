@@ -153,3 +153,12 @@ test('keeps the whole message verbatim when malformed shorthand may close early'
   const source = '{{.x ignored <json>{"s":"{{user}}"}</json>'
   expect(splitJsonBlocks(source)).toEqual([{ text: source, verbatim: true }])
 })
+
+test('only protects JSON outside an inline comment', () => {
+  const comment = '{{// @tooltip {{.example ignored}} <json>[0]</json> }}'
+  const block = '<json>{"name":"{{user}}"}</json>'
+  expect(splitJsonBlocks(`${comment} ${block}`)).toEqual([
+    { text: `${comment} `, verbatim: false },
+    { text: block, verbatim: true },
+  ])
+})
