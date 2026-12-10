@@ -16,3 +16,10 @@ test('ranks title, path, and body matches and requires each query term', () => {
   expect(rankGuides(guides, 'chat config').map((guide) => guide.path)).toEqual(['other.md'])
   expect(rankGuides(guides, '   ')).toEqual([])
 })
+
+test('shows a Korean result snippet around the matched text', () => {
+  const searchText = '공유 설정을 열고 최근 메시지 분석 유예를 변경하세요.'
+  const guides = indexGuides([{ path: 'memory.md', title: '메모리', searchText }])
+
+  expect(rankGuides(guides, '최근 메시지')[0]?.snippet).toBe(searchText)
+})

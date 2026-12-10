@@ -745,6 +745,14 @@
     "noModelsDynamic": "Keine Modelle gefunden. Aktualisiere oder gib eines manuell ein.",
     "noModelsStatic": "Keine Modelle für diesen Anbieter."
   },
+  "characterSearch": {
+    "placeholder": "Alle Charakterfelder durchsuchen…",
+    "searchIn": "Suchbereich",
+    "metadata": "Namen, Ersteller und Tags",
+    "allFields": "Alle Felder",
+    "allFieldsHint": "Durchsucht Begrüßungen, Charakterfelder, alternative Felder und Erstellernotizen. Verwende mindestens 3 Zeichen pro Suchwort.",
+    "minimumCharacters": "Verwende mindestens 3 Zeichen pro Suchwort, um alle Felder zu durchsuchen."
+  },
   "characterToolbar": {
     "searchGroupChats": "Gruppenchats durchsuchen...",
     "searchCharacters": "Charaktere durchsuchen...",
@@ -1416,6 +1424,7 @@
     "uploading": "Lade hoch...",
     "addImages": "Bilder hinzufügen",
     "embeddedImages": "Eingebettete Bilder",
+    "embeddedImagesImportFailed": "Die eingebetteten Bilder konnten nicht importiert werden.",
     "embeddedImagesFound_one": "{{count}} Bild in den Charakterdaten gefunden",
     "embeddedImagesFound_other": "{{count}} Bilder in den Charakterdaten gefunden",
     "importing": "Importiere...",
