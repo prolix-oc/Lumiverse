@@ -1,5 +1,6 @@
 import { normalizeJsonInput, shieldDataBraces, shieldJsonStrings } from "./json-utils";
 import type { MacroEnv } from "./types";
+import { scanMacroTags } from "../shared/macro-tag-scan";
 
 /**
  * `<json>…</json>` blocks let chat messages carry machine-readable state that
@@ -57,8 +58,6 @@ const QUOTE = 0x22;
 const SLASH = 0x2f;
 const LESS_THAN = 0x3c;
 const BACKSLASH = 0x5c;
-const OPEN_BRACE = 0x7b;
-const CLOSE_BRACE = 0x7d;
 /**
  * Most candidates one scan may reject. A rejection sends the scan back to just
  * after the candidate's opener, so each one can cost a pass over the rest of
@@ -113,9 +112,14 @@ function scanJsonBlocks(text: string, topLevel: boolean): JsonBlockScan {
   while (open >= 0) {
     const innerStart = open + OPEN_TAG_LENGTH;
     if (topLevel) {
-      depth = macroDepthAt(text, counted, open, depth);
+      const tags = scanMacroTags(text, counted, open, depth);
+      depth = tags.depth;
       if (depth < 0) return { blocks: [], stoppedAt: 0 };
-      counted = open;
+      counted = tags.end;
+      if (counted > open) {
+        open = indexOfOpenTag(text, counted);
+        continue;
+      }
       if (depth > 0) {
         open = indexOfOpenTag(text, innerStart);
         continue;
@@ -178,30 +182,6 @@ function readBlock(text: string, start: number, close: number): JsonBlock | unde
   }
   const end = close + CLOSE_TAG_LENGTH;
   return { start, end, source: text.slice(start, end), inner, value };
-}
-
-/**
- * Macro tag nesting at `to`, given `depth` at `from`, read as the macro lexer
- * reads text: `\{` and `\}` are literal braces, `{{` opens a tag, and `}}`
- * closes one; outside every tag, `}}` is plain text. No pair spans either
- * end: each is the text's start, an opener's `<`, or just past a block's `>`.
- */
-function macroDepthAt(text: string, from: number, to: number, depth: number): number {
-  for (let i = from; i < to; i++) {
-    const char = text.charCodeAt(i);
-    const next = text.charCodeAt(i + 1);
-    if (char === BACKSLASH && (next === OPEN_BRACE || next === CLOSE_BRACE)) {
-      i++;
-    } else if (char === OPEN_BRACE && next === OPEN_BRACE) {
-      if (malformedShorthandAt(text, i, to)) return -1;
-      depth++;
-      i++;
-    } else if (char === CLOSE_BRACE && next === CLOSE_BRACE && depth > 0) {
-      depth--;
-      i++;
-    }
-  }
-  return depth;
 }
 
 // A placeholder is a NUL, an id, and a NUL. The id is a random 20-digit nonce
@@ -372,23 +352,4 @@ function restoreVariables(env: ProtectedEnv): void {
       if (scope === "chat") env._chatVarsDirty = true;
     }
   }
-}
-
-/** Match the lexer's shorthand header; an uncertain early close fails closed. */
-function malformedShorthandAt(text: string, start: number, to: number): boolean {
-  const header = /^[ \t]*[!?~>/#]*[ \t]*[.@$]/.exec(text.slice(start + 2, to));
-  if (!header) return false;
-  let pos = start + 2 + header[0].length;
-  while (pos < to && /[\w-]/.test(text[pos])) {
-    if (text[pos] === "-" && (text[pos + 1] === "-" || text[pos + 1] === "=")) break;
-    pos++;
-  }
-  while (pos < to && (text[pos] === " " || text[pos] === "\t")) pos++;
-  const operator = text.slice(pos, pos + 2);
-  if (["+=", "-=", "||", "??", "==", "!=", ">=", "<="].includes(operator) || ["=", ">", "<"].includes(text[pos])) return false;
-  if (operator === "++" || operator === "--") {
-    pos += 2;
-    while (pos < to && (text[pos] === " " || text[pos] === "\t")) pos++;
-  }
-  return pos <= to && text.slice(pos, pos + 2) !== "}}";
 }

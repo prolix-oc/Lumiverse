@@ -1,4 +1,5 @@
 import { TokenType, type Token } from "./types";
+import { findInlineCommentClose, inlineCommentBodyStart } from "../shared/macro-tag-scan";
 
 /**
  * Hand-written scanner for macro template strings.
@@ -48,6 +49,13 @@ function lexMacroContent(input: string, start: number, len: number, tokens: Toke
 
   // Skip whitespace
   while (pos < len && (input[pos] === " " || input[pos] === "\t")) pos++;
+
+  const commentStart = inlineCommentBodyStart(input, pos);
+  if (commentStart >= 0) {
+    tokens.push({ type: TokenType.IDENTIFIER, value: "//", offset: pos });
+    tokens.push({ type: TokenType.MACRO_CLOSE, value: "}}", offset: findInlineCommentClose(input, commentStart) });
+    return;
+  }
 
   // Scan flags
   while (pos < len) {
@@ -108,25 +116,6 @@ function lexMacroContent(input: string, start: number, len: number, tokens: Toke
     } else {
       // No closing brace found — emit as text up to wherever we stopped
       tokens.push({ type: TokenType.MACRO_CLOSE, value: "}}", offset: pos });
-    }
-    return;
-  }
-
-  // Check for comment shorthand: {{// ...}}
-  if (pos < len && input[pos] === "/" && pos + 1 < len && input[pos + 1] === "/") {
-    tokens.push({ type: TokenType.IDENTIFIER, value: "//", offset: pos });
-    pos += 2;
-    // Everything until }} is the comment content
-    const argStart = pos;
-    const closeIdx = input.indexOf("}}", pos);
-    if (closeIdx >= 0) {
-      if (closeIdx > argStart) {
-        tokens.push({ type: TokenType.SEPARATOR, value: "::", offset: pos });
-        tokens.push({ type: TokenType.TEXT, value: input.substring(argStart, closeIdx).trim(), offset: argStart });
-      }
-      tokens.push({ type: TokenType.MACRO_CLOSE, value: "}}", offset: closeIdx });
-    } else {
-      tokens.push({ type: TokenType.MACRO_CLOSE, value: "}}", offset: len });
     }
     return;
   }
@@ -358,4 +347,3 @@ function lexOperator(input: string, start: number, len: number, tokens: Token[])
 
   return pos;
 }
-
