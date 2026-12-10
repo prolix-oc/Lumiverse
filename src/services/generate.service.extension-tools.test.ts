@@ -8,6 +8,7 @@ import * as chats from "./chats.service";
 import * as connections from "./connections.service";
 import * as secrets from "./secrets.service";
 import * as pool from "./generation-pool.service";
+import { getAvailableTools } from "./council/council-settings.service";
 import * as toolRuntime from "./council/tool-runtime";
 import * as assemblyWorker from "./prompt-assembly-worker-client";
 import { startGeneration, stopAllGenerations, stopGenerationSweep } from "./generate.service";
@@ -63,7 +64,11 @@ afterAll(() => {
   closeDatabase();
 });
 
-function register(extensionId: string, name: string): ToolRegistration {
+function register(
+  extensionId: string,
+  name: string,
+  flags: Pick<ToolRegistration, "council_eligible" | "inline_available"> = {},
+): ToolRegistration {
   const registration: ToolRegistration = {
     extension_id: extensionId,
     name,
@@ -71,11 +76,27 @@ function register(extensionId: string, name: string): ToolRegistration {
     description: "Deliver a phone text.",
     parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] },
     inline_available: true,
+    ...flags,
   };
   toolRegistry.register(registration);
   registered.push(registration);
   return registration;
 }
+
+test("Council tools require a boolean opt-in independently of inline availability", async () => {
+  const councilOnly = register(letterId, "council_only", { council_eligible: true, inline_available: false });
+  const shared = register(letterId, "council_and_inline", { council_eligible: true });
+  const inlineOnly = register(letterId, "inline_only", { council_eligible: false });
+  const noOptIn = register(letterId, "no_opt_in");
+  const malformed = register(letterId, "malformed_opt_in", { council_eligible: "false" as unknown as boolean });
+
+  const councilTools = (await getAvailableTools(userId)).filter((tool) => tool.name.startsWith(`${letterId}:`));
+  expect(councilTools.map((tool) => tool.name)).toEqual([
+    toolRegistry.getQualifiedName(councilOnly), toolRegistry.getQualifiedName(shared),
+  ]);
+  expect(toolRegistry.getInlineAvailableTools().filter((tool) => tool.extension_id === letterId))
+    .toEqual([shared, inlineOnly, noOptIn, malformed]);
+});
 
 async function run(aliases: string[]) {
   const requests: any[] = [];

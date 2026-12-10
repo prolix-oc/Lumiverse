@@ -43,16 +43,22 @@ function persistTool(input: CreateLoomToolInput): LoomTool {
 const createLoomTool = mock(async (_packId: string, input: CreateLoomToolInput) => persistTool(input))
 const updateLoomTool = mock(async (_packId: string, _toolId: string, input: CreateLoomToolInput) => persistTool(input))
 const getTools = mock(async () => remoteTools)
+const inlineOnlyTool = {
+  extension_id: 'extension', name: 'inline_only', display_name: 'Inline Only',
+  description: '', parameters: {}, inline_available: true, council_eligible: false,
+}
 mock.module('@/api/packs', () => ({ packsApi: { createLoomTool, updateLoomTool } }))
 mock.module('@/api/council', () => ({ councilApi: { getTools } }))
 mock.module('@/api/spindle', () => ({ spindleApi: {
-  getTools: async () => [],
+  getTools: async () => [inlineOnlyTool, { ...inlineOnlyTool, name: 'no_opt_in', display_name: 'No Opt-in', council_eligible: undefined }],
   list: async () => ({ extensions: [], isPrivileged: false }),
 } }))
 mock.module('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }))
 mock.module('@/components/shared/ModalShell', () => ({ ModalShell: ({ children }: { children: ReactNode }) => <div>{children}</div> }))
 mock.module('@/components/shared/CloseButton', () => ({ CloseButton: () => null }))
 mock.module('@/components/shared/ConfirmationModal', () => ({ default: () => null }))
+mock.module('@/components/shared/LazyImage', () => ({ default: () => null }))
+mock.module('@/components/shared/NumberStepper', () => ({ default: () => null }))
 const cssProxy = new Proxy({}, { get: (_target, key) => String(key) })
 mock.module('./ToolEditorModal.module.css', () => ({ default: cssProxy }))
 mock.module('../CouncilManager.module.css', () => ({ default: cssProxy }))
@@ -64,12 +70,14 @@ const onSaved = mock(() => {})
 const useTestStore = create<any>((set, get, api) => ({
   ...createCouncilSlice(set, get, api),
   modalProps: { packId: 'pack-1', onSaved },
+  packsWithItems: { 'pack-1': { lumia_items: [] } },
   closeModal,
 }))
 mock.module('@/store', () => ({ useStore: useTestStore }))
 
 const { createRoot } = await import('react-dom/client')
 const { default: ToolEditorModal } = await import('./ToolEditorModal')
+const { default: CouncilMemberItem } = await import('../council/CouncilMemberItem')
 const { default: ToolSelector } = await import('../council/ToolSelector')
 
 let root: Root
@@ -122,6 +130,38 @@ async function save(label: string) {
   expect(button.disabled).toBe(false)
   await act(async () => button.click())
 }
+
+test('refreshing the picker excludes inline-only tools and keeps saved assignments removable', async () => {
+  remoteTools = [{
+    name: 'extension:eligible', displayName: 'Council Eligible', description: '', prompt: '',
+    category: 'extension', extensionName: 'Example Extension',
+  }]
+  const member = {
+    id: 'member-1', packId: 'pack-1', packName: 'Pack', itemId: 'item-1', itemName: 'Member',
+    role: '', chance: 100, tools: ['extension:inline_only'],
+  }
+  const onUpdate = mock(() => {})
+  function OpenCouncilMember() {
+    const tools = useTestStore((s) => s.availableCouncilTools)
+    return <CouncilMemberItem member={member} availableTools={tools} onUpdate={onUpdate} onDelete={() => {}} />
+  }
+
+  await act(async () => root.render(<OpenCouncilMember />))
+  await act(async () => useTestStore.getState().loadAvailableTools())
+  await act(async () => host.querySelector<HTMLElement>('.memberHeader')!.click())
+  await act(async () => host.querySelector<HTMLElement>('.toolsSectionHeader button:last-child')!.click())
+
+  const options = host.querySelector('.toolPickerInline')!
+  expect(options.textContent).toContain('Council Eligible')
+  expect(options.textContent).not.toContain('Inline Only')
+  expect(options.textContent).not.toContain('No Opt-in')
+
+  const unavailable = host.querySelector('[title="extension:inline_only"]')!
+  expect(unavailable.textContent).toContain('councilManager.member.toolUnavailable')
+  expect(onUpdate).not.toHaveBeenCalled()
+  await act(async () => unavailable.querySelector('button')!.click())
+  expect(onUpdate).toHaveBeenCalledWith(member.id, { tools: [] })
+})
 
 describe('custom tool editor council options', () => {
   test('a saved default tool appears in an already mounted picker only after creation succeeds', async () => {

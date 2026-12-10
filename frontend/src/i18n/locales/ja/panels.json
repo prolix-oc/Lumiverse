@@ -2295,6 +2295,8 @@
       "done": "完了",
       "assignTools": "ツールの割り当て",
       "toolHistoryHint": "過去の審議は保持",
+      "toolUnavailable": "{{name}}（利用不可）",
+      "removeTool": "このメンバーから {{name}} の割り当てを解除",
       "noTools": "割り当てられたツールなし",
       "helperText": "各メンバーの固有の特性は、追加時に自動的に付加されます。役割フィールドを使用して専門知識を定義し、ツールの貢献度を高めます。"
     }

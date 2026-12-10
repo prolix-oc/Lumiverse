@@ -172,7 +172,6 @@ async function initialize(isCurrent: () => boolean): Promise<void> {
       'imageGen.connections': 'fallback', 'imageGen.providers': 'fallback',
       'packs': 'fallback', 'personas': 'fallback', 'regexScripts': 'fallback',
       'council.settings': 'fallback', 'council.tools': 'fallback',
-      'spindle': 'fallback',
     }
   }
   if (!isCurrent()) return
@@ -319,15 +318,8 @@ export function applyBootstrap(
     store.setCouncilPersistenceTarget({ type: 'global' })
   }
 
-  // Council tools merge needs spindle data; only hydrate when both sections
-  // succeeded. A partial failure will fall through to `loadAvailableTools`
-  // in the fallback pass which refetches both endpoints.
-  if (!errors['council.tools'] && !errors['spindle']) {
-    store.hydrateCouncilTools(
-      payload.council.tools,
-      payload.spindle.tools,
-      payload.spindle.extensions,
-    )
+  if (!errors['council.tools']) {
+    store.setAvailableCouncilTools(payload.council.tools)
   }
 
   return appliedRecentChats
@@ -426,7 +418,7 @@ async function runFallbacks(
     if (!isCurrent()) return
   }
 
-  if (errors['council.tools'] || errors['spindle']) {
+  if (errors['council.tools']) {
     await store.loadAvailableTools(isCurrent)
     if (!isCurrent()) return
   }

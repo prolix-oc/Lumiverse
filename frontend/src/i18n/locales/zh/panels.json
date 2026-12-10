@@ -2295,6 +2295,8 @@
       "done": "完成",
       "assignTools": "分配工具",
       "toolHistoryHint": "保留的历史审议记录数",
+      "toolUnavailable": "{{name}}（不可用）",
+      "removeTool": "取消向此成员分配 {{name}}",
       "noTools": "未分配工具",
       "helperText": "添加成员时会自动附加其固有特质。使用角色字段定义专长，以增强工具贡献。"
     }

@@ -2609,6 +2609,8 @@
       "done": "완료",
       "assignTools": "도구 할당",
       "toolHistoryHint": "이전 심의 기록 유지됨",
+      "toolUnavailable": "{{name}} (이용 불가)",
+      "removeTool": "이 멤버의 {{name}} 도구 할당 해제",
       "noTools": "할당된 도구 없음",
       "helperText": "구성원을 추가하면 각자의 고유 특성이 자동으로 첨부됩니다. 역할 입력란에서 전문 분야를 정의하면 도구 기여가 향상됩니다."
     }

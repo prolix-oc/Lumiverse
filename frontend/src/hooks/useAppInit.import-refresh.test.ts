@@ -37,7 +37,7 @@ beforeEach(() => {
     setRegexScripts: (data: unknown) => { state.regexScripts = data },
     setLandingRecentChats: (data: unknown) => { state.landingRecentChats = data },
     setCouncilSettings: (data: unknown) => { state.councilSettings = data }, setCouncilPersistenceTarget() {},
-    hydrateCouncilTools() {},
+    setAvailableCouncilTools() {},
   }
   flush.mockReset().mockResolvedValue(undefined)
   reload.mockReset()

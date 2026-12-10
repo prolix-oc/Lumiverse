@@ -2609,6 +2609,8 @@
       "done": "Done",
       "assignTools": "Assign Tools",
       "toolHistoryHint": "Historical deliberations retained",
+      "toolUnavailable": "{{name}} (unavailable)",
+      "removeTool": "Remove {{name}} from this member",
       "noTools": "No tools assigned",
       "helperText": "Each member's inherent traits are auto-attached when added. Use the role field to define their expertise, which enhances tool contributions."
     }

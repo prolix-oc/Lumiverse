@@ -60,7 +60,7 @@ class ToolRegistry {
   }
 
   getCouncilTools(): ToolRegistration[] {
-    return this.getTools().filter((t) => t.council_eligible);
+    return this.getTools().filter((t) => t.council_eligible === true);
   }
 
   /** Get tools marked for inline availability with the primary model. */

@@ -2609,6 +2609,8 @@
       "done": "Fertig",
       "assignTools": "Werkzeuge zuweisen",
       "toolHistoryHint": "Frühere Beratungen werden behalten",
+      "toolUnavailable": "{{name}} (nicht verfügbar)",
+      "removeTool": "{{name}} von diesem Mitglied entfernen",
       "noTools": "Keine Werkzeuge zugewiesen",
       "helperText": "Die angeborenen Eigenschaften jedes Mitglieds werden beim Hinzufügen automatisch angehängt. Nutze das Rollenfeld, um sein Fachgebiet zu definieren, was die Werkzeugbeiträge verbessert."
     }

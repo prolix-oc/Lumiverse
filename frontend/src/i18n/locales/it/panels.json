@@ -2302,6 +2302,8 @@
       "done": "Fatto",
       "assignTools": "Assegna strumenti",
       "toolHistoryHint": "Deliberazioni storiche mantenute",
+      "toolUnavailable": "{{name}} (non disponibile)",
+      "removeTool": "Rimuovi {{name}} da questo membro",
       "noTools": "Nessuno strumento assegnato",
       "helperText": "I tratti intrinseci di ogni membro vengono allegati automaticamente quando aggiunti. Usa il campo ruolo per definire la loro competenza, che migliora i contributi degli strumenti."
     }

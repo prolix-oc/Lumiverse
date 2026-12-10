@@ -54,9 +54,9 @@ export default function CouncilMemberItem({
     return map
   }, [availableTools])
 
-  const assignedTools = member.tools
+  const availableAssignedTools = member.tools
     .map((name) => toolMap.get(name))
-    .filter(Boolean) as CouncilToolDefinition[]
+    .filter((tool) => tool !== undefined)
 
   const updateToolHistoryRetention = (toolName: string, retain: number) => {
     const current = memberWithHistory.toolHistoryRetention ?? {}
@@ -162,39 +162,50 @@ export default function CouncilMemberItem({
             </div>
 
             {/* Tool pills */}
-            {assignedTools.length > 0 ? (
+            {member.tools.length > 0 ? (
               <>
                 <div className={styles.toolPills}>
-                  {assignedTools.map((tool) => (
-                    <span key={tool.name} className={tool.category === 'extension' ? styles.toolPillExtension : styles.toolPill}>
-                      {tool.displayName}
-                      <button
-                        type="button"
-                        className={styles.toolPillRemove}
-                        onClick={() => onUpdate(member.id, { tools: member.tools.filter((t) => t !== tool.name) })}
+                  {member.tools.map((name) => {
+                    const tool = toolMap.get(name)
+                    const label = tool?.displayName ?? name.slice(name.lastIndexOf(':') + 1)
+                    return (
+                      <span
+                        key={name}
+                        className={tool?.category === 'extension' ? styles.toolPillExtension : styles.toolPill}
+                        title={tool ? undefined : name}
                       >
-                        <X size={10} />
-                      </button>
-                    </span>
-                  ))}
+                        {tool ? label : t('councilManager.member.toolUnavailable', { name: label })}
+                        <button
+                          type="button"
+                          className={styles.toolPillRemove}
+                          aria-label={t('councilManager.member.removeTool', { name: label })}
+                          onClick={() => onUpdate(member.id, { tools: member.tools.filter((assigned) => assigned !== name) })}
+                        >
+                          <X size={10} />
+                        </button>
+                      </span>
+                    )
+                  })}
                 </div>
-                <div className={styles.toolHistoryControls}>
-                  {assignedTools.map((tool) => (
-                    <div key={tool.name} className={styles.toolHistoryRow}>
-                      <div className={styles.toolHistoryInfo}>
-                        <span className={styles.toolHistoryName}>{tool.displayName}</span>
-                        <span className={styles.toolHistoryHint}>{t('councilManager.member.toolHistoryHint')}</span>
+                {availableAssignedTools.length > 0 && (
+                  <div className={styles.toolHistoryControls}>
+                    {availableAssignedTools.map((tool) => (
+                      <div key={tool.name} className={styles.toolHistoryRow}>
+                        <div className={styles.toolHistoryInfo}>
+                          <span className={styles.toolHistoryName}>{tool.displayName}</span>
+                          <span className={styles.toolHistoryHint}>{t('councilManager.member.toolHistoryHint')}</span>
+                        </div>
+                        <NumberStepper
+                          value={memberWithHistory.toolHistoryRetention?.[tool.name] ?? 0}
+                          onChange={(val) => updateToolHistoryRetention(tool.name, val)}
+                          min={0}
+                          max={10}
+                          step={1}
+                        />
                       </div>
-                      <NumberStepper
-                        value={memberWithHistory.toolHistoryRetention?.[tool.name] ?? 0}
-                        onChange={(val) => updateToolHistoryRetention(tool.name, val)}
-                        min={0}
-                        max={10}
-                        step={1}
-                      />
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </>
             ) : (
               <div className={styles.noTools}>{t('councilManager.member.noTools')}</div>

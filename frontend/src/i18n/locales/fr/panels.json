@@ -2295,6 +2295,8 @@
       "done": "Terminé",
       "assignTools": "Attribuer des outils",
       "toolHistoryHint": "Délibérations historiques conservées",
+      "toolUnavailable": "{{name}} (indisponible)",
+      "removeTool": "Retirer l’outil {{name}} de ce membre",
       "noTools": "Aucun outil attribué",
       "helperText": "Les caractéristiques inhérentes de chaque membre sont automatiquement attachées lorsqu'elles sont ajoutées. Utilisez le champ de rôle pour définir leur expertise, ce qui améliore les contributions aux outils."
     }

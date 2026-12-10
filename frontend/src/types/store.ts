@@ -1135,13 +1135,6 @@ export interface CouncilSlice {
   loadCouncilSettings: (shouldApply?: () => boolean) => Promise<void>
   saveCouncilSettings: (partial: Partial<CouncilSettings>) => Promise<void>
   loadAvailableTools: (shouldApply?: () => boolean) => Promise<void>
-  /** Set merged council tools from pre-fetched data (bootstrap payload).
-   *  Same merge rules as `loadAvailableTools`, zero network round trips. */
-  hydrateCouncilTools: (
-    councilTools: CouncilToolDefinition[],
-    spindleTools: import('lumiverse-spindle-types').ToolRegistration[],
-    extensions: Array<{ id: string; name: string }>
-  ) => void
 
   addCouncilMember: (member: CouncilMember) => void
   addCouncilMembersFromPack: (packId: string) => number
