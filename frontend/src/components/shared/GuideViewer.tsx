@@ -37,7 +37,7 @@ interface GuideViewerProps {
 const guideLayer = 11100
 type ReaderMode = 'modal' | 'dock' | 'widget'
 type GuideTab = { path: string; title: string }
-type PageError = { path: string; message: string }
+type PageError = { key: string; message: string }
 
 function transformAdmonitions(markdown: string): string {
   const lines = markdown.split(/\r?\n/)
@@ -274,7 +274,7 @@ function languageQuery(language: string): string {
   return language === 'en' ? '' : `?lang=${encodeURIComponent(language)}`
 }
 
-function documentUrl(path: string, language = 'en'): string {
+function documentUrl(path: string, language: string): string {
   return `/api/v1/docs/file/${encodeDocumentKey(path)}${languageQuery(language)}`
 }
 
@@ -323,7 +323,7 @@ function pageTitle(markdown: string, path: string) {
     path
 }
 
-function renderGuide(markdown: string, path: string, pages: ReadonlyMap<string, SpindleGuidePage>) {
+function renderGuide(markdown: string, path: string, pages: ReadonlyMap<string, SpindleGuidePage>, language: string) {
   const prepared = transformAdmonitions(transformContentTabs(stripFrontMatter(markdown)))
   const sanitized = DOMPurify.sanitize(marked.parse(prepared, { async: false }) as string)
   // Use a detached template so relative image sources are rewritten before loading.
@@ -346,7 +346,7 @@ function renderGuide(markdown: string, path: string, pages: ReadonlyMap<string, 
     for (const image of template.content.querySelectorAll('img[src]')) {
       const src = image.getAttribute('src')!
       const resolved = src && !src.startsWith('#') && isRelative(src) && resolveGuideLink(path, src)
-      if (resolved) image.setAttribute('src', documentUrl(resolved.path))
+      if (resolved) image.setAttribute('src', documentUrl(resolved.path, language))
     }
   }
 
@@ -358,7 +358,14 @@ function renderGuide(markdown: string, path: string, pages: ReadonlyMap<string, 
     if (!href || href.startsWith('#') || !isRelative(href)) continue
 
     const resolved = resolveGuideLink(path, href)
-    if (!resolved || !/\.md$/i.test(resolved.path)) continue
+    if (!resolved) continue
+    if (!/\.md$/i.test(resolved.path)) {
+      if (builtin && resolved.path.startsWith('assets/')) {
+        anchor.href = documentUrl(resolved.path, language) + resolved.hash
+        anchor.download = resolved.path.split('/').at(-1) ?? ''
+      }
+      continue
+    }
     if (!builtin && !pages.has(resolved.path)) {
       anchor.removeAttribute('href')
       continue
@@ -416,7 +423,7 @@ export function GuideViewer(props: GuideViewerProps) {
   const { i18n } = useTranslation('common')
   const language = i18n.language || 'en'
   const key = props.guide.kind === 'builtin'
-    ? 'builtin:' + props.guide.path + ':' + language
+    ? 'builtin:' + props.guide.path
     : 'markdown:' + JSON.stringify([props.title, props.guide.title, props.guide.markdown, props.guide.pages])
   return <GuideReader key={key} {...props} language={language} />
 }
@@ -443,8 +450,10 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
   const [navigationOpen, setNavigationOpen] = useState(true)
   const [zoom, setZoom] = useState(100)
   const [query, setQuery] = useState('')
-  const [builtinCatalog, setBuiltinCatalog] = useState<GuideCatalogEntry[] | null>(null)
-  const [catalogError, setCatalogError] = useState(false)
+  const [loadedCatalog, setLoadedCatalog] = useState<{ language: string; entries: GuideCatalogEntry[] } | null>(null)
+  const builtinCatalog = loadedCatalog?.language === language ? loadedCatalog.entries : null
+  const [catalogErrorLanguage, setCatalogErrorLanguage] = useState<string | null>(null)
+  const catalogError = catalogErrorLanguage === language
   const [catalogAttempt, setCatalogAttempt] = useState(0)
   const [pageError, setPageError] = useState<PageError | null>(null)
   const [pageAttempt, setPageAttempt] = useState(0)
@@ -452,6 +461,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
   const [history, setHistory] = useState<string[]>([])
   const scrollPositions = useRef(new Map<string, number>())
   const [cache, setCache] = useState(() => new Map<string, string>())
+  const activePageKey = language + ':' + activePath
   const pendingAnchor = useRef<{ path: string; hash: string } | null>(null)
   const reader = useRef<HTMLDivElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -478,17 +488,17 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
       })
       .then((entries) => {
         if (controller.signal.aborted) return
-        setBuiltinCatalog(entries)
-        setCatalogError(false)
+        setLoadedCatalog({ language, entries })
+        setCatalogErrorLanguage(null)
       })
       .catch(() => {
-        if (!controller.signal.aborted) setCatalogError(true)
+        if (!controller.signal.aborted) setCatalogErrorLanguage(language)
       })
     return () => controller.abort()
   }, [isOpen, guide.kind, builtinCatalog, catalogAttempt, language])
 
   useEffect(() => {
-    if (!isOpen || guide.kind !== 'builtin' || cache.has(activePath)) return
+    if (!isOpen || guide.kind !== 'builtin' || cache.has(activePageKey)) return
     const controller = new AbortController()
     void fetch(documentUrl(activePath, language), { signal: controller.signal })
       .then((response) => {
@@ -497,20 +507,20 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
       })
       .then((markdown) => {
         if (controller.signal.aborted) return
-        setCache((current) => new Map(current).set(activePath, markdown))
+        setCache((current) => new Map(current).set(activePageKey, markdown))
         setPageError(null)
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted) {
-          setPageError({ path: activePath, message: error instanceof Error ? error.message : 'Unable to load this guide.' })
+          setPageError({ key: activePageKey, message: error instanceof Error ? error.message : 'Unable to load this guide.' })
         }
       })
     return () => controller.abort()
-  }, [isOpen, guide.kind, activePath, pageAttempt, cache, language])
+  }, [isOpen, guide.kind, activePath, activePageKey, pageAttempt, cache, language])
 
   const localPage = pages.get(activePath)
-  const markdown = localPage?.markdown ?? cache.get(activePath)
-  const html = useMemo(() => markdown === undefined ? '' : renderGuide(markdown, activePath, pages), [markdown, activePath, pages])
+  const markdown = localPage?.markdown ?? cache.get(activePageKey)
+  const html = useMemo(() => markdown === undefined ? '' : renderGuide(markdown, activePath, pages, language), [markdown, activePath, pages, language])
   const catalog = useMemo(() => {
     if (guide.kind === 'builtin') return builtinCatalog ?? []
     return Array.from(pages.values(), (page): GuideCatalogEntry => ({
@@ -544,7 +554,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
 
   function tabTitle(tab: GuideTab) {
     const known = catalogByPath.get(tab.path)?.title
-    const content = cache.get(tab.path)
+    const content = cache.get(language + ':' + tab.path)
     return known ?? (content && tab.path !== rootPath ? pageTitle(content, tab.path) : tab.title)
   }
 
@@ -652,7 +662,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
 
   const canBrowse = guide.kind === 'builtin' || pages.size > 1
   const showNavigation = canBrowse && (navigationOpen || query.trim() !== '')
-  const loadError = markdown === undefined && pageError?.path === activePath ? pageError.message : undefined
+  const loadError = markdown === undefined && pageError?.key === activePageKey ? pageError.message : undefined
   const catalogButton = (page: GuideCatalogEntry, description?: string) => (
     <button type="button" key={page.path} className={styles.pageLink}
       aria-current={page.path === activePath ? 'page' : undefined}
@@ -763,7 +773,7 @@ function GuideReader({ isOpen, onClose, guide, title, activation = 0, language }
             {catalogError ? (
               <div className={styles.navigationStatus} role="status">
                 Guide index unavailable. <button type="button" onClick={() => {
-                  setCatalogError(false)
+                  setCatalogErrorLanguage(null)
                   setCatalogAttempt(catalogAttempt + 1)
                 }}>Retry</button>
               </div>

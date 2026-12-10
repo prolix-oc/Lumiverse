@@ -26,6 +26,8 @@ export function rankGuides(index: ReturnType<typeof indexGuides>, query: string)
   const phrase = normalize(query)
   if (!phrase) return []
   const terms = [...new Set(phrase.split(' '))]
+  const literalQuery = query.toLowerCase().trim()
+  const firstWord = literalQuery.match(/[\p{L}\p{N}]+/u)?.[0] ?? terms[0]
 
   return index.flatMap(({ entry, title, titleWords, pathWords, bodyWords, text, lowerText }) => {
     let score = title === phrase ? 160 : title.startsWith(phrase) ? 90 : title.includes(phrase) ? 55 : 0
@@ -39,8 +41,9 @@ export function rankGuides(index: ReturnType<typeof indexGuides>, query: string)
       else return []
     }
 
-    const matchAt = lowerText.indexOf(phrase)
-    const bodyAt = matchAt < 0 ? lowerText.indexOf(terms[0]) : matchAt
+    const bodyAt = [literalQuery, phrase, firstWord, terms[0]]
+      .map((candidate) => lowerText.indexOf(candidate))
+      .find((position) => position >= 0) ?? -1
     const start = Math.max(0, bodyAt - 28)
     const end = Math.min(text.length, start + 105)
     const snippet = bodyAt < 0 ? undefined :

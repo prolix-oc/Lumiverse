@@ -76,7 +76,7 @@ manifest-stats.json        Trailing row counts and skipped-file report
 
 nginx / NPMPlus / 리버스 프록시를 통과할 때 회선 속도에 비해 다운로드가 느리다면(약 30~40Mbps) 프록시가 응답을 버퍼링하고 있을 가능성이 높습니다. 아래 [문제 해결 안내](#slow-downloads-through-a-reverse-proxy)를 보세요.
 
-### 리버스 프록시를 통한 다운로드가 느린 경우
+### <a id="slow-downloads-through-a-reverse-proxy"></a>리버스 프록시를 통한 다운로드가 느린 경우
 
 Lumiverse는 내보내기 응답에 `X-Accel-Buffering: no` 헤더를 설정하며 nginx 계열 프록시는 이를 자동으로 따릅니다. 사용자 지정 구성이나 아주 오래된 버전 때문에 프록시가 이를 무시한다면 프록시 호스트의 Advanced 탭에 다음을 추가하세요.
 

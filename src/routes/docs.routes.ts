@@ -61,16 +61,15 @@ async function buildGuideCatalog(root: string): Promise<GuideCatalogEntry[]> {
   const entries = await scanGuideCatalog(root);
   if (root === DOCS_ROOT) return entries;
 
-  const have = new Set(entries.map((entry) => entry.path));
-  for (const entry of await scanGuideCatalog(DOCS_ROOT)) {
-    if (!have.has(entry.path)) entries.push(entry);
-  }
-  return entries.sort((a, b) =>
-    a.title.localeCompare(b.title),
-  );
+  const translatedPaths = new Set(entries.map((entry) => entry.path));
+  entries.push(...await scanGuideCatalog(DOCS_ROOT, translatedPaths));
+  return entries.sort((a, b) => a.title.localeCompare(b.title, "ko"));
 }
 
-async function scanGuideCatalog(root: string): Promise<GuideCatalogEntry[]> {
+async function scanGuideCatalog(
+  root: string,
+  skipPaths?: ReadonlySet<string>,
+): Promise<GuideCatalogEntry[]> {
   const glob = new Glob("**/*.md");
   const entries: GuideCatalogEntry[] = [];
 
@@ -83,6 +82,7 @@ async function scanGuideCatalog(root: string): Promise<GuideCatalogEntry[]> {
     absolute: false,
   })) {
     const normalizedPath = relativePath.replace(/\\/g, "/");
+    if (skipPaths?.has(normalizedPath)) continue;
 
     const file = Bun.file(
       resolve(root, relativePath),
@@ -142,13 +142,17 @@ async function documentResponse(
   }
 
   let file = Bun.file(filePath);
+  let found = await file.exists();
 
-  if (!(await file.exists()) && root !== DOCS_ROOT) {
+  if (!found && root !== DOCS_ROOT) {
     const fallbackPath = resolveDocumentPath(requestPath, DOCS_ROOT);
-    if (fallbackPath) file = Bun.file(fallbackPath);
+    if (fallbackPath) {
+      file = Bun.file(fallbackPath);
+      found = await file.exists();
+    }
   }
 
-  if (!(await file.exists())) {
+  if (!found) {
     return Response.json(
       { error: "Document not found" },
       { status: 404 },

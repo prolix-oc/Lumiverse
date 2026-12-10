@@ -932,6 +932,7 @@
     "branch": "Branch",
     "commit": "Commit",
     "runtime": "Laufzeit",
+    "backgroundProcesses": "Hintergrundprozesse",
     "os": "Betriebssystem",
     "host": "Host",
     "cpu": "CPU",

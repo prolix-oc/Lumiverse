@@ -111,7 +111,7 @@ cd ~/Lumiverse
 
 데이터 디렉터리는 유지되지만 의존성 버전이 다시 결정될 수 있습니다. Apache Arrow/백엔드 오류는 프런트엔드 바인딩 오류와 원인이 다를 수 있습니다. 도움을 요청할 때 실패한 패키지 이름과 터미널 출력을 보관하세요.
 
-## 데이터를 보존하면서 재설치
+## <a id="reinstall-while-preserving-your-data"></a>데이터를 보존하면서 재설치
 
 먼저 Lumiverse를 중지하세요. 다음 예시는 기본 `~/Lumiverse/data` 디렉터리를 가정합니다. `.env`에 `DATA_DIR`를 설정했다면 실제 디렉터리를 찾아 백업하세요. 설치가 있는 환경, 즉 기본 Termux 또는 Ubuntu에서 이 단계를 실행하세요.
 

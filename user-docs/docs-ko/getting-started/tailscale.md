@@ -51,7 +51,7 @@ Tailscale이 연결된 상태에서 `tailscale serve status`에 표시된 HTTPS 
 
 모바일 PWA는 이 HTTPS 주소에서 브라우저의 **앱 설치** 또는 **홈 화면에 추가**로 설치하세요. iPhone에서는 Safari 공유 메뉴의 **홈 화면에 추가**를 사용합니다. 설치된 앱을 열고 로그인하여 채팅에 접근할 수 있는지 확인하세요.
 
-## 문제 해결
+## <a id="troubleshooting"></a>문제 해결
 
 - **호스트에서 localhost가 열리지 않음:** 로컬 서버부터 해결하세요. 포트와 터미널 출력을 확인합니다.
 - **원격 주소가 열리지 않음:** 두 기기의 Tailscale 연결, tailnet 접근 규칙, `tailscale serve status`를 확인합니다.

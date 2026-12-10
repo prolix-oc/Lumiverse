@@ -192,7 +192,7 @@ handler. Desktop tries the OpenURI portal, then a host launcher when no portal
 request was dispatched. A cancelled or ambiguous portal request does not
 silently launch a second browser. Use the manual sign-in link or Retry.
 
-Official AppImages include their GStreamer audio plugins. Installing host
+<a id="audio-is-silent-on-linux"></a>Official AppImages include their GStreamer audio plugins. Installing host
 plugins does not repair an older incomplete bundle; download a current build.
 Distro-native packages and raw binaries need their own matching GTK/WebKitGTK
 and GStreamer base/good runtime packages.

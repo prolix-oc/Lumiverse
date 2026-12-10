@@ -427,7 +427,7 @@ test('ignores a late document response after navigating back', async () => {
   }
 })
 
-test('requests catalogs and documents in the UI language and reloads on language changes', async () => {
+test('reloads localized guides while preserving the current page and reader mode', async () => {
   const container = document.createElement('div')
   document.body.append(container)
   const root = createRoot(container)
@@ -437,9 +437,12 @@ test('requests catalogs and documents in the UI language and reloads on language
     requestedUrls.push(url)
     const language = url.searchParams.get('lang') ?? 'en'
     if (url.pathname.endsWith('/catalog')) {
-      return Response.json([{ path: 'index.md', title: `Catalog ${language}`, searchText: `Catalog ${language}` }])
+      return Response.json([{ path: 'other.md', title: `Catalog ${language}`, searchText: `Catalog ${language}` }])
     }
-    return new Response(`# Document ${language}`)
+    if (url.pathname.endsWith('/aW5kZXgubWQ')) {
+      return new Response('# Home\n\n[Open chapter](other.md#chapter)')
+    }
+    return new Response(`# <a id="chapter"></a>Document ${language}\n\n[Download](assets/example.json)`)
   }) as typeof fetch
 
   try {
@@ -450,16 +453,29 @@ test('requests catalogs and documents in the UI language and reloads on language
       openGuide({ kind: 'builtin', path: 'index.md' }, 'Guides', null)
       root.render(createElement(GuideReaderHost))
     })
+    await waitForText(container, 'Open chapter')
+    expect(requestedUrls[1].pathname).toBe('/api/v1/docs/file/aW5kZXgubWQ')
+    await act(async () => {
+      container.querySelector<HTMLAnchorElement>('a[data-guide-path="other.md"]')!.click()
+    })
+    await waitForText(container, 'Document ko')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Half-dock view"]')!.click()
+    })
     for (const language of ['ko', 'en', 'fr', 'ko-KR']) {
       await act(async () => { await i18n.changeLanguage(language) })
-      await waitForText(container, `Document ${language}`)
-      await waitForText(container, `Catalog ${language}`)
+      await waitForText(document.body, `Document ${language}`)
+      await waitForText(document.body, `Catalog ${language}`)
       expect(requestedUrls.slice(-2).map((url) => url.searchParams.get('lang') ?? 'en'))
         .toEqual([language, language])
-      expect(requestedUrls.at(-2)?.pathname).toBe('/api/v1/docs/catalog')
-      expect(requestedUrls.at(-1)?.pathname).toBe('/api/v1/docs/file/aW5kZXgubWQ')
+      expect(requestedUrls.at(-1)?.pathname).toBe('/api/v1/docs/file/b3RoZXIubWQ')
+      expect(document.body.querySelector('#chapter')).not.toBeNull()
+      expect(document.body.querySelector('[aria-label="Half-dock view"]')?.getAttribute('aria-pressed')).toBe('true')
+      const download = document.body.querySelector<HTMLAnchorElement>('a[download="example.json"]')
+      expect(download?.pathname).toBe('/api/v1/docs/file/YXNzZXRzL2V4YW1wbGUuanNvbg')
+      expect(download ? new URL(download.href).searchParams.get('lang') ?? 'en' : null).toBe(language)
     }
-    expect(requestedUrls).toHaveLength(8)
+    expect(requestedUrls).toHaveLength(9)
     await act(async () => closeGuide())
   } finally {
     await act(async () => root.unmount())

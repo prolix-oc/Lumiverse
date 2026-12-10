@@ -119,7 +119,7 @@ SMART 수동 설치, Linux의 `sudo` 요구 사항, 표시되는 드라이브 �
 
 ---
 
-## 시작 스크립트 옵션
+## <a id="start-script-options"></a>시작 스크립트 옵션
 
 시작 스크립트의 동작은 다음 플래그로 제어합니다.
 
@@ -238,7 +238,7 @@ volumes:
 docker-compose -f docker-compose.build.yml up -d
 ```
 
-#### 새 프런트엔드 번들 강제 생성
+#### <a id="forcing-a-fresh-frontend-bundle"></a>새 프런트엔드 번들 강제 생성
 
 빌드 과정은 Docker 레이어 캐시를 사용합니다. 프런트엔드 입력에 유의미한 변화가 없으면 이전 Vite 번들을 재사용합니다. 보통 바람직한 동작이지만 `staging`처럼 변경이 잦은 브랜치를 따라간다면 이미지에 넣기 전에 현재 체크아웃에서 번들을 재빌드했음을 보장하고 싶을 수 있습니다.
 
@@ -338,7 +338,7 @@ Docker 구성은 명명된 볼륨(`lumiverse-data`)을 `/app/data`에 마운트�
 
 ---
 
-## 구성
+## <a id="configuration"></a>구성
 
 원격 접속과 모바일 PWA의 단계별 설정은 [Tailscale을 이용한 원격 접속](tailscale.md)을 보세요.
 
@@ -367,7 +367,7 @@ Lumiverse는 런타임 구성에 `.env` 파일을 사용합니다(설정 마법�
 
 API 키와 계정 비밀번호는 `data/` 디렉터리에 암호화해 저장하며 `.env`에는 저장하지 않습니다. 기존 설치를 의도적으로 이어 쓰는 경우가 아니면 `AUTH_SECRET`과 `ENCRYPTION_KEY`는 설정하지 마세요.
 
-### 직접 TLS와 사용자 지정 인증서
+### <a id="direct-tls-and-custom-certificates"></a>직접 TLS와 사용자 지정 인증서
 
 Lumiverse는 요청이 Hono에 도달하기 전에 Bun에서 직접 TLS를 종료할 수 있습니다. 직접 TLS는 같은 포트에서 HTTP/2 또는 HTTP/1.1을 협상하며 WebSocket 클라이언트는 계속 HTTP/1.1 업그레이드를 사용합니다. 이미 ACME 발급과 갱신을 관리한다면 리버스 프록시도 좋은 선택이지만 자체 인증서가 있다면 더 이상 필수는 아닙니다.
 
@@ -419,7 +419,7 @@ services:
 
 ---
 
-## 업데이트
+## <a id="updating"></a>업데이트
 
 가장 쉬운 업데이트 방법은 실행 중인 앱의 **운영자 패널**을 사용하는 것입니다. 터미널 조작이 필요 없습니다.
 
@@ -460,7 +460,7 @@ services:
 
 ---
 
-## 브랜치 전환
+## <a id="switching-branches"></a>브랜치 전환
 
 Lumiverse는 두 개의 장기 유지 브랜치를 제공합니다.
 
@@ -518,7 +518,7 @@ Lumiverse는 두 개의 장기 유지 브랜치를 제공합니다.
 
 ---
 
-## SillyTavern에서 마이그레이션
+## <a id="migrating-from-sillytavern"></a>SillyTavern에서 마이그레이션
 
 Lumiverse에는 SillyTavern의 캐릭터, 채팅 기록, 월드북, 페르소나를 가져오는 마이그레이션 도구가 있습니다. 로컬 디렉터리에서 옮기거나, 다른 기기에 SillyTavern이 있다면 **SFTP** 또는 **SMB**로 원격 컴퓨터에 연결할 수 있습니다.
 
@@ -639,7 +639,7 @@ SSH로 원격 컴퓨터에 연결합니다. SillyTavern이 VPS, 홈 서버 또�
 7. **확인과 가져오기** — 요약을 검토하고 마이그레이션을 시작합니다. 진행 상황과 로그가 실시간 스트리밍됩니다.
 8. **결과** — 가져온 항목, 건너뛴 항목, 실패한 항목 수를 확인합니다.
 
-### TagLibrary 다시 적용
+### <a id="taglibrary-re-apply"></a>TagLibrary 다시 적용
 
 SillyTavern의 독립적인 **TagLibrary** 확장 기능은 캐릭터 태그를 카드 밖에 저장하므로 일반 SillyTavern 내보내기에는 포함되지 *않습니다*. Lumiverse에서 다시 가져올 수 있습니다.
 

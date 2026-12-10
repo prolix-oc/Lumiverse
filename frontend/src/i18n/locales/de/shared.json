@@ -81,6 +81,7 @@
     "dismiss": "Schließen"
   },
   "imageCrop": {
+    "failed": "Das Bild konnte nicht zugeschnitten werden. Versuche es mit einem kleineren Bild oder einer kürzeren Animation.",
     "zoom": "Zoom",
     "cropping": "Wird zugeschnitten...",
     "confirm": "Bestätigen"

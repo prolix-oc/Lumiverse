@@ -211,7 +211,7 @@ OpenAI Images 요청/응답 형식으로 `POST {base}/images/generations`를 제
 
 ---
 
-## ComfyUI 워크플로
+## <a id="comfyui-workflows"></a>ComfyUI 워크플로
 
 ComfyUI에는 고정된 매개변수가 없습니다. 무엇을 조정할지는 워크플로가 정의합니다. Lumiverse는 **워크플로 가져오기** 단계로 이를 처리합니다.
 
