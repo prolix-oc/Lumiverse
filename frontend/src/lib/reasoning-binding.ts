@@ -186,6 +186,9 @@ export function normalizeReasoningSettingsForProvider(
   if (typeof normalizedSettings.clearThinking !== 'boolean') {
     delete normalizedSettings.clearThinking
   }
+  if (typeof normalizedSettings.streamToolCalls !== 'boolean') {
+    delete normalizedSettings.streamToolCalls
+  }
   if (typeof normalizedSettings.replayThoughtSignatures !== 'boolean') {
     delete normalizedSettings.replayThoughtSignatures
   }
@@ -271,6 +274,7 @@ export function getReasoningBindingSummary(settings: ReasoningSettings, promptBi
   if (typeof settings.clearThinking === 'boolean') {
     parts.push(`clear thinking ${settings.clearThinking ? 'on' : 'off'}`)
   }
+  if (settings.streamToolCalls === true) parts.push('tool streaming on')
   if (settings.replayThoughtSignatures) parts.push('replay thought signatures')
   if (settings.customBody?.enabled) parts.push('custom body on')
 
@@ -306,6 +310,7 @@ export function areReasoningSettingsEqual(a: ReasoningSettings, b: ReasoningSett
     // binding as changed.
     && (typeof a.clearThinking === 'boolean' ? a.clearThinking : undefined)
       === (typeof b.clearThinking === 'boolean' ? b.clearThinking : undefined)
+    && (a.streamToolCalls === true) === (b.streamToolCalls === true)
     && (typeof a.replayThoughtSignatures === 'boolean' ? a.replayThoughtSignatures : undefined)
       === (typeof b.replayThoughtSignatures === 'boolean' ? b.replayThoughtSignatures : undefined)
     && (a.customBody?.enabled ?? false) === (b.customBody?.enabled ?? false)

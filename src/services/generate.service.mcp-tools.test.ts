@@ -73,22 +73,25 @@ afterAll(() => {
   closeDatabase();
 });
 
-type Provider = "google" | "anthropic" | "openai";
+type Provider = "google" | "anthropic" | "openai" | "zai";
 function definitions(request: any, provider: Provider): any[] {
   if (provider === "google") return request.tools?.[0]?.functionDeclarations ?? [];
-  if (provider === "openai") return (request.tools ?? []).map((value: any) => value.function);
+  if (provider === "openai" || provider === "zai") return (request.tools ?? []).map((value: any) => value.function);
   return request.tools ?? [];
 }
 
 async function run(options: {
   provider?: Provider; functionCalling?: boolean; macro?: string; noPreset?: boolean;
   impersonate?: boolean; owner?: string; councilOnly?: boolean; dryRun?: boolean;
-  boundFunctionCalling?: boolean; forcePreset?: boolean;
+  boundFunctionCalling?: boolean; forcePreset?: boolean; streamToolCalls?: boolean;
 } = {}) {
   const provider = options.provider ?? "google";
   const owner = options.owner ?? userId;
   const connection = await connections.createConnection(owner, {
-    name: "MCP mock", provider, model: "test-model", api_url: "https://example.test",
+    name: "MCP mock", provider, model: provider === "zai" ? "glm-5.4" : "test-model", api_url: "https://example.test",
+    metadata: options.streamToolCalls ? {
+      reasoningBindings: { settings: { streamToolCalls: true, apiReasoning: false } },
+    } : undefined,
   });
   const preset = options.noPreset ? null : presets.createPreset(owner, {
     name: "MCP test", provider,
@@ -117,7 +120,7 @@ async function run(options: {
   const input = {
     userId: owner, chat_id: chat.id, connection_id: connection.id, preset_id: preset?.id,
     force_preset_id: options.forcePreset,
-    parameters: { _streaming: false },
+    parameters: { _streaming: options.streamToolCalls === true },
     ...(options.impersonate ? { generation_type: "impersonate" as const } : {}),
   };
   if (options.dryRun) return { requests: [], preview: await dryRunGeneration(input) };
@@ -138,6 +141,21 @@ async function run(options: {
       content: calls.length ? calls.map((call, index) => ({ type: "tool_use", id: `call_${index}`, name: call.name, input: call.args })) : [{ type: "text", text: "Done." }],
       stop_reason: calls.length ? "tool_use" : "end_turn", usage: { input_tokens: 5, output_tokens: 7 },
     });
+    if (request.stream) {
+      const deltas = calls.flatMap((call, index) => {
+        const args = JSON.stringify(call.args);
+        return [
+          { tool_calls: [{ index, id: `call_${index}`, function: { name: call.name, arguments: args.slice(0, 3) } }] },
+          { tool_calls: [{ index, function: { arguments: args.slice(3) } }] },
+        ];
+      });
+      const chunks = calls.length
+        ? deltas.map((delta) => ({ delta, finish_reason: null }))
+        : [{ delta: { content: "Done." }, finish_reason: null }];
+      const events = [...chunks, { delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }];
+      const body = events.map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`).join("");
+      return new Response(`${body}data: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+    }
     return Response.json({
       choices: [{ message: calls.length ? { content: "", tool_calls: calls.map((call, index) => ({
         id: `call_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) },
@@ -168,6 +186,16 @@ describe("MCP tools in primary generation", () => {
       expect(JSON.stringify(requests[1])).toContain("MCP_RESULT");
     });
   }
+
+  test("uses the bound Z.ai streaming switch and executes a tool with fragmented arguments", async () => {
+    const { requests } = await run({ provider: "zai", streamToolCalls: true });
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]).toMatchObject({ stream: true, tool_stream: true, reasoning_effort: "low" });
+    expect(requests[0]._zai_tool_stream).toBeUndefined();
+    expect(callSpy.mock.calls).toEqual([[userId, serverId, "lookup", { query: "Query 0" }, expect.any(Number)]]);
+    expect(requests[1].messages.at(-1)).toEqual({ role: "tool", tool_call_id: "call_0", content: "MCP_RESULT" });
+  });
 
   test("routes identically named tools to their own servers", async () => {
     discovered = [tool(), tool("lookup", otherServerId)];

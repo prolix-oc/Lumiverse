@@ -467,7 +467,7 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
   }
 
   /** Keys that are internal to Lumiverse and should never be sent to any provider API. */
-  protected static readonly INTERNAL_PARAMS = new Set(["max_context_length", "_include_usage", "use_responses_api", "_nanogpt"]);
+  protected static readonly INTERNAL_PARAMS = new Set(["max_context_length", "_include_usage", "use_responses_api", "_nanogpt", "_zai_tool_stream"]);
 
   /** Serialize once with the same message expansion rules used on the wire. */
   serializeMessages(messages: LlmMessage[]): any[] {

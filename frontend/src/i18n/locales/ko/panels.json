@@ -359,6 +359,8 @@
     "autoParseThoughtsHint": "표시 전용: 메시지 말풍선에서 사고 과정 태그를 제거합니다.",
     "apiReasoning": "API 추론",
     "apiReasoningHint": "지원되는 경우 프로바이더에서 자체 제공하는 추론을 요청합니다.",
+    "toolStreaming": "도구 호출 스트리밍",
+    "toolStreamingHint": "응답 스트리밍이 켜져 있을 때 함수 호출 인수를 스트리밍합니다.",
     "clearThinking": "사고 과정 지우기",
     "clearThinkingHint": "Z.AI 전용입니다. 네이티브 도구 호출 간 추론을 유지하려면 끄고, 턴 사이에 추론을 지우려면 켜 두십시오.",
     "clearThinkingDisabledHint": "API 추론이 활성화되었을 때만 전송됩니다. 이 설정을 변경하기 전까지는 Z.AI의 기본값이 사용됩니다.",

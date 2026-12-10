@@ -17,6 +17,7 @@ const currentSettings: ReasoningSettings = {
   keepInHistory: -1,
   thinkingDisplay: 'auto',
   clearThinking: false,
+  streamToolCalls: true,
   replayThoughtSignatures: true,
   customBody: { enabled: true, rawJson: '{"temperature":0.7}' },
 }
@@ -46,16 +47,24 @@ describe('captureReasoningBindings', () => {
     const legacySnapshot = {
       ...currentSettings,
       clearThinking: null,
+      streamToolCalls: null,
       replayThoughtSignatures: null,
     } as unknown as ReasoningSettings
     const expectedCurrentSettings = { ...currentSettings }
     delete expectedCurrentSettings.clearThinking
+    delete expectedCurrentSettings.streamToolCalls
     delete expectedCurrentSettings.replayThoughtSignatures
 
     expect(
       normalizeReasoningSettingsForProvider(legacySnapshot, 'google', 'gemini-2.5-pro'),
     ).toEqual(expectedCurrentSettings)
     expect(areReasoningSettingsEqual(legacySnapshot, expectedCurrentSettings)).toBe(true)
+  })
+
+  test('detects a change to tool streaming on a saved Z.ai connection', () => {
+    const binding = captureReasoningBindings(currentSettings, '', 'zai', 'glm-5.4')
+    expect(binding.settings.streamToolCalls).toBe(true)
+    expect(areReasoningSettingsEqual(binding.settings, { ...binding.settings, streamToolCalls: false })).toBe(false)
   })
 
   test('exposes the reasoning effort picker for GLM 5.3 Flash and GLM 5.4', () => {

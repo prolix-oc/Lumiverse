@@ -295,6 +295,8 @@
     "autoParseThoughtsHint": "僅影響顯示：從訊息氣泡中移除 thinking 標籤",
     "apiReasoning": "API 推理",
     "apiReasoningHint": "若提供商支持，請求其原生推理能力",
+    "toolStreaming": "工具呼叫串流",
+    "toolStreamingHint": "啟用回應串流時，逐步接收函式呼叫的引數。",
     "reasoningEffort": "推理強度",
     "toggleOnlyFor": "（{{provider}} 僅支持開關）",
     "disabledWhileApiOff": "（API 推理關閉時不可用）",

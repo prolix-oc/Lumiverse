@@ -359,6 +359,8 @@
     "autoParseThoughtsHint": "Nur Anzeige: Denk-Tags aus Nachrichtenblasen entfernen",
     "apiReasoning": "API-Reasoning",
     "apiReasoningHint": "Natives Reasoning vom Anbieter anfordern, falls verfügbar",
+    "toolStreaming": "Streaming für Tool-Aufrufe",
+    "toolStreamingHint": "Funktionsargumente streamen, wenn Antwort-Streaming aktiviert ist.",
     "clearThinking": "Denken löschen",
     "clearThinkingHint": "Nur Z.AI. Deaktivieren, um Reasoning zwischen nativen Tool-Aufrufen beizubehalten; aktiviert lassen, um Reasoning zwischen den Zügen zu löschen.",
     "clearThinkingDisabledHint": "Wird nur gesendet, wenn API-Reasoning aktiviert ist. Bis du diese Einstellung änderst, gilt der Standard von Z.AI.",

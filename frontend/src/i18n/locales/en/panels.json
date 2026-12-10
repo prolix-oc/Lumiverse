@@ -359,6 +359,8 @@
     "autoParseThoughtsHint": "Display only: strip thinking tags from message bubbles",
     "apiReasoning": "API Reasoning",
     "apiReasoningHint": "Request native reasoning from the provider, if available",
+    "toolStreaming": "Tool Streaming",
+    "toolStreamingHint": "Stream function-call arguments when response streaming is enabled.",
     "clearThinking": "Clear Thinking",
     "clearThinkingHint": "Z.AI only. Turn off to preserve reasoning between native tool calls; leave it on to clear reasoning between turns.",
     "clearThinkingDisabledHint": "Only sent when API reasoning is enabled. Z.AI's default is used until you change this setting.",

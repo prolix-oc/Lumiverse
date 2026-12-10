@@ -295,6 +295,8 @@
     "autoParseThoughtsHint": "表示のみ: メッセージ吹き出しから思考タグを削除",
     "apiReasoning": "API 推論",
     "apiReasoningHint": "可能な場合、プロバイダーからネイティブ推論を要求",
+    "toolStreaming": "ツール呼び出しのストリーミング",
+    "toolStreamingHint": "応答のストリーミングが有効な場合に、関数呼び出しの引数を逐次受信します。",
     "reasoningEffort": "推論の努力",
     "toggleOnlyFor": "({{provider}} の場合のみ切り替え)",
     "disabledWhileApiOff": "(API 推論が有効な間は無効) off)",

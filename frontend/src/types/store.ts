@@ -463,6 +463,8 @@ export interface ReasoningSettings {
   thinkingDisplay: ThinkingDisplay
   /** Z.AI-only. Omitted means use Z.AI's API/model default. */
   clearThinking?: boolean
+  /** Z.AI-only. Streams native function-call arguments with the response. */
+  streamToolCalls?: boolean
   /** Google Gemini / Vertex only. Replays optional non-tool thought signatures. */
   replayThoughtSignatures?: boolean
   /**
