@@ -202,14 +202,30 @@ describe('Loom malformed preset recovery', () => {
     expect(warnings).toContain('loomBuilder.toast.presetRecovered')
   })
 
-  test('still imports portable presets with no stored id', async () => {
-    addPreset('working')
+  test.each(['portable', 'wrapped', 'backend'] as const)('imports a %s preset using definition defaults', async (format) => {
+    const source = createNewLoomPreset('Existing preset')
+    const block = source.blocks[0]
+    block.variables = [{ id: 'tone', name: 'tone', label: 'Tone', type: 'text', defaultValue: 'Neutral' }]
+    source.promptVariables = { [block.id]: { tone: 'My saved choice' } }
+    const working = { ...marshalPreset(source), id: 'working', created_at: 1, updated_at: 1 } as Preset
+    rows.set(working.id, working)
     await mount('working')
-    const exported = createPortableLoomPresetExport(createNewLoomPreset('Portable upload'))
+
+    source.promptVariables = { [block.id]: { tone: 'Choice in file' } }
+    const exported = createPortableLoomPresetExport(source)
     expect(Object.hasOwn(exported, 'id')).toBe(false)
-    await act(async () => { await surface.importFromFile(JSON.parse(JSON.stringify(exported)), 'portable.json') })
-    expect(surface.activePreset?.name).toBe('Portable upload')
+    const payload = format === 'backend'
+      ? { ...working, metadata: { ...working.metadata, promptVariables: source.promptVariables } }
+      : format === 'wrapped'
+        ? { type: 'lumiverse_preset', preset: { ...exported, lumihubMeta: { promptVariables: source.promptVariables } } }
+        : exported
+    await act(async () => { await surface.importFromFile(JSON.parse(JSON.stringify(payload)), 'preset.json') })
+    expect(surface.activePreset?.id).toBe('recovered')
+    expect(surface.activePreset?.promptVariables).toEqual({})
+    expect(surface.activePreset?.blocks[0].variables?.[0].defaultValue).toBe('Neutral')
+    expect(rows.get('working')?.metadata.promptVariables).toEqual({ [block.id]: { tone: 'My saved choice' } })
     expect(created).toHaveLength(1)
+    expect(writes).toEqual([])
     expect(surface.isLoading).toBe(false)
   })
 

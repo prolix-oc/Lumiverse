@@ -321,6 +321,8 @@ export function getRemotePresetOrigin(
 
 function markPresetAsLocalImport(preset: LoomPreset): LoomPreset {
   const migrated = migratePreset(preset)
+  // A new local copy inherits the variable definitions and starts with their defaults.
+  migrated.promptVariables = {}
   migrated.lumihubMeta = {
     ...(migrated.lumihubMeta ?? {}),
     // A file import is a local copy even when its export retains attribution.
@@ -571,10 +573,10 @@ export function marshalPreset(loom: LoomPreset): CreatePresetInput {
       coverUrl: loom.coverUrl ?? null,
       isDefault: loom.isDefault,
       lastProfileKey: loom.lastProfileKey,
-      promptVariables: pruneOrphanPromptVariables(loom.promptVariables, blocks),
       // Preserve LumiHub provenance + version so an edit doesn't strip them from the metadata column.
       ...(loom.lumihubMeta ?? {}),
       ...(loom.presetVersion ? { _lumiverse_preset_version: loom.presetVersion } : {}),
+      promptVariables: pruneOrphanPromptVariables(loom.promptVariables, blocks),
     },
   }
 }
