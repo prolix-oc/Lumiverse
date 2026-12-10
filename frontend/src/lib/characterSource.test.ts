@@ -61,51 +61,70 @@ describe('character source attribution', () => {
   })
 
   test.each([
-    ['https://lumi.spot/@archkr', 'lumihub', 'https://lumi.spot/@archkr'],
-    ['lumi.spot/@archkr', 'lumihub', 'https://lumi.spot/@archkr'],
-    [' https://LUMI.SPOT/characters/card-id?view=full#details ', 'lumihub', 'https://lumi.spot/characters/card-id?view=full#details'],
-    ['https://www.lumi.spot/characters/card-id/', 'lumihub', 'https://www.lumi.spot/characters/card-id/'],
-    ['https://illarin.com/a/card-id/card-name', 'illarin', 'https://illarin.com/a/card-id/card-name'],
-    ['illarin.com/a/card-id/card-name', 'illarin', 'https://illarin.com/a/card-id/card-name'],
-    ['https://www.illarin.com/@creator', 'illarin', 'https://www.illarin.com/@creator'],
-    ['//illarin.com/a/card-id/card-name?version=2#details', 'illarin', 'https://illarin.com/a/card-id/card-name?version=2#details'],
-  ] as const)('preserves hub source %s through saving and reloading', (input, provider, url) => {
+    ['https://lumi.spot/@archkr', 'https://lumi.spot/@archkr'],
+    ['lumi.spot/@archkr', 'https://lumi.spot/@archkr'],
+    [' https://LUMI.SPOT/characters/card-id?view=full#details ', 'https://lumi.spot/characters/card-id?view=full#details'],
+    ['https://www.lumi.spot/characters/card-id/', 'https://www.lumi.spot/characters/card-id/'],
+    ['https://lumi.spot/', 'https://lumi.spot/'],
+    ['https://illarin.com/a/card-id/card-name', 'https://illarin.com/a/card-id/card-name'],
+    ['illarin.com/a/card-id/card-name', 'https://illarin.com/a/card-id/card-name'],
+    ['https://www.illarin.com/@creator', 'https://www.illarin.com/@creator'],
+    ['https://chub.ai/users/creator', 'https://chub.ai/users/creator'],
+    ['https://chub.ai/characters/Creator', 'https://chub.ai/characters/Creator'],
+    ['https://chub.ai/characters/Creator/Card/related', 'https://chub.ai/characters/Creator/Card/related'],
+    ['https://chub.ai/characters/Creator/Card%2FRelated', 'https://chub.ai/characters/Creator/Card%2FRelated'],
+    ['https://creator.example', 'https://creator.example/'],
+    ['//creator.example/cards/hero?version=2#details', 'https://creator.example/cards/hero?version=2#details'],
+    ['http://portfolio.example:8080/cards/Red%20Fox', 'http://portfolio.example:8080/cards/Red%20Fox'],
+  ] as const)('preserves web source %s through saving and reloading', (input, url) => {
     const source = parseCharacterSourceInput(input)
-    expect(source).toEqual({ provider, url })
+    expect(source).toEqual({ url })
     const extensions = setCharacterSource({ unrelated: { keep: true } }, source)
     expect(extensions).toEqual({ unrelated: { keep: true }, _lumiverse_source_url: url })
     expect(readCharacterSourceUrl(JSON.parse(JSON.stringify(extensions)))).toBe(url)
   })
 
   test.each([
-    'https://chub.ai/characters/Creator/Card?view=full',
-    'https://characterhub.org/characters/Creator/Card/',
+    'https://chub.ai/characters/Creator/Card',
     'chub.ai/characters/Creator/Card',
     'characters/Creator/Card',
     'Creator/Card',
   ])('keeps Chub source compatibility for %s', (input) => {
     const source = parseCharacterSourceInput(input)
-    expect(source).toEqual({ provider: 'chub', fullPath: 'Creator/Card', url: 'https://chub.ai/characters/Creator/Card' })
+    expect(source).toEqual({ chubFullPath: 'Creator/Card', url: 'https://chub.ai/characters/Creator/Card' })
     const extensions = setCharacterSource({}, source)
     expect(extensions).toEqual({ chub: { full_path: 'Creator/Card' } })
     expect(readCharacterSourceUrl(extensions)).toBe('https://chub.ai/characters/Creator/Card')
   })
 
+  test('keeps the supplied Chub card URL alongside its portable path', () => {
+    const url = 'https://characterhub.org/characters/Creator/Card/?view=full#credits'
+    const source = parseCharacterSourceInput(url)
+    expect(source).toEqual({ url, chubFullPath: 'Creator/Card' })
+    const extensions = setCharacterSource({}, source)
+    expect(extensions).toEqual({ _lumiverse_source_url: url, chub: { full_path: 'Creator/Card' } })
+    expect(readCharacterSourceUrl(extensions)).toBe(url)
+    expect(readChubFullPath(extensions)).toBe('Creator/Card')
+  })
+
   test.each([
     '',
     'not-a-source',
-    'https://lumi.spot/',
-    'https://illarin.com/',
-    'https://chub.ai/characters/Creator',
-    'https://lumi.spot.evil.example/@archkr',
-    'https://example.com/characters/card',
+    'https://',
+    'https:/creator.example/card',
+    'https:///creator.example/card',
+    'https://creat\tor.example/card',
     'https://lumi.spot@evil.example/@archkr',
     'https://someone:secret@illarin.com/a/card-id/card-name',
     'ftp://lumi.spot/@archkr',
     'javascript:alert(1)//card',
+    'jav\tascript:alert(1)//card',
+    'data:text/html,card',
+    'file:///path/to/card',
     'https://[invalid]/card',
   ])('rejects invalid source %s', (input) => {
     expect(parseCharacterSourceInput(input)).toBeNull()
+    expect(readCharacterSourceUrl({ _lumiverse_source_url: input })).toBeNull()
   })
 
   test('reads legacy Chub sources and ignores invalid explicit source metadata', () => {
@@ -119,27 +138,24 @@ describe('character source attribution', () => {
     expect(readCharacterSourceUrl(null)).toBeNull()
   })
 
-  test('switches providers and clears attribution without losing other metadata', () => {
+  test('switches sources and clears attribution without losing other metadata', () => {
     const original = {
       unrelated: { keep: true },
       _lumiverse_chub_slug: 'old/card',
       chub: { full_path: 'old/card', fullPath: 'older/card', description: 'keep' },
     }
-    const lumi = setCharacterSource(original, parseCharacterSourceInput('https://lumi.spot/@archkr'))
-    expect(lumi).toEqual({
+    const website = setCharacterSource(original, parseCharacterSourceInput('https://creator.example/@archkr'))
+    expect(website).toEqual({
       unrelated: { keep: true },
       chub: { description: 'keep' },
-      _lumiverse_source_url: 'https://lumi.spot/@archkr',
+      _lumiverse_source_url: 'https://creator.example/@archkr',
     })
     expect(original.chub.full_path).toBe('old/card')
     expect(original._lumiverse_chub_slug).toBe('old/card')
 
-    const illarin = setCharacterSource(lumi, parseCharacterSourceInput('https://illarin.com/a/card-id/card-name'))
-    expect(readCharacterSourceUrl(illarin)).toBe('https://illarin.com/a/card-id/card-name')
-
-    const chub = setCharacterSource(illarin, parseCharacterSourceInput('new/card'))
+    const chub = setCharacterSource(website, parseCharacterSourceInput('new/card'))
     expect(chub).toEqual({ unrelated: { keep: true }, chub: { description: 'keep', full_path: 'new/card' } })
-    for (const extensions of [lumi, illarin, chub]) {
+    for (const extensions of [website, chub]) {
       const cleared = setCharacterSource(extensions, null)
       expect(cleared).toEqual({ unrelated: { keep: true }, chub: { description: 'keep' } })
       expect(readCharacterSourceUrl(cleared)).toBeNull()

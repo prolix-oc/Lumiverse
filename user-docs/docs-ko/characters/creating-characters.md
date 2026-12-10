@@ -76,7 +76,7 @@ title: 캐릭터 만들기
 
 ### 원본 출처
 
-Chub, CharacterHub, LumiHub(`lumi.spot`), Illarin(`illarin.com`)에 있는 캐릭터 원본으로 연결합니다. LumiHub와 Illarin 링크는 캐릭터나 제작자 프로필을 가리킬 수 있습니다. Chub의 `creator/character` 경로도 입력할 수 있습니다.
+원본 카드 페이지, 제작자 프로필, 개인 사이트 등 원하는 웹사이트의 전체 HTTP 또는 HTTPS URL을 붙여넣으십시오. Chub의 `creator/character` 경로도 입력할 수 있습니다.
 
 Enter를 누르거나 필드를 벗어나면 저장됩니다. 링크 버튼으로 저장된 출처를 열 수 있으며, 캐릭터 카드를 내보낼 때 출처도 함께 포함됩니다. 필드를 비우면 제거됩니다.
 
