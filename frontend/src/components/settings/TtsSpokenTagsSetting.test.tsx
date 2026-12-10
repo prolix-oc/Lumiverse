@@ -136,6 +136,15 @@ describe('parseTtsSpokenTagDraft', () => {
     const palette = Array.from({ length: 64 }, (_, index) => `color${index}`)
     expect(parseTtsSpokenTagDraft(palette.join(', '), []).added).toEqual(palette)
   })
+
+  test('keeps malformed markers and URLs intact while accepting period separators', () => {
+    expect(parseTtsSpokenTagDraft('olive.moss. https://example.test <denim:bad/tone>', [])).toEqual({
+      added: ['olive', 'moss'],
+      invalid: ['https://example.test', '<denim:bad/tone>'],
+      builtIn: [],
+      duplicate: [],
+    })
+  })
 })
 
 describe('TtsSpokenTagsSetting', () => {
@@ -284,6 +293,7 @@ describe('TtsSpokenTagsSetting', () => {
     expect(host!.querySelector('[role="dialog"]')).toBeNull()
     expect(saved).toEqual([])
     expect(chips()).toEqual(['<copper>', '<amber>'])
+    expect(document.activeElement).toBe(buttonByText('voice.spokenTagsClearAll')!)
   })
 
   test('confirming Clear all empties the list and returns focus to the input', () => {

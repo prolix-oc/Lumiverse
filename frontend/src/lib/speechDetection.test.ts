@@ -130,6 +130,20 @@ describe('custom spoken tags', () => {
     expect(sanitizeForTts('A <http://example.com> B')).toBe('A <http://example.com> B')
   })
 
+  test.each(['</tracker>', '</tracker:inner>'])('drops nested metadata with a shared base and %s', (close) => {
+    const text = `Before <tracker:outer>Hidden <tracker:inner>Also hidden${close} Still hidden</tracker> after.`
+    expect(sanitizeForTts(text, preserveCues)).toBe('Before after.')
+  })
+
+  test('a self-closing modified tag does not consume the outer close or truncate prose', () => {
+    const text = 'Before <tracker:outer>Hidden <tracker:mark data="> /" /> hidden</tracker> <img:hint> after.'
+    expect(sanitizeForTts(text)).toBe('Before after.')
+  })
+
+  test('a stray modified closing tag does not turn an unmodified cue into metadata', () => {
+    expect(sanitizeForTts('Before <giggle> after. </giggle:other>', preserveCues)).toBe('Before <giggle> after.')
+  })
+
   test('a custom tag is never kept as an audio cue', () => {
     expect(sanitizeForTts('Before <speech> after.', { ...custom, ...preserveCues })).toBe('Before after.')
     expect(sanitizeForTts('Before <giggle> after.', { ...custom, ...preserveCues })).toBe('Before <giggle> after.')
@@ -140,7 +154,8 @@ describe('custom spoken tags', () => {
     expect(normalizeTtsTagName('<inner-voice>')).toBe('inner-voice')
     expect(normalizeTtsTagName('</ooc_note >')).toBe('ooc_note')
     expect(normalizeTtsTagName('<copper:whisper>')).toBe('copper')
-    for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>']) {
+    for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>', 'https://example.test',
+      '<speech', 'speech>', 'speech:', '<speech:bad/modifier>', '</speech/>']) {
       expect(normalizeTtsTagName(invalid)).toBeNull()
     }
   })
@@ -159,6 +174,13 @@ describe('custom spoken tags', () => {
 
 describe('Fish Audio directions and parsing', () => {
   const drama = { fishModel: 'drama-3-preview' }
+
+  test('custom prose takes precedence over a Fish delivery tag with the same name', () => {
+    const text = '<whisper>Read me plainly.</whisper> <soft>Keep the direction.</soft>'
+    expect(sanitizeForTts(text, { ...drama, proseTags: ['whisper'] }))
+      .toBe('Read me plainly. <soft>Keep the direction.</soft>')
+    expect(sanitizeForTts(text, drama)).toBe(text)
+  })
 
   test('preserves Drama delivery/language spans and unwraps them for other voices', () => {
     const text = 'Before <whisper>keep <emphasis>these words</emphasis></whisper> <french>Bonjour</french> after.'

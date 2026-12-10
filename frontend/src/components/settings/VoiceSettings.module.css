@@ -190,10 +190,7 @@
 .fieldError {
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   color: var(--lumiverse-danger);
-}
-
-.fieldError:empty {
-  display: none;
+  overflow-wrap: anywhere;
 }
 
 .tagListActions {
@@ -228,6 +225,8 @@
 .tagChip {
   display: flex;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
   gap: 4px;
   padding: 2px 4px 2px 8px;
   border-radius: 5px;
@@ -237,9 +236,15 @@
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
 }
 
+.tagChip code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .tagChipRemove {
   display: grid;
   place-items: center;
+  flex-shrink: 0;
   min-width: 20px;
   min-height: 20px;
   padding: 0;

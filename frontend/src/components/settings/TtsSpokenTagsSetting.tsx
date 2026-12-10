@@ -18,15 +18,18 @@ export interface TtsSpokenTagDraft {
 }
 
 /**
- * Split a draft on commas, semicolons, periods and whitespace so a whole
- * palette can be pasted at once (periods and semicolons can't appear in tag
- * names, so a list copied from prose with trailing periods still works),
- * then sort each entry into what will be added and why the rest won't.
+ * Split a pasted palette and sort each entry by whether it can be added.
+ * Treat periods as separators between valid names so a URL or malformed tag
+ * won't contribute a partial name.
  */
 export function parseTtsSpokenTagDraft(draft: string, tags: readonly string[]): TtsSpokenTagDraft {
   const result: TtsSpokenTagDraft = { added: [], invalid: [], builtIn: [], duplicate: [] }
   const seen = new Set(tags)
-  for (const entry of draft.split(/[\s,;.]+/).filter(Boolean)) {
+  const entries = draft.split(/[\s,;]+/).flatMap((part) => {
+    const names = part.split('.').filter(Boolean)
+    return names.length < 2 || names.every(normalizeTtsTagName) ? names : [part]
+  })
+  for (const entry of entries) {
     const name = normalizeTtsTagName(entry)
     if (!name) result.invalid.push(entry)
     else if (isBuiltInTtsProseTag(name)) result.builtIn.push(name)
@@ -58,6 +61,7 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const [confirmingClear, setConfirmingClear] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+  const clearButtonRef = useRef<HTMLButtonElement>(null)
   const hintId = useId()
   const errorId = useId()
 
@@ -160,7 +164,7 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
         </button>
       </div>
 
-      <div id={errorId} className={styles.fieldError} role="alert">
+      <div id={errorId} className={rejected ? styles.fieldError : styles.srOnly} role="alert">
         {errorLines.map((line) => <div key={line}>{line}</div>)}
       </div>
 
@@ -173,6 +177,7 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
             {copyState === 'copied' ? t('voice.spokenTagsCopied') : t('voice.spokenTagsCopyAll')}
           </button>
           <button
+            ref={clearButtonRef}
             type="button"
             className={`${styles.actionBtn} ${styles.actionBtnDanger}`}
             onClick={() => setConfirmingClear(true)}
@@ -209,11 +214,15 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
         <ConfirmationModal
           isOpen
           variant="danger"
+          focusCancel
           title={t('voice.spokenTagsClearTitle')}
           message={t('voice.spokenTagsClearMessage', { count: tags.length })}
           confirmText={t('voice.spokenTagsClearAll')}
           onConfirm={clearAll}
-          onCancel={() => setConfirmingClear(false)}
+          onCancel={() => {
+            setConfirmingClear(false)
+            clearButtonRef.current?.focus()
+          }}
         />
       )}
     </div>
