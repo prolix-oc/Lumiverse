@@ -16,6 +16,8 @@ interface ConfirmationModalProps {
   variant?: Variant
   confirmText?: string
   cancelText?: string
+  /** Focus the safe action when the dialog opens. */
+  focusCancel?: boolean
   secondaryText?: string
   onSecondary?: () => void
   secondaryVariant?: Variant
@@ -78,6 +80,7 @@ export default function ConfirmationModal({
   variant = 'safe',
   confirmText,
   cancelText,
+  focusCancel = false,
   secondaryText,
   onSecondary,
   secondaryVariant,
@@ -123,6 +126,7 @@ export default function ConfirmationModal({
       maxWidth={420}
       zIndex={zIndex}
       className={styles.modal}
+      aria-label={resolvedTitle}
       style={modalStyle}
       closeOnBackdrop={!loading}
       closeOnEscape={!loading}
@@ -182,6 +186,7 @@ export default function ConfirmationModal({
             onClick={onCancel}
             className={styles.cancelBtn}
             disabled={loading}
+            autoFocus={focusCancel}
           >
             {resolvedCancel}
           </button>

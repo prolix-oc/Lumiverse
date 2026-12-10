@@ -1,5 +1,39 @@
 import { describe, expect, test } from "bun:test";
 import { ZAIProvider } from "./zai";
+import type { GenerationRequest } from "../types";
+
+class TestZAIProvider extends ZAIProvider {
+  requestBody(request: GenerationRequest, stream: boolean) {
+    return this.buildBody(request, stream);
+  }
+}
+
+describe("ZAIProvider tool streaming", () => {
+  const provider = new TestZAIProvider();
+  const request: GenerationRequest = {
+    model: "glm-5.4",
+    messages: [{ role: "user", content: "Look up a reference." }],
+    parameters: { _zai_tool_stream: true },
+    tools: [{ name: "lookup", description: "Find a reference.", parameters: { type: "object" } }],
+  };
+
+  test("sends the setting only for supported streaming requests with function tools", () => {
+    for (const model of ["glm-4.6", "glm-4.7-flashx", "glm-5", "glm-5.1", "glm-5.2", "glm-5.3-flash", "glm-5.4"]) {
+      const body = provider.requestBody({ ...request, model }, true);
+      expect(body.tool_stream).toBe(true);
+      expect(body._zai_tool_stream).toBeUndefined();
+    }
+    expect(provider.requestBody({ ...request, model: "glm-4.5-air" }, true).tool_stream).toBeUndefined();
+    expect(provider.requestBody({ ...request, tools: [] }, true).tool_stream).toBeUndefined();
+    expect(provider.requestBody(request, false).tool_stream).toBeUndefined();
+  });
+
+  test("preserves the API default and explicit request overrides", () => {
+    expect(provider.requestBody({ ...request, parameters: {} }, true).tool_stream).toBeUndefined();
+    expect(provider.requestBody({ ...request, parameters: { _zai_tool_stream: false } }, true).tool_stream).toBe(false);
+    expect(provider.requestBody({ ...request, parameters: { _zai_tool_stream: true, tool_stream: false } }, true).tool_stream).toBe(false);
+  });
+});
 
 describe("ZAIProvider interleaved thinking", () => {
   const provider = new ZAIProvider();
@@ -121,10 +155,11 @@ describe("ZAIProvider interleaved thinking", () => {
     ]);
   });
 
-  test("offers the GLM-5.3 family alongside the GLM-4.5 models that support interleaved thinking", async () => {
+  test("offers GLM-5.4 alongside earlier GLM models", async () => {
     const models = await provider.listModels("", "");
 
     expect(models).toEqual(expect.arrayContaining([
+      "glm-5.4",
       "glm-5.3-flash",
       "glm-5.3",
       "glm-5.2",

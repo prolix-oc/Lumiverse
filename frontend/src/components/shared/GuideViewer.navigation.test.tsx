@@ -13,6 +13,10 @@ import {
 } from 'react'
 import { createRoot } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
+import { createInstance } from 'i18next'
+import { initReactI18next } from 'react-i18next'
+
+const i18n = createInstance()
 
 const dom = new JSDOM(
   '<!doctype html><html><body></body></html>',
@@ -100,6 +104,10 @@ beforeAll(async () => {
     }
   ).IS_REACT_ACT_ENVIRONMENT = true
 
+  await i18n.use(initReactI18next).init({
+    lng: 'en', fallbackLng: 'en',
+    resources: { en: { common: {} }, ko: { common: {} }, fr: { common: {} } },
+  })
   ;({ GuideViewer } = await import('./GuideViewer'))
 })
 
@@ -414,6 +422,64 @@ test('ignores a late document response after navigating back', async () => {
   } finally {
     child.resolve(new Response(''))
     await act(async () => root.unmount())
+    container.remove()
+    globalThis.fetch = originalFetch
+  }
+})
+
+test('reloads localized guides while preserving the current page and reader mode', async () => {
+  const container = document.createElement('div')
+  document.body.append(container)
+  const root = createRoot(container)
+  const requestedUrls: URL[] = []
+  globalThis.fetch = (async (input) => {
+    const url = new URL(String(input), window.location.origin)
+    requestedUrls.push(url)
+    const language = url.searchParams.get('lang') ?? 'en'
+    if (url.pathname.endsWith('/catalog')) {
+      return Response.json([{ path: 'other.md', title: `Catalog ${language}`, searchText: `Catalog ${language}` }])
+    }
+    if (url.pathname.endsWith('/aW5kZXgubWQ')) {
+      return new Response('# Home\n\n[Open chapter](other.md#chapter)')
+    }
+    return new Response(`# <a id="chapter"></a>Document ${language}\n\n[Download](assets/example.json)`)
+  }) as typeof fetch
+
+  try {
+    const { GuideReaderHost } = await import('./GuideReaderHost')
+    const { openGuide, closeGuide } = await import('@/lib/guides/reader-session')
+    await act(async () => {
+      await i18n.changeLanguage('ko')
+      openGuide({ kind: 'builtin', path: 'index.md' }, 'Guides', null)
+      root.render(createElement(GuideReaderHost))
+    })
+    await waitForText(container, 'Open chapter')
+    expect(requestedUrls[1].pathname).toBe('/api/v1/docs/file/aW5kZXgubWQ')
+    await act(async () => {
+      container.querySelector<HTMLAnchorElement>('a[data-guide-path="other.md"]')!.click()
+    })
+    await waitForText(container, 'Document ko')
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Half-dock view"]')!.click()
+    })
+    for (const language of ['ko', 'en', 'fr', 'ko-KR']) {
+      await act(async () => { await i18n.changeLanguage(language) })
+      await waitForText(document.body, `Document ${language}`)
+      await waitForText(document.body, `Catalog ${language}`)
+      expect(requestedUrls.slice(-2).map((url) => url.searchParams.get('lang') ?? 'en'))
+        .toEqual([language, language])
+      expect(requestedUrls.at(-1)?.pathname).toBe('/api/v1/docs/file/b3RoZXIubWQ')
+      expect(document.body.querySelector('#chapter')).not.toBeNull()
+      expect(document.body.querySelector('[aria-label="Half-dock view"]')?.getAttribute('aria-pressed')).toBe('true')
+      const download = document.body.querySelector<HTMLAnchorElement>('a[download="example.json"]')
+      expect(download?.pathname).toBe('/api/v1/docs/file/YXNzZXRzL2V4YW1wbGUuanNvbg')
+      expect(download ? new URL(download.href).searchParams.get('lang') ?? 'en' : null).toBe(language)
+    }
+    expect(requestedUrls).toHaveLength(9)
+    await act(async () => closeGuide())
+  } finally {
+    await act(async () => root.unmount())
+    await i18n.changeLanguage('en')
     container.remove()
     globalThis.fetch = originalFetch
   }

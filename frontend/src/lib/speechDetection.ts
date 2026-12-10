@@ -66,17 +66,30 @@ const METADATA_TAG_RE = /^(?:think|thinking|reasoning|analysis|redacted_thinking
 const AUDIO_CUE_RE = /^<[a-z][\w-]*(?:\s+[^<>=\/"*]+)?\s*\/?>$/i
 
 /** Quoted attribute values can themselves contain `>` characters. */
-const TAG_ATTRIBUTES = String.raw`(?:\s+(?:"[^"]*"|'[^']*'|[^'">])*)?`
-/** Match inner pairs first when metadata nests another block with the same name. */
-const PAIRED_TAG_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}>((?:(?!<\1${TAG_ATTRIBUTES}>)[\s\S])*?)<\/\1\s*>`, 'gi')
+const TAG_ATTRIBUTES = String.raw`(?:\s+(?:"[^"]*"|'[^']*'|[^'"<>])*)?`
+/**
+ * A tag name with optional `:modifier` suffixes, as in `<copper:whisper>`.
+ * The base name before the first colon decides how the tag is treated.
+ */
+const TAG_MODIFIERS = String.raw`(?::[\w-]+)*`
+const TAG_BASE_NAME = String.raw`[a-z][\w-]*`
+const TAG_NAME = String.raw`${TAG_BASE_NAME}${TAG_MODIFIERS}`
+const SELF_CLOSING_TAG_END = String.raw`${TAG_ATTRIBUTES}\s*\/\s*>`
+const OPENING_TAG_END = String.raw`(?!${SELF_CLOSING_TAG_END})${TAG_ATTRIBUTES}>`
+/**
+ * Match inner pairs first when metadata nests another block with the same base name.
+ * A modified opener may close with its full name or its base name
+ * (`<copper:whisper>…</copper>`).
+ */
+const PAIRED_TAG_RE = new RegExp(String.raw`<((${TAG_BASE_NAME})${TAG_MODIFIERS})${OPENING_TAG_END}(?:(?!<\2${TAG_MODIFIERS}${OPENING_TAG_END})[\s\S])*?<\/(?:\1|\2)\s*>`, 'gi')
 /** Self-closing: requires a `/` before the closing `>`. */
-const SELF_CLOSING_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}\s*\/\s*>`, 'gi')
+const SELF_CLOSING_RE = new RegExp(String.raw`<(${TAG_NAME})${SELF_CLOSING_TAG_END}`, 'gi')
 /** Any opening tag (used to find the first unclosed non-prose tag). */
-const OPENING_TAG_RE = new RegExp(String.raw`<([a-z][\w-]*)${TAG_ATTRIBUTES}>`, 'gi')
+const OPENING_TAG_RE = new RegExp(String.raw`<(${TAG_NAME})${OPENING_TAG_END}`, 'gi')
 /** Closing marker `</TAG>`. */
-const CLOSING_TAG_RE = /<\/([a-z][\w-]*)\s*>/gi
+const CLOSING_TAG_RE = new RegExp(String.raw`<\/(${TAG_NAME})\s*>`, 'gi')
 /** HTML or cue marker; whether it survives depends on its syntax and context. */
-const ANY_TAG_MARKER_RE = new RegExp(String.raw`<\/?([a-z][\w-]*)${TAG_ATTRIBUTES}\s*\/?>`, 'gi')
+const ANY_TAG_MARKER_RE = new RegExp(String.raw`<\/?(${TAG_NAME})${TAG_ATTRIBUTES}\s*\/?>`, 'gi')
 
 const FENCED_CODE_RE = /```[\s\S]*?```/g
 const INLINE_CODE_RE = /`[^`\n]*`/g
@@ -109,6 +122,11 @@ const FISH_SPECIAL_MARKER_RE = /<\|(?:speaker:\d+|phoneme_start|phoneme_end)\|>/
 
 export interface TtsTextOptions {
   preserveAudioCues?: boolean
+  /**
+   * Extra user-configured tag names whose contents are read aloud, on top of
+   * the built-in prose tags. Names are compared case-insensitively.
+   */
+  proseTags?: readonly string[]
   /** The selected Fish model determines which text controls survive. */
   fishModel?: string
   /** Strip Fish directions when a mixed-provider segment uses another voice. */
@@ -140,13 +158,51 @@ function protectMarkers(text: string, pattern: RegExp) {
   }
 }
 
-function isProse(tag: string): boolean {
-  return PROSE_TAGS.has(tag.toLowerCase())
+/** Tag names users can add: the same shape the tag sweeps recognize. */
+const TTS_TAG_INPUT_RE = new RegExp(String.raw`^(${TAG_NAME})$|^<\s*(?:\/\s*(${TAG_NAME})\s*|(${TAG_NAME})\s*\/?\s*)>$`, 'i')
+
+/** True when the built-in list already reads this tag's contents aloud. */
+export function isBuiltInTtsProseTag(name: string): boolean {
+  return PROSE_TAGS.has(baseTagName(name))
 }
 
-function isAudioCue(marker: string, tag: string): boolean {
+/** `copper:whisper` → `copper`. */
+function baseTagName(tag: string): string {
+  return tag.split(':', 1)[0].toLowerCase()
+}
+
+/**
+ * Normalize user input such as `Speech`, `<speech>`, `</speech>` or
+ * `<copper:whisper>` to a bare lowercase base tag name. Modifiers are dropped
+ * because the base name already covers every `name:modifier` variant.
+ * Returns null when the input can't be a tag name.
+ */
+export function normalizeTtsTagName(input: string): string | null {
+  const match = TTS_TAG_INPUT_RE.exec(input.trim())
+  return match ? baseTagName(match[1] ?? match[2] ?? match[3]) : null
+}
+
+/** Normalized, de-duplicated custom tags; invalid and built-in names are dropped. */
+export function normalizeTtsProseTags(tags: unknown): string[] {
+  if (!Array.isArray(tags)) return []
+  const out = new Set<string>()
+  for (const tag of tags) {
+    const name = typeof tag === 'string' ? normalizeTtsTagName(tag) : null
+    if (name && !isBuiltInTtsProseTag(name)) out.add(name)
+  }
+  return [...out]
+}
+
+const NO_EXTRA_TAGS: ReadonlySet<string> = new Set()
+
+function isProse(tag: string, extra: ReadonlySet<string> = NO_EXTRA_TAGS): boolean {
+  const name = baseTagName(tag)
+  return PROSE_TAGS.has(name) || extra.has(name)
+}
+
+function isAudioCue(marker: string, tag: string, extra: ReadonlySet<string> = NO_EXTRA_TAGS): boolean {
   const name = tag.toLowerCase()
-  return !isProse(name)
+  return !isProse(name, extra)
     && !VOID_HTML_TAGS.has(name)
     && !NON_PROSE_HTML_TAGS.has(name)
     && !METADATA_TAG_RE.test(name)
@@ -166,35 +222,35 @@ export function stripTtsAudioCues(text: string): string {
  * handles the rare case where sibling tag removal exposes a newly-completable
  * outer pair. Bounded by MAX_SWEEP_ITERATIONS as a safety valve.
  */
-function stripNonProsePairedTags(text: string): string {
+function stripNonProsePairedTags(text: string, extra: ReadonlySet<string>): string {
   let out = text
   let prev: string
   let i = 0
   do {
     prev = out
-    out = out.replace(PAIRED_TAG_RE, (match, tag) => (isProse(tag as string) ? match : ' '))
+    out = out.replace(PAIRED_TAG_RE, (match, tag) => (isProse(tag as string, extra) ? match : ' '))
     i++
   } while (out !== prev && i < MAX_SWEEP_ITERATIONS)
   return out
 }
 
 /** Drop self-closing non-prose tags (`<tracker/>`, `<loom_state />`, etc.). */
-function stripNonProseSelfClosingTags(text: string): string {
-  return text.replace(SELF_CLOSING_RE, (match, tag) => (isProse(tag) || isAudioCue(match, tag) ? match : ' '))
+function stripNonProseSelfClosingTags(text: string, extra: ReadonlySet<string>): string {
+  return text.replace(SELF_CLOSING_RE, (match, tag) => (isProse(tag, extra) || isAudioCue(match, tag, extra) ? match : ' '))
 }
 
 /**
  * Drop unfinished metadata from its opening tag to end-of-input. Standalone
  * cue markers are exempt; walk past them to find any actual metadata block.
  */
-function stripTrailingUnclosedNonProseTag(text: string): string {
+function stripTrailingUnclosedNonProseTag(text: string, extra: ReadonlySet<string>): string {
   // A paired block remaining after the bounded sweep is still metadata, even
   // if its unknown name could otherwise look like a standalone cue.
   const closingTags = new Set(Array.from(text.matchAll(CLOSING_TAG_RE), (match) => match[1].toLowerCase()))
   OPENING_TAG_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = OPENING_TAG_RE.exec(text)) !== null) {
-    if (!isProse(match[1]) && (!isAudioCue(match[0], match[1]) || closingTags.has(match[1].toLowerCase()))) {
+    if (!isProse(match[1], extra) && (!isAudioCue(match[0], match[1], extra) || closingTags.has(match[1].toLowerCase()))) {
       return text.slice(0, match.index)
     }
   }
@@ -202,8 +258,8 @@ function stripTrailingUnclosedNonProseTag(text: string): string {
 }
 
 /** Drop stray non-prose closing markers (e.g. `</tracker>` with no opener). */
-function stripStrayNonProseClosings(text: string): string {
-  return text.replace(CLOSING_TAG_RE, (match, tag) => (isProse(tag as string) ? match : ' '))
+function stripStrayNonProseClosings(text: string, extra: ReadonlySet<string>): string {
+  return text.replace(CLOSING_TAG_RE, (match, tag) => (isProse(tag as string, extra) ? match : ' '))
 }
 
 /**
@@ -217,6 +273,9 @@ function stripStrayNonProseClosings(text: string): string {
  */
 export function sanitizeForTts(text: string, options: TtsTextOptions = {}): string {
   let out = text
+  const extra: ReadonlySet<string> = options.proseTags?.length
+    ? new Set(options.proseTags.map((tag) => tag.toLowerCase()))
+    : NO_EXTRA_TAGS
 
   // 1. Strip code first so `<` inside code can't be misread as tag syntax.
   out = out.replace(FENCED_CODE_RE, ' ')
@@ -224,24 +283,24 @@ export function sanitizeForTts(text: string, options: TtsTextOptions = {}): stri
   out = out.replace(HTML_COMMENT_RE, ' ')
   out = out.replace(DOCTYPE_RE, ' ')
 
-  // Drama's paired delivery/language tags contain spoken prose. Protect their
-  // markers for Drama and unwrap them for other voices before metadata sweeps.
+  // Unwrap HTML before block sweeps so nested font/span wrappers don't hide
+  // metadata inside prose containers. Void elements have no contents to drop.
+  out = out.replace(ANY_TAG_MARKER_RE, (match, tag) => (
+    isProse(tag, extra) || VOID_HTML_TAGS.has(baseTagName(tag)) ? ' ' : match
+  ))
+
+  // An explicitly configured prose tag takes precedence over provider markup.
+  // The remaining Fish delivery tags survive only for Drama.
   const fishMarkers = protectMarkers(out, FISH_TAG_MARKER_RE)
   out = options.fishModel === 'drama-3-preview'
     ? fishMarkers.text
     : out.replace(FISH_TAG_MARKER_RE, ' ')
 
-  // Unwrap HTML before block sweeps so nested font/span wrappers don't hide
-  // metadata inside prose containers. Void elements have no contents to drop.
-  out = out.replace(ANY_TAG_MARKER_RE, (match, tag) => (
-    isProse(tag) || VOID_HTML_TAGS.has(tag.toLowerCase()) ? ' ' : match
-  ))
-
   // 2. Tag sweeps. Paired → self-closing → unclosed trailing → stray closings.
-  out = stripNonProsePairedTags(out)
-  out = stripNonProseSelfClosingTags(out)
-  out = stripTrailingUnclosedNonProseTag(out)
-  out = stripStrayNonProseClosings(out)
+  out = stripNonProsePairedTags(out, extra)
+  out = stripNonProseSelfClosingTags(out, extra)
+  out = stripTrailingUnclosedNonProseTag(out, extra)
+  out = stripStrayNonProseClosings(out, extra)
 
   // 3. Markdown: images dropped entirely, links reduced to their label text.
   out = out.replace(MD_IMAGE_RE, ' ')
@@ -253,7 +312,7 @@ export function sanitizeForTts(text: string, options: TtsTextOptions = {}): stri
 
   // 4. Only standalone cue markers can survive the HTML/metadata sweeps.
   out = out.replace(ANY_TAG_MARKER_RE, (match, tag) => (
-    options.preserveAudioCues && isAudioCue(match, tag) ? match : ' '
+    options.preserveAudioCues && isAudioCue(match, tag, extra) ? match : ' '
   ))
 
   // 5. Decode a handful of common HTML entities so they're pronounced, not spelled.

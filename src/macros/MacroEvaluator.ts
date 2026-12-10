@@ -15,8 +15,10 @@ import { restoreLiteralBraces } from "./literal-braces";
 import {
   macroInterceptorChain,
   OwnedMacroResultError,
+  type MacroInterceptorEnv,
   type MacroInterceptorPhase,
 } from "../spindle/macro-interceptor";
+import { INTERNAL_PRESET_METADATA_KEY, readOwnPresetMetadata } from "../spindle/preset-metadata-context";
 
 const DEFAULT_MAX_MACRO_RESOLUTIONS = 10_000;
 const ASYNC_UNWIND_INTERVAL = 64;
@@ -56,31 +58,38 @@ export async function evaluate(
   registry: MacroRegistry,
   options?: EvaluateOptions,
 ): Promise<EvaluateResult> {
-  if (typeof options?.sourceOwner === "object" && options.alwaysDispatchOwned) {
+  const hasMacro = HAS_MACRO_RE.test(input);
+  if (typeof options?.sourceOwner === "object" && (options.alwaysDispatchOwned || hasMacro)) {
+    env.signal?.throwIfAborted();
+    const { extensionIdentifier } = options.sourceOwner;
     const owned = await macroInterceptorChain.runOwned({
-      template: input, env: snapshotEnvForInterceptor(env), commit: env.commit !== false,
+      template: input,
+      env: snapshotEnvForInterceptor(env, options.alwaysDispatchOwned ? extensionIdentifier : undefined),
+      commit: env.commit !== false,
       phase: options.phase ?? "other", sourceHint: options.sourceHint,
       sourceOwner: options.sourceOwner,
       ...(options.assemblyId ? { assemblyId: options.assemblyId } : {}),
       userId: typeof env.extra?.userId === "string" ? env.extra.userId : undefined,
     });
-    if (!owned) {
+    if (owned) {
+      return {
+        text: owned.text, diagnostics: [], touchedVars: new Set(owned.touchedVars),
+        cacheable: !owned.volatile && !owned.opaque,
+      };
+    }
+    if (options.alwaysDispatchOwned) {
       throw new OwnedMacroResultError(
-        options.sourceOwner.extensionIdentifier,
+        extensionIdentifier,
         "owner handler is not registered or opted in",
       );
     }
-    return {
-      text: owned.text, diagnostics: [], touchedVars: new Set(owned.touchedVars),
-      cacheable: !owned.volatile && !owned.opaque,
-    };
   }
 
   if (!input) return { text: "", diagnostics: [], touchedVars: EMPTY_TOUCHED_VARS, cacheable: true };
 
   // Fast-path: skip the entire lex/parse/evaluate pipeline when there are
   // no macro markers in the input (the vast majority of stored chat messages).
-  if (!HAS_MACRO_RE.test(input)) {
+  if (!hasMacro) {
     return {
       text: options?.deferLiteralBraceRestore
         ? input
@@ -88,20 +97,6 @@ export async function evaluate(
       diagnostics: [],
       touchedVars: EMPTY_TOUCHED_VARS,
       cacheable: true,
-    };
-  }
-
-  if (typeof options?.sourceOwner === "object") {
-    const owned = await macroInterceptorChain.runOwned({
-      template: input, env: snapshotEnvForInterceptor(env), commit: env.commit !== false,
-      phase: options.phase ?? "other", sourceHint: options.sourceHint,
-      sourceOwner: options.sourceOwner,
-      ...(options.assemblyId ? { assemblyId: options.assemblyId } : {}),
-      userId: typeof env.extra?.userId === "string" ? env.extra.userId : undefined,
-    });
-    if (owned) return {
-      text: owned.text, diagnostics: [], touchedVars: new Set(owned.touchedVars),
-      cacheable: !owned.volatile && !owned.opaque,
     };
   }
 
@@ -674,25 +669,20 @@ function consumeMacroBudget(nodes: AstNode[], state: EvaluationState): boolean {
   return false;
 }
 
-function snapshotEnvForInterceptor(env: MacroEnv): {
-  commit: boolean;
-  names: MacroEnv["names"];
-  character: MacroEnv["character"];
-  chat: MacroEnv["chat"];
-  system: MacroEnv["system"];
-  variables: {
-    local: Record<string, string>;
-    global: Record<string, string>;
-    chat: Record<string, string>;
-  };
-  promptBlock?: MacroEnv["promptBlock"];
-  dynamicMacros: Record<string, string>;
-  extra: Record<string, unknown>;
-} {
+function snapshotEnvForInterceptor(env: MacroEnv, presetOwner?: string): MacroInterceptorEnv {
   const dyn: Record<string, string> = {};
   for (const k of Object.keys(env.dynamicMacros || {})) {
     const v = env.dynamicMacros[k];
     if (typeof v === "string") dyn[k] = v;
+  }
+  const extra = { ...env.extra };
+  if (presetOwner) {
+    const ownMetadata = readOwnPresetMetadata(
+      { [INTERNAL_PRESET_METADATA_KEY]: extra.presetMetadata },
+      presetOwner,
+    );
+    extra.presetMetadata = ownMetadata === undefined ? {} : { [presetOwner]: ownMetadata };
+    extra.activatedWorldInfoEntries = env.ownedPresetWorldInfoEntries;
   }
   return {
     commit: env.commit !== false,
@@ -718,7 +708,7 @@ function snapshotEnvForInterceptor(env: MacroEnv): {
         }
       : {}),
     dynamicMacros: dyn,
-    extra: { ...env.extra },
+    extra,
   };
 }
 

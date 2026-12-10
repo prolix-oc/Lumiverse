@@ -153,6 +153,15 @@ describe('message TTS button with default connection', () => {
     }])
   })
 
+  test('custom spoken tags are read aloud and settings saved before the field existed still work', () => {
+    const messageContent = '<speech>"Hello there."</speech> <ooc>Hidden note</ooc>'
+    useStore.setState({ voiceSettings: { ...settings, ttsProseTags: undefined } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent })).toEqual([])
+    useStore.setState({ voiceSettings: { ...settings, ttsProseTags: ['Speech'] } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }))
+      .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
+  })
+
   test('plain TTS strips cues while keeping the rest of the message', () => {
     expect(planMessagePlayback({
       messageName: 'Alice', messageIsUser: false,

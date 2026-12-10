@@ -212,6 +212,8 @@ export interface GenerationUsage {
 }
 
 export interface GenerationParameters {
+  /** Saved Z.ai setting. The provider applies it to eligible streaming requests. */
+  _zai_tool_stream?: boolean;
   /** Google/Vertex input media tokenization detail; not capture size or compression. */
   media_resolution?: "low" | "medium" | "high" | "unspecified"
     | "MEDIA_RESOLUTION_LOW" | "MEDIA_RESOLUTION_MEDIUM" | "MEDIA_RESOLUTION_HIGH" | "MEDIA_RESOLUTION_UNSPECIFIED";

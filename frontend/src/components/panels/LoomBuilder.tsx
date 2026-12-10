@@ -432,7 +432,7 @@ function TrustedMacroPreviewControls({
 
   useEffect(() => {
     const requestVersion = ++previewRequestVersionRef.current
-    if (!showPreview || !content.trim()) {
+    if (!showPreview || (!presetId && !content.trim())) {
       setPreviewText('')
       setPreviewDiagnostics([])
       setPreviewLoading(false)

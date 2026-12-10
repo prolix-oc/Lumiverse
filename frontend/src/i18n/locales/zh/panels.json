@@ -295,6 +295,8 @@
     "autoParseThoughtsHint": "仅影响显示：从消息气泡中移除 thinking 标签",
     "apiReasoning": "API 推理",
     "apiReasoningHint": "若提供商支持，请求其原生推理能力",
+    "toolStreaming": "工具调用流式传输",
+    "toolStreamingHint": "启用响应流式传输时，逐步接收函数调用参数。",
     "reasoningEffort": "推理强度",
     "toggleOnlyFor": "（{{provider}} 仅支持开关）",
     "disabledWhileApiOff": "（API 推理关闭时不可用）",

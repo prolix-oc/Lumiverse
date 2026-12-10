@@ -245,8 +245,8 @@ describe("injectReasoningParams (zai)", () => {
     expect(xhigh.reasoning_effort).toBe("xhigh");
   });
 
-  test("limits GLM-5.3 to its documented low, high, and max effort levels", () => {
-    for (const model of ["glm-5.3", "glm-5.3-flash"]) {
+  test("limits GLM-5.3 and GLM-5.4 to their documented low, high, and max effort levels", () => {
+    for (const model of ["glm-5.3", "glm-5.3-flash", "glm-5.4"]) {
       for (const effort of ["low", "high", "max"] as const) {
         const params: Record<string, any> = {};
         injectReasoningParams(params, "zai", effort, model);
@@ -330,8 +330,8 @@ describe("applyProviderReasoningOffSwitch (zai & moonshot)", () => {
     expect(params.reasoning_effort).toBeUndefined();
   });
 
-  test("maps the GLM-5.3 family's off switch to its lightest forced-thinking mode", () => {
-    for (const model of ["glm-5.3", "glm-5.3-flash"]) {
+  test("maps the off switch to low effort when GLM-5.3 and GLM-5.4 require thinking", () => {
+    for (const model of ["glm-5.3", "glm-5.3-flash", "glm-5.4"]) {
       const params: Record<string, any> = {
         thinking: { type: "enabled", clear_thinking: false },
         reasoning_effort: "max",

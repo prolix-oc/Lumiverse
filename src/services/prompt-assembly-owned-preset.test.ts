@@ -487,6 +487,10 @@ describe("owned preset evaluation contract", () => {
 
     test("publishes unmutated post-recursion, post-budget activatedWorldInfoEntries and honors outlet_only placement without double-insertion", async () => {
       let capturedEntries: any[] = [];
+      const nativeSnapshots: MacroInterceptorCtx[] = [];
+      registerOwner(async (ctx) => {
+        nativeSnapshots.push(ctx);
+      }, { extensionIdentifier: "org.example.native-observer", handlesOwnedSources: false });
       registerOwner(async (ctx) => {
         if (ctx.env.promptBlock?.id === "lore-consumer") {
           capturedEntries = (ctx.env.extra.activatedWorldInfoEntries as any[]) ?? [];
@@ -501,6 +505,7 @@ describe("owned preset evaluation contract", () => {
         key: ["dragon"],
         content: "Triggers phoenix {{user}}",
         position: 0,
+        outlet_name: "slot-a",
         priority: 300,
         order_value: 300,
       })!;
@@ -596,6 +601,8 @@ describe("owned preset evaluation contract", () => {
       expect(snapPt.position).toBe(8);
       expect(snapPt.outlet_name).toBeNull();
       expect(snapPt.extensions).toEqual({ custom_slot: "pt_world" });
+      expect(nativeSnapshots.length).toBeGreaterThan(0);
+      expect(nativeSnapshots.every(({ env }) => env.extra.activatedWorldInfoEntries === undefined)).toBe(true);
 
       // Zero double-injection into assembled messages: only lore-consumer + user history message
       expect(assembled.messages).toHaveLength(2);

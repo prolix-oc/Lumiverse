@@ -667,7 +667,7 @@ type RuntimeHostToWorker =
   | OrganizationHostMessage
   | { type: 'context_handler_abort'; requestId: string; reason: string }
   | { type: 'frontend_message'; payload: unknown; userId: string; frontendSessionId?: string }
-  | HostToWorker
+  | Exclude<HostToWorker, { type: "macro_interceptor_request" | "world_info_interceptor_request" }>
   | {
       type: "rpc_pool_request";
       requestId: string;

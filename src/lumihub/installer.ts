@@ -24,7 +24,7 @@ import { getCharacterWorldBookIds, setCharacterWorldBookIds } from "../utils/cha
 import { applyCharxModulesAndAssets } from "../services/charx-import.service";
 import { resolveSealedPresetBlocksForInstall, type SealedManifest } from "./sealed-presets";
 import { cloneSafePlainJsonObject } from "./payload-validation";
-import type { PromptBlock, PromptVariableDef, PromptVariableValue } from "../types/preset";
+import type { PromptBlock, PromptVariableDef, PromptVariableValue, PromptVariableValues } from "../types/preset";
 import type {
   InstallCharacterPayload,
   InstallPresetPayload,
@@ -718,7 +718,6 @@ export async function installPreset(
     );
     const incomingSamplerOverrides = isPlainObject(p.samplerOverrides) ? p.samplerOverrides : {};
     const incomingCustomBody = isPlainObject(p.customBody) ? p.customBody : {};
-    const incomingPromptVariables = isPlainObject(p.promptVariables) ? p.promptVariables : {};
     const coverUrl =
       typeof exported.cover_url === "string" ? exported.cover_url
       : typeof exported.coverUrl === "string" ? exported.coverUrl
@@ -732,13 +731,12 @@ export async function installPreset(
       ? existing.parameters.customBody
       : incomingCustomBody;
     const promptVariables = existing
-      ? mergePromptVariableSelections(
+      ? retainPromptVariableSelections(
           existing.prompt_order,
           installedBlocks,
           existing.metadata?.promptVariables,
-          incomingPromptVariables,
         )
-      : incomingPromptVariables;
+      : {};
 
     const presetInput = {
       name,
@@ -979,24 +977,16 @@ function clonePresetMetadata(value: unknown, fieldName: string): Record<string, 
 /**
  * Carry user-selected variable values into the updated published definition.
  * Blocks are matched by stable block id; variables prefer their stable id and
- * fall back to name for older exports. Incompatible type changes fall back to
- * the publisher's new value/default, while modest range/option drift is adapted.
+ * fall back to name when the old id has no match. Missing or incompatible
+ * selections stay unset so the new definition supplies the default.
  */
-function mergePromptVariableSelections(
-  existingBlocksValue: unknown,
-  updatedBlocksValue: unknown,
-  existingValuesValue: unknown,
-  incomingValuesValue: unknown,
-): Record<string, Record<string, PromptVariableValue>> {
-  const existingBlocks = Array.isArray(existingBlocksValue) ? existingBlocksValue as PromptBlock[] : [];
-  const updatedBlocks = Array.isArray(updatedBlocksValue) ? updatedBlocksValue as PromptBlock[] : [];
-  const existingValues = isPlainObject(existingValuesValue) ? existingValuesValue : {};
-  const incomingValues = isPlainObject(incomingValuesValue) ? incomingValuesValue : {};
-  const merged: Record<string, Record<string, PromptVariableValue>> = {};
-
-  for (const [blockId, bucket] of Object.entries(incomingValues)) {
-    if (isPlainObject(bucket)) merged[blockId] = { ...bucket } as Record<string, PromptVariableValue>;
-  }
+function retainPromptVariableSelections(
+  existingBlocks: PromptBlock[],
+  updatedBlocks: PromptBlock[],
+  existingValues: unknown,
+): PromptVariableValues {
+  if (!Array.isArray(existingBlocks) || !isPlainObject(existingValues)) return {};
+  const retained: PromptVariableValues = Object.create(null);
 
   const existingBlockById = new Map(
     existingBlocks
@@ -1008,30 +998,34 @@ function mergePromptVariableSelections(
     if (!isPlainObject(updatedBlock) || typeof updatedBlock.id !== "string" || !Array.isArray(updatedBlock.variables)) continue;
     const existingBlock = existingBlockById.get(updatedBlock.id);
     if (!existingBlock || !Array.isArray(existingBlock.variables)) continue;
-    const existingBucket = existingValues[updatedBlock.id];
+    const existingBucket = Object.hasOwn(existingValues, updatedBlock.id) ? existingValues[updatedBlock.id] : undefined;
     if (!isPlainObject(existingBucket)) continue;
 
-    const oldDefs = existingBlock.variables.filter(isPromptVariableDef);
-    const oldDefById = new Map(oldDefs.map((def) => [def.id, def]));
+    const oldDefs = existingBlock.variables.map(readPromptVariableDef).filter((def) => def !== undefined);
+    const updatedDefs = updatedBlock.variables.map(readPromptVariableDef).filter((def) => def !== undefined);
+    const updatedIds = new Set(updatedDefs.map((def) => def.id).filter(Boolean));
+    const oldDefById = new Map(oldDefs.filter((def) => def.id).map((def) => [def.id, def]));
     const oldDefByName = new Map(oldDefs.map((def) => [def.name, def]));
-    const nextBucket = merged[updatedBlock.id] ?? {};
+    const nextBucket: PromptVariableValues[string] = retained[updatedBlock.id] ?? Object.create(null);
 
-    for (const updatedDef of updatedBlock.variables) {
-      if (!isPromptVariableDef(updatedDef)) continue;
-      const oldDef = oldDefById.get(updatedDef.id) ?? oldDefByName.get(updatedDef.name);
+    for (const updatedDef of updatedDefs) {
+      const sameName = oldDefByName.get(updatedDef.name);
+      // A renamed variable keeps its selection without passing it to a reused name.
+      const oldDef = oldDefById.get(updatedDef.id)
+        ?? (sameName && !updatedIds.has(sameName.id) ? sameName : undefined);
       if (!oldDef || !Object.hasOwn(existingBucket, oldDef.name)) continue;
-      const retained = adaptPromptVariableSelection(oldDef, updatedDef, existingBucket[oldDef.name]);
-      if (retained !== undefined) nextBucket[updatedDef.name] = retained;
+      const selection = adaptPromptVariableSelection(oldDef, updatedDef, existingBucket[oldDef.name]);
+      if (selection !== undefined) nextBucket[updatedDef.name] = selection;
     }
 
-    if (Object.keys(nextBucket).length > 0) merged[updatedBlock.id] = nextBucket;
+    if (Object.keys(nextBucket).length > 0) retained[updatedBlock.id] = nextBucket;
   }
 
-  return merged;
+  return retained;
 }
 
-function isPromptVariableDef(value: unknown): value is PromptVariableDef {
-  if (!isPlainObject(value) || typeof value.id !== "string" || typeof value.name !== "string") return false;
+function readPromptVariableDef(value: unknown): PromptVariableDef | undefined {
+  if (!isPlainObject(value) || typeof value.name !== "string") return undefined;
   switch (value.type) {
     case "text":
     case "textarea":
@@ -1039,13 +1033,15 @@ function isPromptVariableDef(value: unknown): value is PromptVariableDef {
     case "slider":
     case "range":
     case "switch":
-      return true;
+      break;
     case "select":
     case "multiselect":
-      return Array.isArray(value.options);
+      if (!Array.isArray(value.options)) return undefined;
+      break;
     default:
-      return false;
+      return undefined;
   }
+  return { ...value, id: typeof value.id === "string" ? value.id : "" } as PromptVariableDef;
 }
 
 function adaptPromptVariableSelection(

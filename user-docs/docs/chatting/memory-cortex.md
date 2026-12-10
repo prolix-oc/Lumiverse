@@ -12,7 +12,7 @@ Memory Cortex adds entity tracking, relationship records, narrative importance s
 |----------|-------------------|
 | **Settings → Embeddings** | Configure embeddings and enable **Vectorise chat messages** |
 | **Settings → Advanced → Long-Term Chat Memory** | Shared chunking, exclusion, query settings, templates, and Injection Strategy; Conservative/Balanced/Aggressive/Manual modes |
-| **Settings → Memory Cortex** | Global switch, startup message lag, Simple/Standard/Advanced modes, sidecar connections, formatter, ranking, and consolidation |
+| **Settings → Memory Cortex** | Global switch, startup and recent message lags, Simple/Standard/Advanced modes, sidecar connections, formatter, ranking, and consolidation |
 | Sidebar **Memory** | Inspect/edit this chat's entities, colors, chunks, relationships, consolidations, and links |
 | Sidebar **Memory → Stats** | Enable/disable Cortex for this chat; the global switch must also be on |
 | Chat input bar quick menu → **Recompile Memories** | Prepare Chat Memory and, when enabled for the chat, Cortex |
@@ -29,7 +29,9 @@ Cortex's **Advanced** mode is inside the Memory Cortex tab. **Settings → Advan
 
 **Warm Memory Cortex when opening a chat** is opt-in. It prepares state on chat open; manual recompilation works while it is off. Chat Memory's warmup toggle is separately located in Settings → Advanced.
 
-**Startup message lag** defaults to 6 in **Settings → Memory Cortex**. Automatic Cortex analysis starts when the chat has that many saved, visible messages, including the greeting. Cortex then catches up on the opening messages. Choose a value from 0 to 100. Set it to 0 to start immediately, or use **Recompile Memories** or **Rebuild** to process a short chat manually.
+**Startup message lag** defaults to 6 in **Settings → Memory Cortex**. Automatic analysis can start once the chat has that many saved, visible messages, including the greeting. Set it to 0 to remove the startup threshold. **Recompile Memories** and **Rebuild** can also start before that threshold.
+
+**Recent message lag** defaults to 6. Cortex waits until every message in a chunk has moved outside the newest six saved, visible messages before analyzing it. This applies to live analysis, warmup, manual rebuilds, and scene summaries. Hidden messages and unfinished replies do not advance the buffer. Both lag settings accept values from 0 to 100. Set the recent message lag to 0 to include the newest chunks.
 
 Automatic Cortex analysis and manual recompilation require **Settings → Embeddings → Vectorize chat messages**. Live Cortex analysis runs after the startup delay even with chat-open warmup turned off. **Injection Strategy → Disabled** controls prompt output.
 

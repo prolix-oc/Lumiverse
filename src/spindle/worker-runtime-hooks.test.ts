@@ -22,6 +22,10 @@ test('worker hooks preserve thrown values and propagate cancellation across the 
     }
     spindle.registerMacroInterceptor(async (ctx) => {
       if (ctx.template === 'THROW_BOOM') throw new Error('owned syntax failure');
+      if (ctx.template === 'DRY_PREVIEW') {
+        await Bun.sleep(1);
+        spindle.updateMacroValue('test-owned-preview', 'preview');
+      }
       return { text: ctx.template, touchedVars: [ctx.sourceOwner.extensionIdentifier] };
     }, 42, { handlesOwnedSources: true });
     spindle.registerContextHandler(handle, 100, { required: true });
@@ -69,6 +73,19 @@ test('worker hooks preserve thrown values and propagate cancellation across the 
     worker.send({ type: 'macro_interceptor_request', requestId: 'owned-macro-err', ctx: { template: 'THROW_BOOM', sourceOwner: { extensionIdentifier: 'hook-test' } } });
     expect(await waitFor(message => message.type === 'macro_interceptor_result' && message.requestId === 'owned-macro-err'))
       .toMatchObject({ requestId: 'owned-macro-err', error: 'owned syntax failure' });
+    worker.send({
+      type: 'macro_interceptor_request',
+      requestId: 'owned-preview',
+      ctx: {
+        template: 'DRY_PREVIEW',
+        sourceOwner: { extensionIdentifier: 'hook-test' },
+        assemblyId: 'preview',
+        commit: false,
+      },
+    });
+    expect(await waitFor(message => message.type === 'macro_interceptor_result' && message.requestId === 'owned-preview'))
+      .toMatchObject({ error: expect.stringContaining('non-committing macro resolution') });
+    expect(received.some(message => message.type === 'update_macro_value')).toBe(false);
     const registration = received.find(message => message.type === 'register_interceptor');
     expect(registration.required).toBe(true);
     expect(received.find(message => message.type === 'register_context_handler').required).toBe(true);

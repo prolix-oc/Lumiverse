@@ -359,6 +359,8 @@
     "autoParseThoughtsHint": "Nur Anzeige: Denk-Tags aus Nachrichtenblasen entfernen",
     "apiReasoning": "API-Reasoning",
     "apiReasoningHint": "Natives Reasoning vom Anbieter anfordern, falls verfügbar",
+    "toolStreaming": "Streaming für Tool-Aufrufe",
+    "toolStreamingHint": "Funktionsargumente streamen, wenn Antwort-Streaming aktiviert ist.",
     "clearThinking": "Denken löschen",
     "clearThinkingHint": "Nur Z.AI. Deaktivieren, um Reasoning zwischen nativen Tool-Aufrufen beizubehalten; aktiviert lassen, um Reasoning zwischen den Zügen zu löschen.",
     "clearThinkingDisabledHint": "Wird nur gesendet, wenn API-Reasoning aktiviert ist. Bis du diese Einstellung änderst, gilt der Standard von Z.AI.",
@@ -742,6 +744,14 @@
     "selectModel": "Modell auswählen...",
     "noModelsDynamic": "Keine Modelle gefunden. Aktualisiere oder gib eines manuell ein.",
     "noModelsStatic": "Keine Modelle für diesen Anbieter."
+  },
+  "characterSearch": {
+    "placeholder": "Alle Charakterfelder durchsuchen…",
+    "searchIn": "Suchbereich",
+    "metadata": "Namen, Ersteller und Tags",
+    "allFields": "Alle Felder",
+    "allFieldsHint": "Durchsucht Begrüßungen, Charakterfelder, alternative Felder und Erstellernotizen. Verwende mindestens 3 Zeichen pro Suchwort.",
+    "minimumCharacters": "Verwende mindestens 3 Zeichen pro Suchwort, um alle Felder zu durchsuchen."
   },
   "characterToolbar": {
     "searchGroupChats": "Gruppenchats durchsuchen...",
@@ -1414,6 +1424,7 @@
     "uploading": "Lade hoch...",
     "addImages": "Bilder hinzufügen",
     "embeddedImages": "Eingebettete Bilder",
+    "embeddedImagesImportFailed": "Die eingebetteten Bilder konnten nicht importiert werden.",
     "embeddedImagesFound_one": "{{count}} Bild in den Charakterdaten gefunden",
     "embeddedImagesFound_other": "{{count}} Bilder in den Charakterdaten gefunden",
     "importing": "Importiere...",

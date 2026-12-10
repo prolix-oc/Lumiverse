@@ -32,6 +32,7 @@ type ReasoningSettingsSnapshot = {
   reasoningEffort?: string;
   thinkingDisplay?: string;
   clearThinking?: boolean;
+  streamToolCalls?: boolean;
   replayThoughtSignatures?: boolean;
   customBody?: CustomBody;
 } | null;
@@ -244,12 +245,18 @@ export function applyEffectiveReasoningSettings(
   includeCustomBody = false,
 ): void {
   const resolvedOverride = resolveReasoningOverride(override);
-  const reasoningSettings = resolvedOverride !== undefined
-    ? resolvedOverride
-    : getEffectiveReasoningSettings(userId, connection);
+  const savedSettings = providerName === "zai" || resolvedOverride === undefined
+    ? getEffectiveReasoningSettings(userId, connection)
+    : null;
+  const reasoningSettings = resolvedOverride ?? savedSettings;
 
   if (includeCustomBody) {
     applyCustomBodyParameters(params, reasoningSettings?.customBody);
+  }
+
+  // Tool streaming belongs to the connection and works independently of thinking.
+  if (providerName === "zai" && typeof savedSettings?.streamToolCalls === "boolean") {
+    params._zai_tool_stream = savedSettings.streamToolCalls;
   }
 
   if (reasoningSettings?.apiReasoning) {

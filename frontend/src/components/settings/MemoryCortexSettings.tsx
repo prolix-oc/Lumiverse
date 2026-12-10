@@ -208,6 +208,7 @@ function CortexFallbackList({
 
 export default function MemoryCortexSettings() {
   const startupLagId = useId();
+  const recentLagId = useId();
   const { t } = useTranslation("settings");
   const addToast = useStore((s) => s.addToast);
   const openModal = useStore((s) => s.openModal);
@@ -481,8 +482,12 @@ export default function MemoryCortexSettings() {
     setRebuilding(true);
     setRebuildProgress(null);
     try {
-      await memoryCortexApi.rebuild(activeChatId);
-      // Response is immediate ({ status: "started" }). Progress comes via WS.
+      const result = await memoryCortexApi.rebuild(activeChatId);
+      if (result.status === "skipped") {
+        setRebuilding(false);
+        addToast({ type: "warning", message: t(result.reason === "cortex_recent_lag"
+          ? "memoryCortex.recentMessageLagNoChunks" : "memoryCortex.rebuildStartFailed") });
+      }
     } catch (err: any) {
       setRebuilding(false);
       addToast({ type: "error", message: err.message || t("memoryCortex.rebuildStartFailed") });
@@ -602,6 +607,24 @@ export default function MemoryCortexSettings() {
             integer
             commitOnBlur
             onChange={(value) => { if (value !== null) updateConfig({ startupMessageLag: value }); }}
+          />
+        </div>
+        <div className={styles.infoRow}>
+          <div className={styles.infoLabel}>
+            <label htmlFor={recentLagId}>{t("memoryCortex.recentMessageLag")}</label>
+            <p id={`${recentLagId}-hint`} className={styles.pickerHint}>{t("memoryCortex.recentMessageLagHint")}</p>
+          </div>
+          <NumericInput
+            id={recentLagId}
+            className={styles.numberInput}
+            aria-describedby={`${recentLagId}-hint`}
+            value={config.recentMessageLag}
+            min={0}
+            max={100}
+            step={1}
+            integer
+            commitOnBlur
+            onChange={(value) => { if (value !== null) updateConfig({ recentMessageLag: value }); }}
           />
         </div>
       </div>

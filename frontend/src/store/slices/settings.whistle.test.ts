@@ -11,6 +11,23 @@ function store(): AppStore {
 }
 afterEach(resetSettingsPersistence)
 
+describe('custom spoken TTS tags', () => {
+  test('defaults to no custom tags', () => {
+    expect(store().voiceSettings.ttsProseTags).toEqual([])
+  })
+
+  test('stores normalized, de-duplicated names and leaves other voice settings alone', () => {
+    const app = store()
+    app.setVoiceSettings({ ttsProseTags: ['Speech', '<speech>', 'span', 'not valid', 'inner-voice'] })
+    expect(app.voiceSettings.ttsProseTags).toEqual(['speech', 'inner-voice'])
+    expect(app.voiceSettings.speechDetectionRules.quoted).toBe('speech')
+    app.setVoiceSettings({ ttsSpeed: 1.5 })
+    expect(app.voiceSettings.ttsProseTags).toEqual(['speech', 'inner-voice'])
+    app.setVoiceSettings({ ttsProseTags: [] })
+    expect(app.voiceSettings.ttsProseTags).toEqual([])
+  })
+})
+
 describe('Whistle voice preferences', () => {
   test('selects automatic detection when the previous provider language is unsupported', () => {
     const app = store()

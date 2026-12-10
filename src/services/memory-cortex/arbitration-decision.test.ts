@@ -13,7 +13,7 @@ const originalFetch = globalThis.fetch;
 const originalDebug = process.env.LUMIVERSE_CORTEX_DEBUG;
 const userId = "decision-recovery-user";
 const profileId = "decision-recovery-profile";
-const config = normalizeCortexConfig({ ...DEFAULT_CORTEX_CONFIG, enabled: true,
+const config = normalizeCortexConfig({ ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
   consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
   sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: true, gradesExistingRecords: true },
   arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, backend: "decision", connectionProfileId: profileId, timeoutMs: 100 },

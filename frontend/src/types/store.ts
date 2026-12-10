@@ -463,6 +463,8 @@ export interface ReasoningSettings {
   thinkingDisplay: ThinkingDisplay
   /** Z.AI-only. Omitted means use Z.AI's API/model default. */
   clearThinking?: boolean
+  /** Z.AI-only. Streams native function-call arguments with the response. */
+  streamToolCalls?: boolean
   /** Google Gemini / Vertex only. Replays optional non-tool thought signatures. */
   replayThoughtSignatures?: boolean
   /**
@@ -1900,6 +1902,11 @@ export interface VoiceSettings {
   ttsSpeed: number
   ttsVolume: number
   speechDetectionRules: SpeechDetectionRules
+  /**
+   * Custom tag names whose contents TTS reads aloud, on top of the built-in
+   * prose tags. Optional because settings saved before it existed lack it.
+   */
+  ttsProseTags?: string[]
   /**
    * Default narrator voice for narration/thought segments (asterisked and any
    * undecorated text classified as narration). When null, narration falls

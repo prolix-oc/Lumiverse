@@ -243,6 +243,7 @@ export function cloneEnv(env: MacroEnv): MacroEnv {
     },
     ...(env._chatVarsDirty ? { _chatVarsDirty: true } : {}),
     ...(env.promptBlock ? { promptBlock: { ...env.promptBlock } } : {}),
+    ownedPresetWorldInfoEntries: env.ownedPresetWorldInfoEntries,
     dynamicMacros: { ...env.dynamicMacros },
     _dynamicMacrosLower: env._dynamicMacrosLower
       ? new Map(env._dynamicMacrosLower)
@@ -263,7 +264,8 @@ export async function withPromptBlockContext<T>(
   work: () => T | Promise<T>,
 ): Promise<T> {
   const previous = env.promptBlock;
-  env.promptBlock = { ...block };
+  const { id, name, marker, role, position, depth } = block;
+  env.promptBlock = { id, name, marker, role, position, depth };
 
   // Prompt-variable values are stored by block, but the legacy macro surface
   // ({{var::name}}, {{getvar::name}}, and {{.name}}) reads the flat local map.

@@ -29,6 +29,7 @@ import type {
 } from "./config";
 import { getCortexConfig, listCortexFallbackEndpoints } from "./config";
 import { scoreChunkHeuristic } from "./salience-heuristic";
+import { CORTEX_CHUNK_WITHIN_LAG, getCortexChunkEndLimit, isCortexChunkWithinLag } from "./message-lag";
 
 type ConsolidationGenerateRawFn = (opts: {
   connectionId: string;
@@ -330,16 +331,17 @@ async function consolidateNext(
   if (!config.enabled) return false;
 
   const db = getDb();
+  const endLimit = getCortexChunkEndLimit(chatId, getCortexConfig(userId).recentMessageLag);
 
   // Check if we have enough unconsolidated chunks to warrant consolidation.
   // Use a COUNT query first to avoid loading the entire result set into memory
   // (in long chats with a backlog, there can be thousands of unconsolidated chunks).
   const countRow = db
     .query(
-      `SELECT COUNT(*) as count FROM chat_chunks
-       WHERE chat_id = ? AND consolidation_id IS NULL`,
+      `SELECT COUNT(*) as count FROM chat_chunks cc
+       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL AND ${CORTEX_CHUNK_WITHIN_LAG}`,
     )
-    .get(chatId) as { count: number } | null;
+    .get(chatId, endLimit, endLimit) as { count: number } | null;
 
   if (!countRow || countRow.count < config.chunkThreshold) return false;
 
@@ -349,14 +351,14 @@ async function consolidateNext(
       `SELECT cc.*, ms.score as salience_score, ms.emotional_tags as salience_emotional_tags
        FROM chat_chunks cc
        LEFT JOIN memory_salience ms ON ms.chunk_id = cc.id
-       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL
+       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL AND ${CORTEX_CHUNK_WITHIN_LAG}
        ORDER BY cc.message_range_start IS NULL ASC,
                 cc.message_range_start ASC,
                 cc.message_range_end ASC,
                 cc.id ASC
        LIMIT ?`,
     )
-    .all(chatId, config.chunksPerConsolidation) as any[];
+    .all(chatId, endLimit, endLimit, config.chunksPerConsolidation) as any[];
   if (batch.length === 0) return false;
 
   let summary: string;
@@ -378,6 +380,8 @@ async function consolidateNext(
       extraScaffoldTags,
       resolvedSidecar,
     );
+    const currentLimit = getCortexChunkEndLimit(chatId, getCortexConfig(userId).recentMessageLag);
+    if (batch.some((chunk) => !isCortexChunkWithinLag(chatId, chunk.id, currentLimit))) return false;
 
     if (!decision.persist) {
       if (decision.status === "aborted") {

@@ -295,6 +295,8 @@
     "autoParseThoughtsHint": "Affichage uniquement : supprime les balises de réflexion des bulles de message",
     "apiReasoning": "Raisonnement API",
     "apiReasoningHint": "Demander un raisonnement natif au fournisseur, si disponible",
+    "toolStreaming": "Appels d’outils en continu",
+    "toolStreamingHint": "Recevoir les arguments des appels de fonction au fil de la réponse lorsque le streaming est activé.",
     "reasoningEffort": "Effort de raisonnement",
     "toggleOnlyFor": "(bascule uniquement pour {{provider}})",
     "disabledWhileApiOff": "(désactivé pendant le raisonnement API est désactivé)",

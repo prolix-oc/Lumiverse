@@ -432,6 +432,7 @@ describe("LumiHub preset installer metadata", () => {
           group: "category-old",
           variables: [
             { id: "var-text", name: "instruction", label: "Instruction", type: "text", defaultValue: "Default" },
+            { name: "legacyText", label: "Legacy text", type: "text", defaultValue: "Legacy default" },
             { id: "var-number", name: "creativity", label: "Creativity", type: "number", defaultValue: 2, min: 0, max: 10 },
             { id: "var-range", name: "window", label: "Window", type: "range", defaultValue: [10, 50], min: 0, max: 100 },
             {
@@ -457,11 +458,12 @@ describe("LumiHub preset installer metadata", () => {
           ],
         },
       ],
-      promptVariables: {},
+      promptVariables: { "block-1": { instruction: "Publisher's saved instruction" } },
     }));
     expect(first.success).toBe(true);
 
     const installed = getPreset(USER_ID, first.presetId!)!;
+    expect(installed.metadata.promptVariables).toEqual({});
     const userSamplerOverrides = { enabled: true, temperature: 0.83, topP: 0.91 };
     const userCustomBody = { enabled: true, rawJson: "{\"provider_setting\":true}" };
     updatePreset(USER_ID, installed.id, {
@@ -474,6 +476,7 @@ describe("LumiHub preset installer metadata", () => {
         promptVariables: {
           "block-1": {
             instruction: "User instruction",
+            legacyText: "",
             creativity: 8,
             window: [20, 80],
             style: "warm-old",
@@ -486,6 +489,7 @@ describe("LumiHub preset installer metadata", () => {
     const binding = {
       preset_id: installed.id,
       block_states: { "block-1": false },
+      prompt_variables: { "block-1": { creativity: 3 } },
       captured_at: 123,
     };
     getDb().query(
@@ -511,6 +515,8 @@ describe("LumiHub preset installer metadata", () => {
           group: "category-new",
           variables: [
             { id: "var-text", name: "directive", label: "Directive", type: "textarea", defaultValue: "New default" },
+            { id: "var-reused-name", name: "instruction", label: "Instruction", type: "text", defaultValue: "Separate default" },
+            { id: "var-legacy-text", name: "legacyText", label: "Legacy text", type: "text", defaultValue: "New legacy default" },
             { id: "var-number", name: "creativity", label: "Creativity", type: "slider", defaultValue: 2, min: 0, max: 5 },
             { id: "var-range", name: "window", label: "Window", type: "range", defaultValue: [5, 30], min: 0, max: 60 },
             {
@@ -534,8 +540,11 @@ describe("LumiHub preset installer metadata", () => {
               name: "mode",
               label: "Mode",
               type: "select",
-              defaultValue: "publisher-mode",
-              options: [{ id: "publisher-mode", label: "Publisher", value: "Publisher" }],
+              defaultValue: "default-mode",
+              options: [
+                { id: "default-mode", label: "Default", value: "Default" },
+                { id: "publisher-mode", label: "Publisher", value: "Publisher" },
+              ],
             },
           ],
         },
@@ -552,6 +561,8 @@ describe("LumiHub preset installer metadata", () => {
       promptVariables: {
         "block-1": {
           directive: "Publisher instruction",
+          instruction: "Publisher instruction under the reused name",
+          legacyText: "Publisher legacy text",
           creativity: 2,
           window: [5, 30],
           style: "warm-new",
@@ -584,14 +595,14 @@ describe("LumiHub preset installer metadata", () => {
     expect(updated.metadata.promptVariables).toEqual({
       "block-1": {
         directive: "User instruction",
+        legacyText: "",
         creativity: 5,
         window: [20, 60],
         style: "warm-new",
         guides: ["concise-new"],
-        mode: "publisher-mode",
       },
-      "block-2": { newVariable: "Publisher new value" },
     });
+    expect(updated.prompt_order[2].variables[0].defaultValue).toBe("new");
     const savedBinding = getDb().query(
       "SELECT value FROM settings WHERE key = ? AND user_id = ?",
     ).get("presetProfileDefaults:" + installed.id, USER_ID) as { value: string };

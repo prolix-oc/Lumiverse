@@ -75,7 +75,10 @@ describe("macrosRoutes owned preset preview routing", () => {
     const preset = presetsSvc.createPreset(USER_ID, {
       name: "Owned Preview",
       provider: "openai",
-      metadata: { [OWNER_ID]: { prompt_owner: true } },
+      metadata: {
+        [OWNER_ID]: { prompt_owner: true, format: "test" },
+        otherExtension: { format: "other" },
+      },
     });
 
     // Empty template + trim:true still dispatches to owner and preserves whitespace/literal {{slot}}
@@ -99,6 +102,7 @@ describe("macrosRoutes owned preset preview routing", () => {
     expect(seen[0].env.commit).toBe(false);
     expect(seen[0].phase).toBe("prompt");
     expect(seen[0].sourceHint).toBe("prompt_source:preset_block");
+    expect(seen[0].env.extra.presetMetadata).toEqual({ [OWNER_ID]: { prompt_owner: true, format: "test" } });
     expect(seen[0].assemblyId).toBeTruthy();
     expect(seen[0].env.promptBlock).toEqual({
       id: "blk-1",

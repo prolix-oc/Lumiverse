@@ -427,6 +427,35 @@ test.each([false, true])("TPS uses reported reasoning usage without local tokeni
     tokenizerSpy.mockRestore();
   }
 });
+test("Gemini saves reported thinking and response tokens while TPS uses the candidate count", async () => {
+  const tokenizerSpy = spyOn(tokenizer, "countForModel").mockResolvedValue(4);
+  try {
+    const { event, generationId } = await run("google", [
+      { candidates: [{ content: { parts: [{ thought: true, text: "A thought summary." }] } }] },
+      { candidates: [{ content: { parts: [{ text: "Visible answer." }] } }] },
+      { candidates: [{ finishReason: "STOP" }] },
+      { usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 20, thoughtsTokenCount: 108, totalTokenCount: 138 } },
+    ], { chunkDelayMs: 30 });
+    const deadline = Date.now() + 3000;
+    while (!metricsReady.some((event) => event.generationId === generationId) && Date.now() < deadline) {
+      await Bun.sleep(5);
+    }
+
+    const entry = pool.getPoolEntry(generationId)!;
+    const metricsEvent = metricsReady.find((event) => event.generationId === generationId);
+    const saved = chats.getMessage(userId, event.messageId)!;
+    expect(tokenizerSpy).not.toHaveBeenCalled();
+    expect(event.usage).toMatchObject({ prompt_tokens: 10, completion_tokens: 128, total_tokens: 138 });
+    expect(saved.extra.usage).toEqual(event.usage);
+    expect(saved.extra.tokenCount).toBe(128);
+    expect(metricsEvent?.tokenCount).toBe(128);
+    expect(metricsEvent?.generationMetrics.tps).toBe(
+      Math.round(200_000 / (entry.responseStoppedAt! - entry.firstContentTokenAt!)) / 10,
+    );
+  } finally {
+    tokenizerSpy.mockRestore();
+  }
+});
 test.each([true, false])("reported token count preserves provider or finalized-message totals while TPS excludes prefill and edits (provider usage: %s)", async (providerUsage) => {
   const script = regexScripts.createRegexScript(userId, {
     name: "Response rewrite",

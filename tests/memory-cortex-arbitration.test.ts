@@ -29,7 +29,7 @@ beforeEach(async () => {
 afterEach(() => { reviewSpy?.mockRestore(); reviewSpy = undefined; closeDatabase(); });
 
 test("heuristic-only ingestion records a wrapped thought without a sidecar", async () => {
-  const config = putCortexConfig("thought-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+  const config = putCortexConfig("thought-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
     consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
   });
   const passage = '[CHARACTER | Mara]: The spoon slipped from my fingers. Kama shoved his head through my collar.\n\n*<font color=#D987FF>A bed. A locked door. My mouth had better catch up before he decides the spoon spoke for me.</font>*\n\nI set the utensil across the rim. Auntie Mei arrived carrying a paper bag.';
@@ -48,7 +48,7 @@ for (const { review, endpointAction } of [
   { review: true, endpointAction: "defer" },
 ] as const) {
   test(`omitted known relationship endpoints honor review=${review} and endpoint verdict ${endpointAction}`, async () => {
-    const config = putCortexConfig("relation-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+    const config = putCortexConfig("relation-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
       arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, connectionProfileId: "decision-reviewer" },
       sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: review },
       consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
@@ -81,7 +81,7 @@ for (const { review, endpointAction } of [
 
 for (const aliasAction of ["keep", "reject", "defer"] as const) {
   test(`a relationship follows a new alias only after alias verdict ${aliasAction}`, async () => {
-    const config = putCortexConfig("alias-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+    const config = putCortexConfig("alias-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
       arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, connectionProfileId: "decision-reviewer" },
       sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: true },
       consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
@@ -108,7 +108,7 @@ for (const aliasAction of ["keep", "reject", "defer"] as const) {
 
 for (const entityAction of ["keep", "reject"] as const) {
   test(`color claims for a newly discovered character follow its ${entityAction} identity verdict`, async () => {
-    const config = putCortexConfig("new-color-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+    const config = putCortexConfig("new-color-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
       arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, connectionProfileId: "decision-reviewer" },
       sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: true },
       consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
@@ -132,7 +132,7 @@ for (const entityAction of ["keep", "reject"] as const) {
 
 for (const action of ["keep", "reject", "defer"] as const) {
   test(`ingestion explicitly reviews colored thoughts and applies ${action} without double counting`, async () => {
-    const config = putCortexConfig("color-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+    const config = putCortexConfig("color-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
       arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, connectionProfileId: "decision-reviewer" },
       sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: true },
       consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
@@ -207,7 +207,7 @@ test("curation does not overwrite a user edit made during its request", async ()
 });
 
 test("ingestion curation includes overflow facts and status changes from the same chunk", async () => {
-  const config = putCortexConfig("facts-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+  const config = putCortexConfig("facts-user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
     factManagement: { maxFactsPerEntity: 5, importanceThreshold: 0, autopilot: true },
     consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },
   });
@@ -244,7 +244,7 @@ test("partial arbitration updates preserve the selected connection and model", (
 
 for (const change of ["source", "config"] as const) {
   test(`a ${change} edit during review prevents stale persistence`, async () => {
-    const config = putCortexConfig("user", { ...DEFAULT_CORTEX_CONFIG, enabled: true,
+    const config = putCortexConfig("user", { ...DEFAULT_CORTEX_CONFIG, enabled: true, recentMessageLag: 0,
       arbitration: { ...DEFAULT_CORTEX_CONFIG.arbitration, connectionProfileId: "decision-reviewer" },
       sidecarReliability: { ...DEFAULT_CORTEX_CONFIG.sidecarReliability, arbitratesHeuristics: true },
       consolidation: { ...DEFAULT_CORTEX_CONFIG.consolidation, enabled: false },

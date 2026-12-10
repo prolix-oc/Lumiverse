@@ -1,6 +1,13 @@
 import { describe, expect, test } from 'bun:test'
 import type { SpeechDetectionRules } from '@/types/store'
-import { getSpokenText, parseSegments, sanitizeForTts } from './speechDetection'
+import {
+  getSpokenText,
+  isBuiltInTtsProseTag,
+  normalizeTtsProseTags,
+  normalizeTtsTagName,
+  parseSegments,
+  sanitizeForTts,
+} from './speechDetection'
 
 const rules: SpeechDetectionRules = {
   asterisked: 'skip', quoted: 'speech', undecorated: 'narration',
@@ -76,8 +83,104 @@ describe('TTS sanitization', () => {
   })
 })
 
+describe('custom spoken tags', () => {
+  const custom = { proseTags: ['speech', 'inner-voice'] }
+
+  test('reads custom tag contents aloud while unlisted tags stay metadata', () => {
+    const text = '<speech>"Hello there."</speech> <inner-voice>I hope so.</inner-voice> <aside-note>Hidden</aside-note>'
+    expect(sanitizeForTts(text)).toBe('')
+    expect(sanitizeForTts(text, custom)).toBe('"Hello there." I hope so.')
+    expect(parseSegments(sanitizeForTts(text, custom), rules)).toEqual([
+      { text: 'Hello there.', type: 'quoted', action: 'speech' },
+      { text: 'I hope so.', type: 'undecorated', action: 'narration' },
+    ])
+  })
+
+  test('matches tag names case-insensitively and strips attributes', () => {
+    expect(sanitizeForTts('<SPEECH who="alice">Hi.</Speech>', { proseTags: ['Speech'] })).toBe('Hi.')
+  })
+
+  test('still removes metadata nested inside a custom tag', () => {
+    const text = '<speech>Before <thinking>Hidden</thinking> <tracker/> after.</speech>'
+    expect(sanitizeForTts(text, custom)).toBe('Before after.')
+  })
+
+  test('an unclosed custom tag no longer truncates the rest of the message', () => {
+    // `status` is built-in metadata, so an unfinished block normally drops the remainder.
+    expect(sanitizeForTts('Before. <status>Still spoken.')).toBe('Before.')
+    expect(sanitizeForTts('Before. <status>Still spoken.', { proseTags: ['status'] })).toBe('Before. Still spoken.')
+  })
+
+  test('a base tag covers its :modifier variants, closed by full or base name', () => {
+    const palette = { proseTags: ['copper', 'denim', 'bite'] }
+    expect(sanitizeForTts('Narr. <copper:whisper>"They\'re outside."</copper> After.', palette))
+      .toBe('Narr. "They\'re outside." After.')
+    expect(sanitizeForTts('<denim:whisper>"Quiet."</denim:whisper> <bite>"Back off."</bite>', palette))
+      .toBe('"Quiet." "Back off."')
+    expect(parseSegments(sanitizeForTts('He said, <copper:whisper>"Run."</copper> She nodded.', palette), rules)).toEqual([
+      { text: 'He said,', type: 'undecorated', action: 'narration' },
+      { text: 'Run.', type: 'quoted', action: 'speech' },
+      { text: 'She nodded.', type: 'undecorated', action: 'narration' },
+    ])
+  })
+
+  test('modified tags whose base is not listed are metadata, not read as raw markup', () => {
+    expect(sanitizeForTts('A <amber:bite>"Enough."</amber> B')).toBe('A B')
+    expect(sanitizeForTts('A <span:x>"hi"</span> B')).toBe('A "hi" B')
+    expect(sanitizeForTts('A <http://example.com> B')).toBe('A <http://example.com> B')
+  })
+
+  test.each(['</tracker>', '</tracker:inner>'])('drops nested metadata with a shared base and %s', (close) => {
+    const text = `Before <tracker:outer>Hidden <tracker:inner>Also hidden${close} Still hidden</tracker> after.`
+    expect(sanitizeForTts(text, preserveCues)).toBe('Before after.')
+  })
+
+  test('a self-closing modified tag does not consume the outer close or truncate prose', () => {
+    const text = 'Before <tracker:outer>Hidden <tracker:mark data="> /" /> hidden</tracker> <img:hint> after.'
+    expect(sanitizeForTts(text)).toBe('Before after.')
+  })
+
+  test('a stray modified closing tag does not turn an unmodified cue into metadata', () => {
+    expect(sanitizeForTts('Before <giggle> after. </giggle:other>', preserveCues)).toBe('Before <giggle> after.')
+  })
+
+  test('a custom tag is never kept as an audio cue', () => {
+    expect(sanitizeForTts('Before <speech> after.', { ...custom, ...preserveCues })).toBe('Before after.')
+    expect(sanitizeForTts('Before <giggle> after.', { ...custom, ...preserveCues })).toBe('Before <giggle> after.')
+  })
+
+  test('normalizes typed tag names and rejects anything that is not a tag name', () => {
+    expect(normalizeTtsTagName(' Speech ')).toBe('speech')
+    expect(normalizeTtsTagName('<inner-voice>')).toBe('inner-voice')
+    expect(normalizeTtsTagName('</ooc_note >')).toBe('ooc_note')
+    expect(normalizeTtsTagName('<copper:whisper>')).toBe('copper')
+    for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>', 'https://example.test',
+      '<speech', 'speech>', 'speech:', '<speech:bad/modifier>', '</speech/>']) {
+      expect(normalizeTtsTagName(invalid)).toBeNull()
+    }
+  })
+
+  test('normalizes stored lists: drops invalid, built-in and duplicate names', () => {
+    expect(isBuiltInTtsProseTag('SPAN')).toBe(true)
+    expect(isBuiltInTtsProseTag('speech')).toBe(false)
+    expect(isBuiltInTtsProseTag('span:x')).toBe(true)
+    expect(normalizeTtsProseTags(['Speech', '<speech>', 'p', 'bad name', 42, null, 'inner-voice']))
+      .toEqual(['speech', 'inner-voice'])
+    for (const malformed of [undefined, null, 'speech', { 0: 'speech' }]) {
+      expect(normalizeTtsProseTags(malformed)).toEqual([])
+    }
+  })
+})
+
 describe('Fish Audio directions and parsing', () => {
   const drama = { fishModel: 'drama-3-preview' }
+
+  test('custom prose takes precedence over a Fish delivery tag with the same name', () => {
+    const text = '<whisper>Read me plainly.</whisper> <soft>Keep the direction.</soft>'
+    expect(sanitizeForTts(text, { ...drama, proseTags: ['whisper'] }))
+      .toBe('Read me plainly. <soft>Keep the direction.</soft>')
+    expect(sanitizeForTts(text, drama)).toBe(text)
+  })
 
   test('preserves Drama delivery/language spans and unwraps them for other voices', () => {
     const text = 'Before <whisper>keep <emphasis>these words</emphasis></whisper> <french>Bonjour</french> after.'

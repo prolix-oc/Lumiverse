@@ -144,6 +144,29 @@ describe("OpenAI Responses outcomes", () => {
 for (const provider of [new GoogleProvider(), new GoogleVertexProvider()]) {
   const key = () => provider.name === "google_vertex" ? vertexKey : "key";
   describe(`${provider.displayName} outcomes`, () => {
+    for (const streaming of [true, false]) {
+      test(`${streaming ? "stream" : "JSON"} counts thinking tokens even without thought text`, async () => {
+        const candidate = { content: { parts: [{ text: "Answer" }] }, finishReason: "STOP" };
+        const usageMetadata = {
+          promptTokenCount: 10,
+          candidatesTokenCount: 20,
+          thoughtsTokenCount: 108,
+          toolUsePromptTokenCount: 7,
+          totalTokenCount: 145,
+        };
+        mockReply(streaming ? sse(
+          { candidates: [candidate], usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 12, totalTokenCount: 22 } },
+          { usageMetadata },
+        ) : { candidates: [candidate], usageMetadata });
+        const result = streaming ? (await collect(provider.generateStream(key(), "", request))).at(-1)! : await provider.generate(key(), "", request);
+        expect(result.usage).toEqual({
+          prompt_tokens: 10,
+          completion_tokens: 128,
+          total_tokens: 145,
+          provider_raw: { ...usageMetadata, completion_tokens_details: { reasoning_tokens: 108 } },
+        });
+      });
+    }
     for (const reason of ["MAX_TOKENS", "SAFETY", "RECITATION", "MALFORMED_FUNCTION_CALL", "NEW_PROVIDER_FAILURE"]) {
       for (const streaming of [true, false]) {
         test(`${streaming ? "stream" : "JSON"} retains ${reason} beside content/tool parts`, async () => {

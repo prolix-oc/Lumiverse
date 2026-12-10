@@ -295,6 +295,8 @@
     "autoParseThoughtsHint": "Solo visualizzazione: rimuove i tag di pensiero dalle bolle dei messaggi",
     "apiReasoning": "Ragionamento API",
     "apiReasoningHint": "Richiedi ragionamento nativo dal provider, se disponibile",
+    "toolStreaming": "Streaming delle chiamate agli strumenti",
+    "toolStreamingHint": "Trasmetti in streaming gli argomenti delle chiamate di funzione quando lo streaming delle risposte è attivo.",
     "reasoningEffort": "Impegno di ragionamento",
     "toggleOnlyFor": "(solo attivazione/disattivazione per {{provider}})",
     "disabledWhileApiOff": "(disabilitato mentre il ragionamento API è spento)",

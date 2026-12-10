@@ -205,6 +205,37 @@ describe("Core primitives", () => {
     expect(await ev("a{{// inline comment}}b")).toBe("ab");
   });
 
+  test.each([
+    "{{// @category Core }}",
+    "{{// @category Preferences }}",
+    "{{// @category System }}",
+    "{{// @color #2C3E50 }}",
+    "{{// @tooltip A long description }}",
+    "{{// @tooltip Before {{user}} after }}",
+    "{{// before \\}} after }}",
+    "{{ //@category Core }}",
+    "{{//}}",
+  ])("inline comment %s", async (comment) => {
+    expect(await ev(`a${comment}b`)).toBe("ab");
+  });
+
+  test("inline comments inside macro arguments do not execute their contents", async () => {
+    const env = makeEnv();
+    expect(await ev("{{upper::a{{// {{setvar::hidden::value}} ignored }}b}}", env)).toBe("AB");
+    expect(env.variables.local.has("hidden")).toBe(false);
+  });
+
+  test("an adjacent name still closes a scoped macro with repeated slash flags", async () => {
+    expect(await ev("{{trim}}  hello  {{//trim}}")).toBe("hello");
+  });
+
+  test("a message can discard an inline comment and keep a following JSON block literal", async () => {
+    const env = makeEnv();
+    const block = '<json>{"name":"{{user}}"}</json>';
+    const message = `{{// @tooltip {{.example ignored}} <json>[0]</json> }}{{user}} ${block}`;
+    expect(await withJsonBlocksProtected(message, env, (content) => ev(content, env))).toBe(`Alice ${block}`);
+  });
+
   test("trim scoped", async () => {
     expect(await ev("{{trim}}  hello  {{/trim}}")).toBe("hello");
   });

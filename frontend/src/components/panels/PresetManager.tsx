@@ -18,6 +18,7 @@ import NumericInput from '@/components/shared/NumericInput'
 import { Toggle } from '@/components/shared/Toggle'
 import { useTranslation } from 'react-i18next'
 import type { ReasoningSettings, ReasoningEffort, ThinkingDisplay } from '@/types/store'
+import { supportsZaiToolStreaming } from '../../../../src/shared/zai-model'
 import styles from './PresetManager.module.css'
 import clsx from 'clsx'
 
@@ -238,6 +239,20 @@ export default function PresetManager() {
                 onChange={(clearThinking) => updateReasoning({ clearThinking })}
                 disabled={isApiReasoningDisabled}
                 aria-label={t('presetManager.clearThinking')}
+              />
+            </div>
+          )}
+
+          {isZai && supportsZaiToolStreaming(activeModel) && (
+            <div className={styles.toggleRow}>
+              <div>
+                <div className={styles.toggleLabel}>{t('presetManager.toolStreaming')}</div>
+                <div className={styles.toggleDesc}>{t('presetManager.toolStreamingHint')}</div>
+              </div>
+              <Toggle.Switch
+                checked={reasoningSettings.streamToolCalls === true}
+                onChange={(streamToolCalls) => updateReasoning({ streamToolCalls })}
+                aria-label={t('presetManager.toolStreaming')}
               />
             </div>
           )}

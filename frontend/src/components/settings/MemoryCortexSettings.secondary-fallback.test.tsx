@@ -8,6 +8,7 @@ const config = {
   enabled: true,
   autoWarmup: false,
   startupMessageLag: 6,
+  recentMessageLag: 6,
   presetMode: "advanced" as const,
   entityTracking: true,
   entityExtractionMode: "sidecar" as const,
@@ -328,10 +329,10 @@ describe("MemoryCortexSettings secondary fallback", () => {
     expect(patches.at(-1)).toMatchObject({ arbitration: { backend: "decision", connectionProfileId: "decision-conn", minConfidence: 0.8 } });
   });
 
-  test("startup message lag is available in Simple mode and saves zero on commit", async () => {
+  test.each(["startupMessageLag", "recentMessageLag"] as const)("%s is available in Simple mode and saves zero on commit", async (field) => {
     Object.assign(persistedConfig, { presetMode: "simple" });
     const h = await mount();
-    const label = [...h.querySelectorAll("label")].find((el) => el.textContent === "memoryCortex.startupMessageLag");
+    const label = [...h.querySelectorAll("label")].find((el) => el.textContent === `memoryCortex.${field}`);
     const input = label?.control as HTMLInputElement;
     expect(input.value).toBe("6");
     expect(input.min).toBe("0");
@@ -343,8 +344,8 @@ describe("MemoryCortexSettings secondary fallback", () => {
     });
     expect(patches).toHaveLength(initialPatchCount);
     await act(async () => { input.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true })); });
-    expect(patches.slice(initialPatchCount)).toEqual([{ startupMessageLag: 0 }]);
-    expect(persistedConfig.startupMessageLag).toBe(0);
+    expect(patches.slice(initialPatchCount)).toEqual([{ [field]: 0 }]);
+    expect(persistedConfig[field]).toBe(0);
   });
 
   test("consolidation intervals are visible and persist independently with their units", async () => {

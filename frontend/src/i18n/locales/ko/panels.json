@@ -359,6 +359,8 @@
     "autoParseThoughtsHint": "표시 전용: 메시지 말풍선에서 사고 과정 태그를 제거합니다.",
     "apiReasoning": "API 추론",
     "apiReasoningHint": "지원되는 경우 프로바이더에서 자체 제공하는 추론을 요청합니다.",
+    "toolStreaming": "도구 호출 스트리밍",
+    "toolStreamingHint": "응답 스트리밍이 켜져 있을 때 함수 호출 인수를 스트리밍합니다.",
     "clearThinking": "사고 과정 지우기",
     "clearThinkingHint": "Z.AI 전용입니다. 네이티브 도구 호출 간 추론을 유지하려면 끄고, 턴 사이에 추론을 지우려면 켜 두십시오.",
     "clearThinkingDisabledHint": "API 추론이 활성화되었을 때만 전송됩니다. 이 설정을 변경하기 전까지는 Z.AI의 기본값이 사용됩니다.",
@@ -742,6 +744,14 @@
     "selectModel": "모델 선택...",
     "noModelsDynamic": "모델을 찾을 수 없습니다. 새로고침하거나 직접 입력하십시오.",
     "noModelsStatic": "이 프로바이더에서 사용할 수 있는 모델이 없습니다."
+  },
+  "characterSearch": {
+    "placeholder": "캐릭터의 모든 필드 검색…",
+    "searchIn": "검색 범위",
+    "metadata": "이름, 제작자 및 태그",
+    "allFields": "모든 필드",
+    "allFieldsHint": "인사말, 캐릭터 필드, 대체 필드, 제작자 메모를 포함합니다. 각 검색어를 3자 이상 입력하세요.",
+    "minimumCharacters": "모든 필드를 검색하려면 각 검색어를 3자 이상 입력하세요."
   },
   "characterToolbar": {
     "searchGroupChats": "그룹 채팅 검색...",
@@ -1414,6 +1424,7 @@
     "uploading": "업로드 중...",
     "addImages": "이미지 추가",
     "embeddedImages": "포함된 이미지",
+    "embeddedImagesImportFailed": "포함된 이미지를 가져오지 못했습니다.",
     "embeddedImagesFound_one": "캐릭터 데이터에서 이미지 {{count}}개를 찾았습니다",
     "embeddedImagesFound_other": "캐릭터 데이터에서 이미지 {{count}}개를 찾았습니다",
     "importing": "가져오는 중...",
