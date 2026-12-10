@@ -14,7 +14,13 @@ mock.module("./server-process-launcher", () => ({
     const exited = new Promise<number>((resolve) => { exit = resolve; });
     return {
       proc: { pid: 12345, exited, kill: () => exit(0) },
-      control: { close: () => {}, send: () => true },
+      control: {
+        close: () => {},
+        send: (message: { type: string }) => {
+          if (message.type === "runner-shutdown") exit(0);
+          return true;
+        },
+      },
       outputDone: Promise.resolve(),
       closeOutput: () => {},
     };

@@ -60,7 +60,7 @@ const DRAWER_TAB_IDS = [
 ] as const
 
 const SETTINGS_TAB_IDS = [
-  'productivity', 'account', 'display', 'chat', 'extensions', 'guided', 'quickReplies', 'extensionPools',
+  'productivity', 'yearInReview', 'account', 'display', 'chat', 'extensions', 'guided', 'quickReplies', 'extensionPools',
   'webSearch', 'embeddings', 'memoryCortex', 'inference', 'notifications', 'voice', 'mcpServers',
   'advanced', 'lumihub', 'illarin', 'dataPortability', 'diagnostics', 'streamDeck', 'ssoProviders', 'operator',
   'tokenizers', 'users', 'migration', 'keyBindings',

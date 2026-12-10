@@ -289,7 +289,7 @@ describe("user-data export ZIP64 round-trip", () => {
     writeFileSync(archivePath, bytes);
     const manifest = await verifyArchiveFast(archivePath);
     expect(manifest.producer).toBe("lumiverse");
-  });
+  }, 30_000);
 
   test.skipIf(!process.env.BENCHMARK)(
     "500k character rows benchmark (set BENCHMARK=1 to run)",

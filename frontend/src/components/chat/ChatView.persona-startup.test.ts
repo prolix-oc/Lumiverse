@@ -40,6 +40,7 @@ async function openChat(metadata: Record<string, unknown> = {}, initial: Record<
     } },
     chatsApi: { open: async () => ({ chat: { character_id: 'character', metadata }, messages: { data: [{ id: 'message' }], total: 1 }, characters: [{ id: 'character', tags: ['tag'] }] }), patchMetadata: async (...args: unknown[]) => { patches.push(args) } },
     messagesApi: { list: async () => ({ data: [{ id: 'message' }], total: 1 }) },
+    setOpenedChatId(id: string | null) { state.openedChatId = id },
     setActiveChat() {}, setMessages() {}, recoverPooledGeneration: async () => {},
     generateApi: { acknowledge: async () => {} }, loadoutsApi: { resolve: async () => { finished = true; return {} } },
     resolveCouncilForChat: async () => { throw new Error('No binding') },
@@ -57,6 +58,7 @@ async function openChat(metadata: Record<string, unknown> = {}, initial: Record<
 describe('chat persona initialization', () => {
   test('waits for both settings and the complete persona list without delaying chat loading', async () => {
     const h = await openChat()
+    expect(h.state.openedChatId).toBe('chat')
     expect(h.selected).toEqual([])
     h.update({ fullSettingsLoaded: true })
     expect(h.selected).toEqual([])

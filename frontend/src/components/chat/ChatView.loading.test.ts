@@ -41,16 +41,17 @@ function start(initial = {}, read = Promise.resolve(response()), recovery = Prom
   const characterGet = mock(async (id: string) => ({ id, name: 'Fallback' }))
   const acknowledge = mock(async () => {})
   const loadout = mock(async () => ({}))
+  const setOpenedChatId = mock((_id: string | null) => {})
   const deps = {
     chatId: 'A', useStore: { getState: () => state }, chatsApi: { open, get: legacyGet },
     charactersApi: { get: characterGet },
-    setActiveChat: mock(), setMessages(data: unknown, total: number) { state.messages = data; state.total = total },
+    setOpenedChatId, setActiveChat: mock(), setMessages(data: unknown, total: number) { state.messages = data; state.total = total },
     recoverPooledGeneration: () => recovery, generateApi: { acknowledge }, loadoutsApi: { resolve: loadout },
     resolveCouncilForChat: async () => { throw new Error('No council binding') },
     console: { error: (...args: unknown[]) => errors.push(args) },
   }
   const close = new Function(...Object.keys(deps), `${compiled}; return effect()`)(...Object.values(deps))
-  return { state, open, legacyGet, characterGet, acknowledge, loadout, close, errors }
+  return { state, open, legacyGet, characterGet, acknowledge, loadout, setOpenedChatId, close, errors }
 }
 async function settle() { for (let i = 0; i < 30; i++) await Promise.resolve() }
 
@@ -63,6 +64,7 @@ test.each([false, true])('solo open uses one core request and refreshes a charac
   expect(h.legacyGet).not.toHaveBeenCalled()
   expect(h.state.characters[0].name).toBe('Fresh')
   expect(h.state.messages).toEqual([{ id: 'message', content: 'Saved' }])
+  expect(h.setOpenedChatId.mock.calls).toEqual([[null], ['A']])
   h.close()
   expect((h.open.mock.calls[0][2] as { signal: AbortSignal }).signal.aborted).toBe(true)
 })
@@ -104,6 +106,7 @@ test('an old A → B → A response cannot overwrite the return visit', async ()
   await settle()
   expect(current.state.characters[0].name).toBe('Return visit')
   expect(first.acknowledge).not.toHaveBeenCalled()
+  expect(first.setOpenedChatId.mock.calls).toEqual([[null]])
   expect(first.errors).toEqual([])
   current.close()
 })

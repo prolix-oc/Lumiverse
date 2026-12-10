@@ -63,6 +63,7 @@ export const BUILT_IN_DRAWER_TABS: readonly SpindleUIDrawerTabEntry[] = [
 ];
 
 export const BUILT_IN_SETTINGS_TABS: readonly SpindleUISettingsTabEntry[] = [
+  { id: "yearInReview", shortName: "Year in Review", tabName: "Your Year in Lumiverse", tabDescription: "An interactive look back at your chats, characters, models and stories", keywords: ["year", "review", "wrapped", "recap", "stats", "statistics", "favorites", "swipes", "longest", "models", "tokens", "streak", "badges", "share", "png"] },
   { id: "account", shortName: "Account", tabName: "Account Settings", tabDescription: "Manage your account details and password", keywords: ["account", "profile", "password", "credentials", "security", "me"] },
   { id: "display", shortName: "Display", tabName: "Display & Layout", tabDescription: "Panel width, sidebar position, and layout options", keywords: ["display", "layout", "sidebar", "drawer", "width", "panel", "position", "modal", "chat heads"] },
   { id: "keyBindings", shortName: "Key Bindings", tabName: "Key Bindings", tabDescription: "Configure desktop, application and Spindle shortcuts", keywords: ["keyboard", "keybindings", "hotkeys", "shortcuts", "global", "desktop", "spindle"] },
