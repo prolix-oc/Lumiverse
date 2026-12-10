@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { INLINE_TOOL_ROUND_LIMIT_SETTING } from "../shared/inline-tool-rounds";
 import type { McpDiscoveredTool } from "../types/mcp-server";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
@@ -7,6 +9,7 @@ import * as chats from "./chats.service";
 import * as connections from "./connections.service";
 import * as secrets from "./secrets.service";
 import * as presets from "./presets.service";
+import * as settings from "./settings.service";
 import { setChatBinding } from "./preset-profiles.service";
 import * as pool from "./generation-pool.service";
 import * as assemblyWorker from "./prompt-assembly-worker-client";
@@ -18,7 +21,7 @@ const userId = "mcp-inline-test";
 const serverId = "23d97e36-8f87-48cd-81ea-13c04ef947c5";
 const otherServerId = "ab8b914a-e262-478e-a28f-ea86bc344f78";
 const schema = {
-  type: "object",
+  type: "object" as const,
   properties: { query: { type: "string" }, limit: { type: "integer" } },
   required: ["query"],
 };
@@ -28,7 +31,11 @@ function tool(name = "lookup", id = serverId): McpDiscoveredTool {
 }
 
 let discovered = [tool()];
-const ended: Array<{ generationId: string; error?: string }> = [];
+const ended: Array<{ generationId: string; content?: string; error?: string }> = [];
+const configuredToolRounds = Number(process.env.LUMIVERSE_INLINE_TOOL_MAX_ROUNDS);
+const toolRoundLimit = Number.isFinite(configuredToolRounds) && configuredToolRounds >= 1
+  ? Math.floor(configuredToolRounds)
+  : 3;
 let fetchSpy: ReturnType<typeof spyOn<typeof globalThis, "fetch">> | undefined;
 let secretSpy: ReturnType<typeof spyOn<typeof secrets, "getSecret">>;
 let eventSpy: ReturnType<typeof spyOn<typeof eventBus, "emit">>;
@@ -59,7 +66,7 @@ beforeAll(async () => {
 afterEach(async () => {
   await Bun.sleep(5);
   fetchSpy?.mockRestore();
-  callSpy.mockClear();
+  callSpy.mockReset().mockResolvedValue("MCP_RESULT");
   discovered = [tool()];
   putCouncilSettings(userId, { councilMode: false, members: [] });
 });
@@ -84,6 +91,7 @@ async function run(options: {
   provider?: Provider; functionCalling?: boolean; macro?: string; noPreset?: boolean;
   impersonate?: boolean; owner?: string; councilOnly?: boolean; dryRun?: boolean;
   boundFunctionCalling?: boolean; forcePreset?: boolean; streamToolCalls?: boolean;
+  toolRounds?: number; expectedError?: RegExp;
 } = {}) {
   const provider = options.provider ?? "google";
   const owner = options.owner ?? userId;
@@ -130,36 +138,38 @@ async function run(options: {
     const request = JSON.parse(init?.body as string);
     requests.push(request);
     const available = definitions(request, provider);
-    const calls = requests.length === 1
+    const round = requests.length;
+    const calls = round <= (options.toolRounds ?? 1)
       ? available.filter((value) => !options.councilOnly || value.description.startsWith("[Mira]"))
-        .map((value, index) => ({ name: value.name, args: { query: `Query ${index}` } }))
+        .map((value, index) => ({ name: value.name, id: `call_${round - 1}_${index}`, args: { query: `Query ${index}` } }))
       : [];
+    const answer = JSON.stringify(request).includes("MCP_RESULT") ? "Done with MCP_RESULT." : "Done.";
     if (provider === "google") return Response.json({
-      candidates: [{ content: { parts: calls.length ? calls.map((call) => ({ functionCall: call })) : [{ text: "Done." }] }, finishReason: "STOP" }],
+      candidates: [{ content: { parts: calls.length ? calls.map(({ name, args }) => ({ functionCall: { name, args } })) : [{ text: answer }] }, finishReason: "STOP" }],
     });
     if (provider === "anthropic") return Response.json({
-      content: calls.length ? calls.map((call, index) => ({ type: "tool_use", id: `call_${index}`, name: call.name, input: call.args })) : [{ type: "text", text: "Done." }],
+      content: calls.length ? calls.map((call) => ({ type: "tool_use", id: call.id, name: call.name, input: call.args })) : [{ type: "text", text: answer }],
       stop_reason: calls.length ? "tool_use" : "end_turn", usage: { input_tokens: 5, output_tokens: 7 },
     });
     if (request.stream) {
       const deltas = calls.flatMap((call, index) => {
         const args = JSON.stringify(call.args);
         return [
-          { tool_calls: [{ index, id: `call_${index}`, function: { name: call.name, arguments: args.slice(0, 3) } }] },
+          { tool_calls: [{ index, id: call.id, function: { name: call.name, arguments: args.slice(0, 3) } }] },
           { tool_calls: [{ index, function: { arguments: args.slice(3) } }] },
         ];
       });
       const chunks = calls.length
         ? deltas.map((delta) => ({ delta, finish_reason: null }))
-        : [{ delta: { content: "Done." }, finish_reason: null }];
+        : [{ delta: { content: answer }, finish_reason: null }];
       const events = [...chunks, { delta: {}, finish_reason: calls.length ? "tool_calls" : "stop" }];
       const body = events.map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`).join("");
       return new Response(`${body}data: [DONE]\n\n`, { headers: { "Content-Type": "text/event-stream" } });
     }
     return Response.json({
-      choices: [{ message: calls.length ? { content: "", tool_calls: calls.map((call, index) => ({
-        id: `call_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) },
-      })) } : { content: "Done." }, finish_reason: calls.length ? "tool_calls" : "stop" }],
+      choices: [{ message: calls.length ? { content: "", tool_calls: calls.map((call) => ({
+        id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args) },
+      })) } : { content: answer }, finish_reason: calls.length ? "tool_calls" : "stop" }],
       usage: { prompt_tokens: 5, completion_tokens: 7, total_tokens: 12 },
     });
   }) as typeof fetch);
@@ -168,8 +178,9 @@ async function run(options: {
   while (!ended.some((event) => event.generationId === generation.generationId) && Date.now() < deadline) await Bun.sleep(5);
   const event = ended.find((value) => value.generationId === generation.generationId);
   expect(event).toBeDefined();
-  expect(event?.error).toBeUndefined();
-  return { requests, preview: undefined };
+  if (options.expectedError) expect(event?.error).toMatch(options.expectedError);
+  else expect(event?.error).toBeUndefined();
+  return { requests, preview: undefined, content: event?.content };
 }
 
 describe("MCP tools in primary generation", () => {
@@ -194,7 +205,82 @@ describe("MCP tools in primary generation", () => {
     expect(requests[0]).toMatchObject({ stream: true, tool_stream: true, reasoning_effort: "low" });
     expect(requests[0]._zai_tool_stream).toBeUndefined();
     expect(callSpy.mock.calls).toEqual([[userId, serverId, "lookup", { query: "Query 0" }, expect.any(Number)]]);
-    expect(requests[1].messages.at(-1)).toEqual({ role: "tool", tool_call_id: "call_0", content: "MCP_RESULT" });
+    expect(requests[1].messages.at(-1)).toEqual({ role: "tool", tool_call_id: "call_0_0", content: "MCP_RESULT" });
+  });
+
+  test.each(["zai", "anthropic", "openai", "google"] as const)("%s receives and uses the result from every allowed round", async (provider) => {
+    for (let round = 1; round <= toolRoundLimit; round++) {
+      callSpy.mockResolvedValueOnce(`MCP_RESULT_${round}`);
+    }
+    const { requests, content } = await run({ provider, toolRounds: toolRoundLimit });
+    expect(callSpy).toHaveBeenCalledTimes(toolRoundLimit);
+    expect(requests).toHaveLength(toolRoundLimit + 1);
+    for (let round = 1; round <= toolRoundLimit; round++) {
+      const request = JSON.stringify(requests[round]);
+      expect(request.split("MCP_RESULT").length - 1).toBe(round);
+      expect(request).toContain(`MCP_RESULT_${round}`);
+    }
+    expect(content).toBe("Done with MCP_RESULT.");
+  });
+
+  test("reports an extra tool request without executing another round", async () => {
+    const { requests } = await run({ provider: "zai", toolRounds: toolRoundLimit + 1, expectedError: /inline tool round limit/i });
+    expect(callSpy).toHaveBeenCalledTimes(toolRoundLimit);
+    expect(requests).toHaveLength(toolRoundLimit + 1);
+  });
+
+  test("uses the account round limit and restores the server default when cleared", async () => {
+    const accountLimit = toolRoundLimit === 1 ? 2 : 1;
+    const verifyLimit = async (limit: number) => {
+      const { requests } = await run({
+        provider: "zai", toolRounds: limit + 1,
+        expectedError: new RegExp(`inline tool round limit \\(${limit}\\)`),
+      });
+      expect(requests).toHaveLength(limit + 1);
+      expect(callSpy).toHaveBeenCalledTimes(limit);
+    };
+    try {
+      await settings.putSettingAsync(userId, INLINE_TOOL_ROUND_LIMIT_SETTING, accountLimit);
+      await verifyLimit(accountLimit);
+
+      fetchSpy?.mockRestore();
+      callSpy.mockClear();
+      await settings.putSettingAsync(userId, INLINE_TOOL_ROUND_LIMIT_SETTING, null);
+      await verifyLimit(toolRoundLimit);
+    } finally {
+      await settings.deleteSettingAsync(userId, INLINE_TOOL_ROUND_LIMIT_SETTING);
+    }
+  });
+
+  test("forwards an MCP result that contains only structured data", async () => {
+    const connect = spyOn(Client.prototype, "connect").mockResolvedValue(undefined);
+    const list = spyOn(Client.prototype, "listTools").mockResolvedValue({ tools: [{ name: "lookup", inputSchema: schema }] });
+    const call = spyOn(Client.prototype, "callTool").mockResolvedValue({
+      content: [],
+      structuredContent: { title: "Reference", id: 42 },
+    });
+    callSpy.mockRestore();
+    try {
+      const status = await manager.connect(userId, {
+        id: serverId, name: "Reference server", transport_type: "stdio", url: "",
+        command: "node", args: [], env: {}, has_headers: false, is_enabled: true,
+        auto_connect: false, metadata: {}, last_connected_at: null, last_error: null,
+        created_at: 0, updated_at: 0,
+      });
+      expect(status.connected).toBe(true);
+
+      const { requests } = await run({ provider: "zai" });
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(requests[1].messages.at(-1)).toEqual({
+        role: "tool", tool_call_id: "call_0_0", content: '{"title":"Reference","id":42}',
+      });
+    } finally {
+      await manager.disconnect(userId, serverId);
+      call.mockRestore();
+      list.mockRestore();
+      connect.mockRestore();
+      callSpy = spyOn(manager, "callTool").mockResolvedValue("MCP_RESULT");
+    }
   });
 
   test("routes identically named tools to their own servers", async () => {

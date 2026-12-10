@@ -817,6 +817,8 @@ export interface SettingsSlice {
   /** Account-synced composer action bar layout; null until first saved. */
   composerActionBar: { order: string[]; hidden: string[] } | null
   defaultImpersonationMode: ImpersonationPreference
+  /** Maximum inline tool execution rounds per reply. Null uses the server default. */
+  inlineToolMaxRounds: number | null
   chatWidthMode: 'full' | 'comfortable' | 'compact' | 'custom'
   centerChatWithSidebar: boolean
   chatContentMaxWidth: number

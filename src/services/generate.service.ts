@@ -4,6 +4,7 @@ import { readVariableValues } from "../utils/variable-checkpoint";
 import { getActiveFrontendSession } from "../spindle/frontend-session";
 import { describeGenerationStop } from "../llm/generation-stop";
 import { omitDisabledPenalties } from "../llm/generation-parameters";
+import { INLINE_TOOL_ROUND_LIMIT_SETTING, isAccountInlineToolRoundLimit } from "../shared/inline-tool-rounds";
 import type { LlmProvider } from "../llm/provider";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
@@ -891,12 +892,9 @@ function raceWithSignal<T>(
   });
 }
 
-// Max inline tool-call rounds within a single generation (model → tools →
-// model → …). Interleaved-thinking agents can chain many tool calls, so this
-// is tunable; defaults to 3 to preserve historical behaviour.
-const INLINE_TOOL_MAX_ROUNDS = (() => {
-  const raw = Number(process.env.LUMIVERSE_INLINE_TOOL_MAX_ROUNDS);
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 3;
+const DEFAULT_INLINE_TOOL_ROUND_LIMIT = (() => {
+  const rounds = Math.floor(Number(process.env.LUMIVERSE_INLINE_TOOL_MAX_ROUNDS));
+  return Number.isSafeInteger(rounds) && rounds >= 1 ? rounds : 3;
 })();
 
 function resolveActivePresetId(userId: string): string | undefined {
@@ -3746,6 +3744,12 @@ async function runGeneration(
     const inlineMcpTimeoutMs = tools?.length
       ? inlineToolTimeoutMs ?? getCouncilSettings(userId).toolsSettings.timeoutMs
       : 30_000;
+    const accountRoundLimit = tools?.length
+      ? (await settingsSvc.getSettingAsync(userId, INLINE_TOOL_ROUND_LIMIT_SETTING))?.value
+      : null;
+    const toolRoundLimit = isAccountInlineToolRoundLimit(accountRoundLimit)
+      ? accountRoundLimit
+      : DEFAULT_INLINE_TOOL_ROUND_LIMIT;
     let generationMessages = messages;
 
     // Providers that round-trip reasoning across tool calls (DeepSeek thinking
@@ -3758,7 +3762,9 @@ async function runGeneration(
       !!tools?.length && provider.capabilities.interleavedThinking === true;
     let inlineWebSearchUsed = false;
 
-    for (let inlineRound = 0; inlineRound < INLINE_TOOL_MAX_ROUNDS; inlineRound++) {
+    // The budget counts tool execution rounds. The model gets another request
+    // with the results of the last permitted round and its native tool history.
+    for (let inlineRound = 0; inlineRound <= toolRoundLimit; inlineRound++) {
       finishReason = undefined;
       stopDetails = undefined;
       stopSequence = undefined;
@@ -3970,6 +3976,13 @@ async function runGeneration(
           detail: stopError,
           retryable: false,
         });
+      }
+
+      if (inlineRound === toolRoundLimit) {
+        if (pendingToolCalls?.length || finishReason === "tool_calls") {
+          throw new Error(`The model requested another tool call after reaching the inline tool round limit (${toolRoundLimit}). You can change Max tool rounds in Settings → MCP Servers.`);
+        }
+        break;
       }
 
       // This round's freshly-streamed deltas (not the cross-round accumulation).

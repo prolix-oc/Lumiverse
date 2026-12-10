@@ -286,17 +286,15 @@ class McpClientManager {
         throw new Error(`MCP tool error: ${errContent}`);
       }
 
-      // Serialize content blocks to string
-      if (Array.isArray(result.content)) {
-        return result.content
-          .map((c: any) => {
-            if (c.type === "text") return c.text;
-            return JSON.stringify(c);
-          })
-          .join("\n");
-      }
+      const content = Array.isArray(result.content)
+        ? result.content.map((block) => block.type === "text" ? block.text : JSON.stringify(block)).join("\n")
+        : typeof result.content === "string" ? result.content : JSON.stringify(result.content);
 
-      return typeof result.content === "string" ? result.content : JSON.stringify(result.content);
+      // Some servers return structured data without a text representation.
+      if (!content?.trim() && result.structuredContent !== undefined) {
+        return JSON.stringify(result.structuredContent);
+      }
+      return content ?? "";
     } catch (err: any) {
       if (err?.message?.includes("timed out after")) {
         console.warn(`[MCP] Tool "${toolName}" timed out on server ${serverId}; recycling connection`);

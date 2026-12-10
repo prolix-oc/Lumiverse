@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
-import { MAX_SAVED_THEMES_VALUE_BYTES, putMany, putSetting } from "./settings.service";
+import { INLINE_TOOL_ROUND_LIMIT_SETTING, MAX_ACCOUNT_INLINE_TOOL_ROUNDS } from "../shared/inline-tool-rounds";
+import { getSetting, MAX_SAVED_THEMES_VALUE_BYTES, putMany, putSetting } from "./settings.service";
 
 function initSettingsDb(): void {
   closeDatabase();
@@ -62,6 +63,16 @@ function insertEntry(o: {
 
 beforeEach(initSettingsDb);
 afterEach(() => closeDatabase());
+
+test("validates account tool-round limits and accepts null to restore the server default", () => {
+  const key = INLINE_TOOL_ROUND_LIMIT_SETTING;
+  expect(putSetting("u1", key, 6).value).toBe(6);
+  for (const value of [0, 1.5, "6", MAX_ACCOUNT_INLINE_TOOL_ROUNDS + 1]) {
+    expect(() => putSetting("u1", key, value)).toThrow("Max tool rounds must be a whole number");
+    expect(getSetting("u1", key)?.value).toBe(6);
+  }
+  expect(putSetting("u1", key, null).value).toBeNull();
+});
 
 describe("settings.service world-book vector tracking", () => {
   test("allows saved theme packs to exceed the generic 2 MB settings cap", () => {

@@ -5,8 +5,12 @@ import { mcpServersApi } from '@/api/mcp-servers'
 import type { McpServerProfile, CreateMcpServerInput } from '@/api/mcp-servers'
 import { useStore } from '@/store'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
+import { FormField } from '@/components/shared/FormComponents'
+import NumericInput from '@/components/shared/NumericInput'
+import { INLINE_TOOL_ROUND_LIMIT_SETTING, MAX_ACCOUNT_INLINE_TOOL_ROUNDS } from '../../../../../src/shared/inline-tool-rounds'
 import McpServerForm from './McpServerForm'
 import McpServerItem from './McpServerItem'
+import formStyles from '@/components/shared/FormComponents.module.css'
 import styles from '../../panels/ConnectionManager.module.css'
 
 export default function McpServerSettings() {
@@ -19,6 +23,8 @@ export default function McpServerSettings() {
   const removeServer = useStore((s) => s.removeMcpServer)
   const statuses = useStore((s) => s.mcpServerStatuses)
   const setStatus = useStore((s) => s.setMcpServerStatus)
+  const toolRoundLimit = useStore((s) => s.inlineToolMaxRounds)
+  const setSetting = useStore((s) => s.setSetting)
 
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -107,8 +113,30 @@ export default function McpServerSettings() {
     return <div className={styles.loading}>{t('mcp.loading')}</div>
   }
 
+  const roundLimitLabel = t('mcp.maxToolRounds')
+  const roundLimitHint = t('mcp.maxToolRoundsHint', { max: MAX_ACCOUNT_INLINE_TOOL_ROUNDS })
+
   return (
     <div className={styles.manager}>
+      <div className={styles.form}>
+        <FormField label={roundLimitLabel} hint={roundLimitHint}>
+          <NumericInput
+            className={formStyles.input}
+            aria-label={roundLimitLabel}
+            aria-description={roundLimitHint}
+            placeholder={t('mcp.serverDefault')}
+            value={toolRoundLimit}
+            onChange={(value) => setSetting(INLINE_TOOL_ROUND_LIMIT_SETTING, value)}
+            min={1}
+            max={MAX_ACCOUNT_INLINE_TOOL_ROUNDS}
+            step={1}
+            integer
+            allowEmpty
+            commitOnBlur
+          />
+        </FormField>
+      </div>
+
       <button
         className={styles.createBtn}
         onClick={() => setCreating(true)}

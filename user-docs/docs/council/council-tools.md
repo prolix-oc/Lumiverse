@@ -89,7 +89,9 @@ Use these tools when they help answer the user's request:
 {{/if}}
 ```
 
-The native function definitions are sent automatically with the model request. You can also assign MCP tools to Council members for Council execution.
+The native function definitions are sent automatically with the model request. Lumiverse sends tool results back to the model in the same generation so it can use them in its reply or make another tool call. You can also assign MCP tools to Council members for Council execution.
+
+Set **Max tool rounds** in **Settings → MCP Servers** to change how many rounds of inline tool calls can run per reply on your account. Enter 1–20 or leave the field blank to use the server default, which is normally three rounds.
 
 ---
 

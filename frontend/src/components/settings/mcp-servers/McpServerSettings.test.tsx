@@ -7,6 +7,7 @@ import { createMcpServersSlice } from '@/store/slices/mcp-servers'
 import type { McpServersSlice } from '@/types/store'
 import settings from '@/i18n/locales/en/settings.json'
 import common from '@/i18n/locales/en/common.json'
+import { INLINE_TOOL_ROUND_LIMIT_SETTING, MAX_ACCOUNT_INLINE_TOOL_ROUNDS } from '../../../../../src/shared/inline-tool-rounds'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
 const globals = {
@@ -17,7 +18,15 @@ const previous = Object.fromEntries(Object.keys(globals).map(key => [key, Reflec
 Object.assign(globalThis, globals)
 const { createRoot } = await import('react-dom/client')
 const { ApiError } = await import('@/api/client')
-const useMcpStore = create<McpServersSlice>()(createMcpServersSlice)
+type McpSettingsState = McpServersSlice & {
+  inlineToolMaxRounds: number | null
+  setSetting: (key: typeof INLINE_TOOL_ROUND_LIMIT_SETTING, value: number | null) => void
+}
+const useMcpStore = create<McpSettingsState>()((...args) => ({
+  ...createMcpServersSlice(...args),
+  inlineToolMaxRounds: null,
+  setSetting: (key, value) => args[0]({ [key]: value }),
+}))
 mock.module('@/store', () => ({ useStore: useMcpStore }))
 mock.module('react-i18next', () => ({
   useTranslation: (namespace: string) => ({
@@ -47,7 +56,7 @@ let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
 beforeEach(() => {
   storedServers = []
-  useMcpStore.setState({ mcpServers: [], mcpServerStatuses: {} })
+  useMcpStore.setState({ mcpServers: [], mcpServerStatuses: {}, inlineToolMaxRounds: null })
   createServer.mockReset().mockImplementation(async input => profile(input))
   updateServer.mockReset().mockImplementation(async (id, input) => profile({ ...input, id }))
   host = document.createElement('div')
@@ -102,6 +111,27 @@ async function startCreate() {
   await setStdio()
 }
 
+test('commits the account tool-round limit and clears it to use the server default', async () => {
+  await mount()
+  const roundLimit = input(settings.mcp.serverDefault)
+  expect(roundLimit.getAttribute('aria-label')).toBe(settings.mcp.maxToolRounds)
+  expect(roundLimit.value).toBe('')
+
+  const editLimit = async (value: string) => {
+    await act(async () => roundLimit.focus())
+    await setText(settings.mcp.serverDefault, value)
+    await act(async () => roundLimit.blur())
+  }
+
+  await editLimit('6')
+  expect(useMcpStore.getState().inlineToolMaxRounds).toBe(6)
+  await editLimit(String(MAX_ACCOUNT_INLINE_TOOL_ROUNDS + 1))
+  expect(roundLimit.value).toBe('6')
+  expect(useMcpStore.getState().inlineToolMaxRounds).toBe(6)
+  await editLimit('')
+  expect(useMcpStore.getState().inlineToolMaxRounds).toBeNull()
+})
+
 test('failed creates show the backend error, preserve values, and can be corrected and saved', async () => {
   const reason = 'MCP stdio command "npx" is not in the allowlist. Set MCP_STDIO_ALLOWED_COMMANDS to extend it.'
   createServer.mockRejectedValueOnce(new ApiError(400, 'Bad Request', { error: reason }))
@@ -124,7 +154,7 @@ test('failed creates show the backend error, preserve values, and can be correct
     name: 'Local server', transport_type: 'stdio', command: 'node', args: ['./server.js'], env: { TOKEN: 'secret-value' },
   }))
   expect(host.querySelector('[role="alert"]')).toBeNull()
-  expect(host.querySelector('input')).toBeNull()
+  expect(host.querySelector(`[placeholder="${settings.mcp.namePlaceholder}"]`)).toBeNull()
   expect(useMcpStore.getState().mcpServers[0].command).toBe('node')
 })
 

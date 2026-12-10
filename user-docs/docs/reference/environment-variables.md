@@ -116,7 +116,7 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 | `LUMIVERSE_LANCEDB_STARTUP_MAINTENANCE` | Enabled | Deferred LanceDB maintenance after startup. Set `false`, `0`, `no`, or `off` to disable; maintenance can then be run from Operator. |
 | `LUMIVERSE_SQLITE_MMAP_ENABLED` | `false` | Set exactly `true` to opt into SQLite memory-mapped I/O. Normally leave disabled: filesystem or disk-space failures can crash the process. |
 | `LUMIVERSE_SQLITE_MMAP_DISABLED` | Unset | Legacy kill switch: exactly `true` overrides the mmap opt-in. |
-| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | Maximum inline tool rounds per generation; a number of at least `1`, rounded down. |
+| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | Default rounds of inline tool execution per reply when the account leaves **Max tool rounds** blank in **Settings → MCP Servers**. Accepts a number of at least `1`, rounded down. |
 
 ## Disk health
 

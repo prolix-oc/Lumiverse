@@ -114,7 +114,7 @@ Tailscale Serve나 다른 리버스 프록시가 HTTPS를 처리하면 비워 �
 | `LUMIVERSE_LANCEDB_STARTUP_MAINTENANCE` | 활성화됨 | 시작 후 지연된 LanceDB 유지보수입니다. `false`, `0`, `no`, `off`로 끌 수 있으며 이후 운영자 화면에서 실행할 수 있습니다. |
 | `LUMIVERSE_SQLITE_MMAP_ENABLED` | `false` | 정확히 `true`로 하면 SQLite 메모리 매핑 I/O를 켭니다. 파일시스템/디스크 공간 오류로 프로세스가 충돌할 수 있어 보통 꺼 두세요. |
 | `LUMIVERSE_SQLITE_MMAP_DISABLED` | 미설정 | 이전 방식 강제 종료 스위치입니다. 정확히 `true`이면 mmap 활성화보다 우선합니다. |
-| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | 생성당 최대 인라인 도구 라운드. 최소 `1`이며 소수점 이하는 버립니다. |
+| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | **설정 → MCP 서버**에서 **최대 도구 호출 라운드**를 비워 두었을 때 적용되는 응답당 인라인 도구 호출 라운드 수입니다. 최소 `1`이며 소수점 이하는 버립니다. |
 
 ## 디스크 상태
 

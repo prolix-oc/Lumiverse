@@ -1,3 +1,5 @@
+import { INLINE_TOOL_ROUND_LIMIT_SETTING, isAccountInlineToolRoundLimit, MAX_ACCOUNT_INLINE_TOOL_ROUNDS } from "../shared/inline-tool-rounds";
+
 const MAX_SETTING_KEY_LENGTH = 200;
 const MAX_SETTING_VALUE_BYTES = 2 * 1024 * 1024; // 2 MB serialized JSON
 // Theme packs embed their assets as base64 in savedThemes. A fully supported
@@ -25,6 +27,9 @@ export function assertValidKey(key: unknown): asserts key is string {
 }
 
 export function serializeValueOrThrow(key: string, value: unknown): string {
+  if (key === INLINE_TOOL_ROUND_LIMIT_SETTING && value != null && !isAccountInlineToolRoundLimit(value)) {
+    throw new InvalidSettingError(`Max tool rounds must be a whole number from 1 to ${MAX_ACCOUNT_INLINE_TOOL_ROUNDS}.`);
+  }
   // Settings storage is opaque JSON; reject payloads that would otherwise
   // bloat the DB or block the event loop on every read.
   let json: string;
