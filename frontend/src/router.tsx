@@ -3,6 +3,7 @@ import { Spinner } from './components/shared/Spinner'
 import { createBrowserRouter, Navigate, Outlet, useLocation, useParams } from 'react-router'
 import App from './App'
 import { chatHistoryPath } from './lib/chatHistoryPath'
+import { restoreFrontendUpdateUrl } from './lib/frontendUpdate'
 import DesktopPwaTitlebar from './components/shared/DesktopPwaTitlebar'
 import { isDesktopFloatingWidgetWindow } from './lib/desktop-floating-widget'
 import { useStore } from './store'
@@ -70,4 +71,5 @@ const routes = [
   },
 ]
 
+restoreFrontendUpdateUrl()
 export const router = createBrowserRouter(routes)

@@ -2040,11 +2040,7 @@ export interface ConnectionSlice {
    * the session so the connection-lost overlay only appears AFTER an initial healthy connection.
    */
   wsHasEverConnected: boolean
-  /**
-   * True once a new service worker bundle has been detected (post-reconnect bundle check).
-   * Keeps the connection-lost overlay mounted with "Updating…" messaging until the page reloads
-   * — vite-plugin-pwa's onNeedReload callback in main.tsx performs the reload itself.
-   */
+  /** Keeps the "Updating…" overlay visible while a replacement service worker installs. */
   wsUpdatePending: boolean
   setWsConnected: (connected: boolean) => void
   setWsAuthSynced: (synced: boolean) => void

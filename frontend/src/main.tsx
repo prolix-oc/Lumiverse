@@ -14,8 +14,14 @@ import { installKeyboardFocusReveal } from './lib/keyboardFocusReveal'
 import { installIOSKeyboardScrollGuard } from './lib/iosKeyboardScroll'
 import { subscribeIOSNativeViewport } from './lib/iosNativeViewport'
 import { installIOSEditableFocusScrollPrevention } from './lib/iosEditableFocus'
-import { rememberRegistration, checkForBundleUpdate } from './lib/swUpdater'
+import { rememberRegistration, checkForServiceWorkerUpdate } from './lib/swUpdater'
 import { installServiceWorkerReload } from './lib/swReload'
+import { checkFrontendBuild, readFrontendBuildId } from './lib/frontendUpdate'
+import { createForegroundSync } from './lib/foreground-sync'
+import { isIOSForeground } from './lib/ios-foreground-sync'
+import { subscribeIOSAppState } from './lib/ios-app-state'
+import { getDesktopPresence, subscribeDesktopPresence } from './lib/desktop-presence'
+import { WS_OPEN, wsClient } from './ws/client'
 import { installPwaLifecycleDiagnostics } from './lib/pwaLifecycleDiagnostics'
 import { initializeSafeThemeMode } from './lib/safeThemeMode'
 import { installDisplayPerformanceTelemetry, markDisplayInteractive, markDisplayMilestone } from './lib/displayPerformance'
@@ -26,7 +32,7 @@ import ErrorBoundary from './components/shared/ErrorBoundary'
 import './theme/variables.css'
 import './theme/reset.css'
 import './theme/global.css'
-import { reportNativeCacheReady } from './lib/nativeCache'
+import { isNativeCacheDocument, reportNativeCacheReady } from './lib/nativeCache'
 
 installDisplayPerformanceTelemetry('application')
 installAppNavigation(router.navigate)
@@ -34,37 +40,43 @@ installWindowOpenGuard()
 installPwaLifecycleDiagnostics()
 installStreamDeckHandoffReceiver(path => { void router.navigate(path) })
 
-// The custom worker skips waiting and claims clients after its precache is ready.
 // The APK already carries its offline frontend. A PWA worker on its persistent
 // loopback origin can outlive an APK upgrade and serve a different bundle.
-if (navigator.serviceWorker && (window as Window & { __LUMIVERSE_ANDROID_LOCAL__?: boolean }).__LUMIVERSE_ANDROID_LOCAL__ !== true) {
-  const reloadWhenControlled = installServiceWorkerReload(
-    navigator.serviceWorker, () => window.sessionStorage, () => window.location.reload(),
-  )
-  registerSW({
-    immediate: true,
-    // Some plugin versions notify on activation, before controllerchange. Both
-    // signals use the same check so an early callback cannot reload stale HTML.
-    onNeedReload: reloadWhenControlled,
-    onRegisteredSW(_swUrl, registration) {
-      // Long-running tabs (especially PWAs) may stay open for days.
-      // Periodically check for a new SW so deploys are picked up without
-      // requiring a navigation or manual refresh.
-      if (registration) {
-        setInterval(() => {
-          if (document.visibilityState === 'visible') void checkForBundleUpdate()
-        }, 5 * 60 * 1000)
-        document.addEventListener('visibilitychange', () => {
-          if (document.visibilityState === 'visible') void checkForBundleUpdate()
-        })
-        window.addEventListener('online', () => { void checkForBundleUpdate() })
-      }
-      // Hand the registration to swUpdater so the connection-lost overlay can
-      // ask for an immediate bundle check on reconnect, and so we can surface
-      // an "Updating…" state when a new worker is installing.
-      rememberRegistration(registration)
+const androidLocal = (window as Window & { __LUMIVERSE_ANDROID_LOCAL__?: boolean }).__LUMIVERSE_ANDROID_LOCAL__ === true
+const workers = androidLocal ? undefined : navigator.serviceWorker
+const buildId = androidLocal || isNativeCacheDocument() ? undefined : readFrontendBuildId()
+
+if (buildId || workers) {
+  const { request } = createForegroundSync(async (signal) => {
+    if (workers) void checkForServiceWorkerUpdate()
+    if (buildId) await checkFrontendBuild(buildId, signal)
+  }, 5 * 60 * 1000, {
+    foreground() {
+      const androidActive = (window as Window & { __LUMIVERSE_ANDROID_ACTIVE__?: boolean }).__LUMIVERSE_ANDROID_ACTIVE__
+      if (androidActive !== undefined) return androidActive
+      const desktop = getDesktopPresence()
+      return desktop ? desktop.visible && !desktop.minimized : isIOSForeground()
     },
+    subscribe: subscribeIOSAppState,
   })
+  // Recheck on every new socket, including the first connection after waking
+  // a suspended page. The served build ID determines whether to reload.
+  wsClient.on(WS_OPEN, request)
+  window.addEventListener('focus', request)
+  window.addEventListener('lumiverse:android-app-state', request)
+  void subscribeDesktopPresence(request).catch(() => {})
+
+  if (workers) {
+    const onWorkerUpdate = buildId ? request : installServiceWorkerReload(
+      workers, () => window.sessionStorage, () => window.location.reload(),
+    )
+    if (buildId) workers.addEventListener('controllerchange', request)
+    registerSW({
+      immediate: true,
+      onNeedReload: onWorkerUpdate,
+      onRegisteredSW(_swUrl, registration) { rememberRegistration(registration) },
+    })
+  }
 }
 
 // Navigate when a push notification is clicked (SW posts NAVIGATE message)

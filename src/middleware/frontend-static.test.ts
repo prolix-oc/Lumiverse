@@ -29,6 +29,15 @@ test('serves SPA routes with revalidation', async () => {
   expect(response.headers.get('Cache-Control')).toBe('no-cache')
 })
 
+test.each(['/index.html?__lumiverse_build=check.html', '/chat/example?__lumiverse_build=new.html'])(
+  'serves frontend build requests from the network with no-store for %s', async path => {
+    const response = await app.request(path)
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('<html>')
+    expect(response.headers.get('Cache-Control')).toBe('no-store')
+  },
+)
+
 test('revalidates mutable asset pointers and the worker', async () => {
   for (const path of ['/assets/theme-reference-index.json', '/sw.js']) {
     const response = await app.request(path)

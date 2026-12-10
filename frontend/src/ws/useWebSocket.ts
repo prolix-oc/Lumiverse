@@ -51,7 +51,6 @@ import { selectedPresetHistorySignature } from '@/lib/preset-history'
 import { triggerTTSAutoPlay } from '@/hooks/useTTSAutoPlay'
 import { recoverPooledGeneration, requestStreamGapRecovery } from '@/lib/generation-recovery'
 import { getIOSAppState, subscribeIOSAppState } from '@/lib/ios-app-state'
-import { checkForBundleUpdate } from '@/lib/swUpdater'
 import type {
   StreamTokenPayload,
   GenerationStartedPayload,
@@ -488,10 +487,6 @@ export function useWebSocket() {
   const lastExtensionSyncAtRef = useRef(0)
   const lastOperatorUpdateToastKeyRef = useRef<string | null>(null)
   const announcedExtensionUpdatesRef = useRef<Set<string>>(new Set())
-  // Set only after a confirmed healthy session drops. The following verified
-  // reconnect then gets one prompt service-worker update check, which catches
-  // bundles rebuilt while the server was unavailable.
-  const pendingReconnectBundleCheckRef = useRef(false)
 
   useEffect(() => {
     wsClient.setSpindleInfoLogging(spindleInfoLoggingEnabled)
@@ -686,17 +681,10 @@ export function useWebSocket() {
       }),
       wsClient.on(WS_CLOSE, () => {
         store.getState().setWsConnected(false)
-        if (store.getState().wsHasEverConnected) {
-          pendingReconnectBundleCheckRef.current = true
-        }
         bindProviderProjection(store.getState().user?.id)?.beginReconnectResync()
       }),
       wsClient.on(WS_PONG, () => {
         store.getState().setWsRoundTripVerified(true)
-        if (pendingReconnectBundleCheckRef.current) {
-          pendingReconnectBundleCheckRef.current = false
-          void checkForBundleUpdate()
-        }
       }),
       // A backgrounded PWA cannot use its frozen JS timers as evidence that
       // the server died. Keep the failure overlay suppressed until a fresh,

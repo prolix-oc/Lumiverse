@@ -136,6 +136,10 @@ describe('service worker navigation routing', () => {
   test('continues to send application routes through the SPA fallback', () => {
     expect(isSpaNavigation('/chat/chat-1?panel=details')).toBeTrue()
   })
+
+  test('lets a versioned reload bypass the cached app shell', () => {
+    expect(isSpaNavigation('/chat/chat-1?panel=details&__lumiverse_build=lumiverse-42.html')).toBeFalse()
+  })
 })
 
 describe('service worker push delivery', () => {

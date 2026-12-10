@@ -17,15 +17,17 @@ const originalWorker = await readFile(resolve(dist, 'sw.js'), 'utf8')
 assert.match(originalHtml, /name="lumiverse-build-id" content="[^"]+"/)
 assert.match(originalWorker, /"revision":"[a-f0-9]+","url":"index\.html"/)
 let revision = 'old'
-const html = () => originalHtml.replace(/(name="lumiverse-build-id" content=")[^"]+/, `$1upgrade-${revision}`)
+let pinnedWorkerRevision
+const html = (id = revision) => originalHtml.replace(/(name="lumiverse-build-id" content=")[^"]+/, `$1upgrade-${id}`)
 const worker = () => originalWorker.replace(
   /"revision":"[a-f0-9]+","url":"index\.html"/,
-  `"revision":"${createHash('md5').update(html()).digest('hex')}","url":"index.html"`,
+  `"revision":"${createHash('md5').update(html(pinnedWorkerRevision)).digest('hex')}","url":"index.html"`,
 )
 const types = { '.js': 'text/javascript', '.css': 'text/css', '.html': 'text/html', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' }
 const server = createServer(async (req, res) => {
   try {
-    const path = new URL(req.url, 'http://localhost').pathname
+    const requestUrl = new URL(req.url, 'http://localhost')
+    const path = requestUrl.pathname
     res.setHeader('Cache-Control', 'no-cache')
     if (path === '/sw.js') {
       res.setHeader('Content-Type', 'text/javascript')
@@ -33,8 +35,9 @@ const server = createServer(async (req, res) => {
       res.end(worker())
       return
     }
-    if (path === '/' || path === '/index.html') {
+    if (path === '/' || path === '/index.html' || path === '/login') {
       res.setHeader('Content-Type', 'text/html')
+      if (requestUrl.searchParams.has('__lumiverse_build')) res.setHeader('Cache-Control', 'no-store')
       res.end(html())
       return
     }
@@ -52,6 +55,7 @@ const url = `http://127.0.0.1:${server.address().port}`
 try {
   for (const name of browserNames.length ? browserNames : ['chromium', 'firefox', 'webkit']) {
     revision = 'old'
+    pinnedWorkerRevision = undefined
     const runtime = await launchTestBrowser(name)
     try {
       const context = await runtime.browser.newContext()
@@ -63,22 +67,59 @@ try {
       const second = await context.newPage()
       await second.goto(url)
       await second.waitForFunction(() => !!navigator.serviceWorker.controller)
-      // Only one tab checks; both must reload from the new worker's precache.
+      // Only one tab explicitly updates the worker. Each tab picks up the
+      // server build when it receives the controller change or is foregrounded.
       revision = 'new'
+      await first.bringToFront()
       await first.evaluate(async () => { await (await navigator.serviceWorker.getRegistration()).update() }).catch(error => {
         // Firefox can replace this realm before update() resolves.
         if (!error.message.includes('Execution context was destroyed')) throw error
       })
       for (const page of [first, second]) {
+        await page.bringToFront()
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')))
         await page.waitForFunction(() => document.querySelector('meta[name="lumiverse-build-id"]')?.content === 'upgrade-new')
         assert.equal(await page.evaluate(() => localStorage.getItem('upgrade-survives')), 'yes')
-        assert.equal(await page.evaluate(() => !!navigator.serviceWorker.controller), true)
+        await page.waitForFunction(async () => {
+          if (!navigator.serviceWorker.controller) return false
+          return (await (await fetch('/index.html')).text()).includes('content="upgrade-new"')
+        }, null, { polling: 250 })
       }
       // Reloading offline must still use the matching HTML and import-map assets.
       await context.setOffline(true)
       await second.reload()
       assert.equal(await second.locator('meta[name="lumiverse-build-id"]').getAttribute('content'), 'upgrade-new')
       console.log(`${name}: production worker upgrade, both tabs, preserved storage, and offline reload pass`)
+
+      for (const workerEnabled of [true, false]) {
+        revision = 'old'
+        pinnedWorkerRevision = 'old'
+        const context = await runtime.browser.newContext()
+        if (!workerEnabled) {
+          await context.addInitScript(() => Object.defineProperty(navigator, 'serviceWorker', { value: undefined }))
+        }
+        try {
+          const page = await context.newPage()
+          const deepLink = `${url}/login?update-test=kept#anchor`
+          await page.goto(deepLink)
+          if (workerEnabled) await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+          await page.evaluate(() => localStorage.setItem('upgrade-survives', 'yes'))
+
+          const initialCheck = page.waitForResponse(response => response.url().endsWith('?__lumiverse_build=check.html'))
+          await page.evaluate(() => window.dispatchEvent(new Event('online')))
+          assert.match(await (await initialCheck).text(), /content="upgrade-old"/)
+          assert.equal(page.url(), deepLink)
+
+          revision = 'new'
+          await page.evaluate(() => window.dispatchEvent(new Event('online')))
+          await page.waitForFunction(() => document.querySelector('meta[name="lumiverse-build-id"]')?.content === 'upgrade-new'
+            && !location.search.includes('__lumiverse_build'))
+          assert.equal(page.url(), deepLink)
+          assert.equal(await page.evaluate(() => localStorage.getItem('upgrade-survives')), 'yes')
+          if (!workerEnabled) assert.equal(await page.evaluate(() => !!navigator.serviceWorker), false)
+          console.log(`${name}: network build check with ${workerEnabled ? 'a stale worker' : 'no service worker'} preserves the route and storage`)
+        } finally { await context.close() }
+      }
     } finally { await runtime.close() }
   }
 } finally { await new Promise(resolve => server.close(resolve)) }

@@ -2,12 +2,7 @@ import { useStore } from '@/store'
 import { isServiceWorkerReplacement } from './swUpdatePolicy'
 
 /**
- * Holds the active service-worker registration outside React so a recovered
- * server connection can immediately check whether its frontend bundle changed.
- *
- * The reconnect path only reaches this after a previously healthy connection
- * has completed a new authenticated ping/pong round trip. That avoids update
- * checks during initial load or while a transient connection is still down.
+ * Keep the offline cache current independently of the running document.
  */
 let registration: ServiceWorkerRegistration | null = null
 let checkRequested = false
@@ -52,7 +47,6 @@ export function rememberRegistration(reg: ServiceWorkerRegistration | undefined)
 
     // If the new worker fails to install (e.g. precache fetch fails), clear
     // the flag so the user isn't stuck behind a spinner that never resolves.
-    // A controller change reloads the page on success.
     installing.addEventListener('statechange', () => {
       if (installing.state === 'redundant') {
         setBundleUpdatePending(false)
@@ -66,14 +60,10 @@ export function rememberRegistration(reg: ServiceWorkerRegistration | undefined)
     reg.addEventListener('updatefound', watchInstalling)
   }
   watchInstalling()
-  if (checkRequested) void checkForBundleUpdate()
+  if (checkRequested) void checkForServiceWorkerUpdate()
 }
 
-/**
- * Check for a new service worker immediately after a verified server
- * reconnect, foreground resume, or periodic poll.
- */
-export function checkForBundleUpdate(): Promise<void> {
+export function checkForServiceWorkerUpdate(): Promise<void> {
   if (!registration) {
     checkRequested = true
     return Promise.resolve()
