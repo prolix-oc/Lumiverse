@@ -1,5 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { unzipSync } from "fflate";
-import { getCharacter, updateCharacter, type UpdateCharacterOptions } from "./characters.service";
+import { getCharacter, updateCharacter, updateCharacterExtensions, type UpdateCharacterOptions } from "./characters.service";
 import { uploadImage, uploadImages } from "./images.service";
 import type { Character } from "../types/character";
 
@@ -53,7 +54,11 @@ function getExtensions(character: Character): Record<string, any> {
 export function getExpressionConfig(userId: string, characterId: string): ExpressionConfig | null {
   const character = getCharacter(userId, characterId);
   if (!character) return null;
-  const raw = getExtensions(character).expressions;
+  return readExpressionConfig(getExtensions(character));
+}
+
+function readExpressionConfig(extensions: Record<string, any>): ExpressionConfig {
+  const raw = extensions.expressions;
   if (!raw) return { ...EMPTY_CONFIG };
   return {
     enabled: !!raw.enabled,
@@ -309,7 +314,11 @@ export type ExpressionGroups = Record<string, Record<string, string>>;
 export function getExpressionGroups(userId: string, characterId: string): ExpressionGroups | null {
   const character = getCharacter(userId, characterId);
   if (!character) return null;
-  const groups = getExtensions(character).expression_groups;
+  return readExpressionGroups(getExtensions(character));
+}
+
+function readExpressionGroups(extensions: Record<string, any>): ExpressionGroups | null {
+  const groups = extensions.expression_groups;
   if (!groups || typeof groups !== "object" || Object.keys(groups).length === 0) return null;
   return groups as ExpressionGroups;
 }
@@ -317,6 +326,22 @@ export function getExpressionGroups(userId: string, characterId: string): Expres
 /** Returns true if a character has multi-character expression groups configured. */
 export function hasExpressionGroups(userId: string, characterId: string): boolean {
   return getExpressionGroups(userId, characterId) !== null;
+}
+
+export function commitExpressionBatch(userId: string, characterId: string, expected: ExpressionConfig, config: ExpressionConfig) {
+  return updateCharacterExtensions(userId, characterId, (extensions) =>
+    !readExpressionGroups(extensions) && isDeepStrictEqual(readExpressionConfig(extensions), expected)
+      ? { ...extensions, expressions: config }
+      : undefined
+  );
+}
+
+export function commitExpressionGroupBatch(userId: string, characterId: string, expected: ExpressionGroups, groups: ExpressionGroups) {
+  return updateCharacterExtensions(userId, characterId, (extensions) =>
+    isDeepStrictEqual(readExpressionGroups(extensions), expected)
+      ? { ...extensions, expression_groups: groups }
+      : undefined
+  );
 }
 
 /** Replaces the full expression_groups object in character extensions. */

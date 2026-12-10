@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import * as svc from "../services/expressions.service";
 
 const app = new Hono();
@@ -93,6 +93,47 @@ app.put("/groups", async (c) => {
   const groups = svc.putExpressionGroups(userId, characterId, body);
   return c.json(groups);
 });
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isExpressionMapping(value: unknown): value is Record<string, string> {
+  return isRecord(value) && Object.values(value).every((imageId) => typeof imageId === "string");
+}
+
+function isExpressionConfig(value: unknown): value is svc.ExpressionConfig {
+  return isRecord(value)
+    && typeof value.enabled === "boolean"
+    && (value.useAsAvatar === undefined || typeof value.useAsAvatar === "boolean")
+    && typeof value.defaultExpression === "string"
+    && isExpressionMapping(value.mappings);
+}
+
+function isExpressionGroups(value: unknown): value is svc.ExpressionGroups {
+  return isRecord(value) && Object.values(value).every(isExpressionMapping);
+}
+
+function batchRoute<T extends object>(
+  isValid: (value: unknown) => value is T,
+  commit: (userId: string, characterId: string, expected: T, updated: T) => "updated" | "missing" | "conflict",
+) {
+  return async (c: Context) => {
+    const characterId = c.req.param("characterId");
+    if (!characterId) return c.json({ error: "characterId is required" }, 400);
+    const body = await c.req.json<{ expected?: unknown; updated?: unknown }>().catch(() => null);
+    if (!isValid(body?.expected) || !isValid(body?.updated)) {
+      return c.json({ error: "Expected and updated expressions are required" }, 400);
+    }
+    const result = commit(c.get("userId"), characterId, body.expected, body.updated);
+    if (result === "missing") return c.json({ error: "Character not found" }, 404);
+    if (result === "conflict") return c.json({ error: "Expressions changed since loading" }, 409);
+    return c.json(body.updated);
+  };
+}
+
+app.patch("/", batchRoute(isExpressionConfig, svc.commitExpressionBatch));
+app.patch("/groups", batchRoute(isExpressionGroups, svc.commitExpressionGroupBatch));
 
 // POST /groups/convert-to-groups — switch from flat to multi-character mode
 app.post("/groups/convert-to-groups", (c) => {

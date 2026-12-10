@@ -2595,7 +2595,7 @@ export default function CharacterEditorPage() {
                   )}
 
                   {activeTab === 'expressions' && character && (
-                    <ExpressionEditorTab characterId={character.id} chubSourcePath={chubSourcePath} />
+                    <ExpressionEditorTab key={character.id} characterId={character.id} chubSourcePath={chubSourcePath} />
                   )}
 
                   {activeTab === 'voice' && (
