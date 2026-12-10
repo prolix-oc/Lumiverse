@@ -402,6 +402,7 @@ export const EXCLUDED_TABLES = new Set<string>([
   // Runtime caches — regenerated on demand
   "query_vector_cache",
   "embedding_cache",
+  "world_book_vector_retries",
   // FTS shadow tables (auto-maintained by triggers)
   "characters_fts",
   "characters_fts_data",

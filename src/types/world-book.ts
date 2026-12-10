@@ -82,7 +82,9 @@ export interface WorldBookReindexProgress {
   failed: number;
 }
 
-export interface WorldBookReindexResult extends WorldBookReindexProgress {}
+export interface WorldBookReindexResult extends WorldBookReindexProgress {
+  deferred: number;
+}
 
 export interface WorldBookDiagnostics {
   book_id: string;

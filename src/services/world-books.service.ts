@@ -25,6 +25,7 @@ import {
   desiredWorldBookVectorIndexStatus,
   isWorldBookEntryVectorEligible,
 } from "./world-book-vector-state";
+import { worldBookVectorRetryEligibleSql } from "./world-book-vector-retry";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { yieldToEventLoop } from "../llm/stream-utils";
@@ -961,7 +962,10 @@ function applyWorldBookEntryVectorEffects(
     }
   } else if (resetsVectorIndex) {
     deleteWorldBookVectorsAndMaybeRequeue(userId, updated, true, deferredDeletes);
-  } else if (updated.vector_index_status !== "indexed" && isWorldBookEntryVectorEligible(updated)) {
+  } else if (
+    (updated.vector_index_status === "pending" || updated.vector_index_status === "not_enabled") &&
+    isWorldBookEntryVectorEligible(updated)
+  ) {
     vectorizationQueue.queueWorldBookEntryVectorization(userId, updated.id);
   }
 }
@@ -992,7 +996,8 @@ function queueWorldBookEntriesForIndexing(userId: string, worldBookId: string): 
        AND vectorized = 1
        AND disabled = 0
        AND length(trim(content)) > 0
-       AND vector_index_status IN ('pending', 'error', 'not_enabled')`
+       AND vector_index_status IN ('pending', 'error', 'not_enabled')
+       AND ${worldBookVectorRetryEligibleSql("world_book_entries")}`
   ).all(worldBookId) as Array<{ id: string }>;
 
   for (const row of rows) {
