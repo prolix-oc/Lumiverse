@@ -121,10 +121,11 @@ describe("ZAIProvider interleaved thinking", () => {
     ]);
   });
 
-  test("offers the GLM-5.3 family alongside the GLM-4.5 models that support interleaved thinking", async () => {
+  test("offers GLM-5.4 alongside earlier GLM models", async () => {
     const models = await provider.listModels("", "");
 
     expect(models).toEqual(expect.arrayContaining([
+      "glm-5.4",
       "glm-5.3-flash",
       "glm-5.3",
       "glm-5.2",

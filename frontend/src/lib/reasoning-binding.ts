@@ -1,6 +1,7 @@
 import type { ReasoningBindings, ReasoningEffort, ReasoningSettings } from '@/types/store'
 import { supportsClaudeOpusXhigh } from './claude-model'
 import { supportsGeminiXhigh } from '../../../src/shared/gemini-model'
+import { zaiRequiresThinking } from '../../../src/shared/zai-model'
 
 const REASONING_PRESETS: Array<{ label: string; prefix: string; suffix: string }> = [
   { label: 'DeepSeek', prefix: '<think>\n', suffix: '\n</think>' },
@@ -13,24 +14,20 @@ export interface EffortOption {
   label: string
 }
 
-/** GLM-5.3 exposes the three native effort levels documented by Z.AI. */
-const ZAI_GLM_53_EFFORTS: EffortOption[] = [
+/** GLM-5.3 and GLM-5.4 expose three native effort levels. */
+const ZAI_EFFORTS: EffortOption[] = [
   { value: 'auto', label: 'Auto' },
   { value: 'low', label: 'Low' },
   { value: 'high', label: 'High' },
   { value: 'max', label: 'Max' },
 ]
 
-function isZaiGlm53(model: string | null | undefined): boolean {
-  return !!model && /^glm-5\.3(?:$|[\[.:@-])/i.test(model)
-}
-
 /** Whether the active model has no selectable native reasoning effort. */
 export function isToggleOnlyProvider(
   provider: string | null | undefined,
   model: string | null | undefined,
 ): boolean {
-  return provider === 'moonshot' || (provider === 'zai' && !isZaiGlm53(model))
+  return provider === 'moonshot' || (provider === 'zai' && !zaiRequiresThinking(model))
 }
 
 const OPENROUTER_EFFORTS: EffortOption[] = [
@@ -147,7 +144,7 @@ export function getEffortOptions(provider: string | null | undefined, model: str
     case 'moonshot':
       return TOGGLE_ONLY_EFFORTS
     case 'zai':
-      return isZaiGlm53(model) ? ZAI_GLM_53_EFFORTS : TOGGLE_ONLY_EFFORTS
+      return zaiRequiresThinking(model) ? ZAI_EFFORTS : TOGGLE_ONLY_EFFORTS
     default:
       return GENERIC_EFFORTS
   }

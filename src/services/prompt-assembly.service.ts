@@ -3,6 +3,7 @@ import { CHAT_HISTORY_KEY, isChatHistoryMessage } from "../llm/chat-history";
 import { omitDisabledPenalties } from "../llm/generation-parameters";
 import { openRouterHistoryReasoning } from "../llm/providers/openrouter-continuation";
 import { supportsGeminiXhigh } from "../shared/gemini-model";
+import { zaiRequiresThinking } from "../shared/zai-model";
 import { withVariableValues } from "../utils/variable-checkpoint";
 import {
   getTextContent,
@@ -7858,10 +7859,9 @@ export function buildParameters(
  *                use thinking: { type: "enabled" }.
  * - Z.AI:        thinking: { type: "enabled" } plus an optional user-selected
  *                `clear_thinking` value and reasoning_effort for GLM-5.x models.
- *                GLM-5.3 accepts low/high/max; older GLM-5 models retain their
- *                compatibility values. GLM-4.5+ supports
- *                the same user-selected clear-thinking behaviour without
- *                reasoning_effort.
+ *                GLM-5.3 and GLM-5.4 accept low/high/max. Older GLM-5 models
+ *                retain their compatibility values. GLM-4.5+ supports
+ *                user-selected clear-thinking behaviour.
  * - Others:      reasoning: { effort } (generic OpenAI-compatible passthrough)
  */
 export function injectReasoningParams(
@@ -8034,12 +8034,10 @@ export function injectReasoningParams(
 
     const isGlm5 = model ? /^glm-5/i.test(model) : false;
     if (isGlm5 && params.reasoning_effort === undefined) {
-      const isGlm53 = /^glm-5\.3(?:$|[\[.:@-])/i.test(model || "");
-      const validEfforts = isGlm53
+      const validEfforts = zaiRequiresThinking(model)
         ? new Set(["low", "high", "max"])
         : new Set(["max", "xhigh", "high", "medium", "low", "minimal", "none"]);
-      // "auto" maps to the documented default deep-reasoning level. Values
-      // outside GLM-5.3's low/high/max contract also fall back to max.
+      // "auto" and unsupported values map to Z.ai's default effort.
       params.reasoning_effort =
         effort === "auto" ? "max" : validEfforts.has(effort) ? effort : "max";
     }
@@ -8115,9 +8113,8 @@ export function applyProviderReasoningOffSwitch(
   }
 
   if (providerName === "zai") {
-    if (/^glm-5\.3(?:$|[\[.:@-])/i.test(modelName || "")) {
-      // GLM-5.3 and GLM-5.3-Flash use forced thinking. Keep the request valid
-      // and map the user's "off" preference to the lightest supported effort.
+    if (zaiRequiresThinking(modelName)) {
+      // Use the lightest supported effort when the model requires thinking.
       params.thinking = { type: "enabled" };
       params.reasoning_effort = "low";
       return;

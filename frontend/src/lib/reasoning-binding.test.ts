@@ -3,6 +3,7 @@ import {
   areReasoningSettingsEqual,
   captureReasoningBindings,
   getEffortOptions,
+  isToggleOnlyProvider,
   normalizeReasoningSettingsForProvider,
 } from './reasoning-binding'
 import type { ReasoningSettings } from '@/types/store'
@@ -57,13 +58,13 @@ describe('captureReasoningBindings', () => {
     expect(areReasoningSettingsEqual(legacySnapshot, expectedCurrentSettings)).toBe(true)
   })
 
-  test('exposes GLM 5.3 reasoning efforts for GLM 5.3 Flash', () => {
-    expect(getEffortOptions('zai', 'glm-5.3-flash').map(({ value }) => value)).toEqual([
-      'auto',
-      'low',
-      'high',
-      'max',
-    ])
+  test('exposes the reasoning effort picker for GLM 5.3 Flash and GLM 5.4', () => {
+    for (const model of ['glm-5.3-flash', 'glm-5.4']) {
+      expect(isToggleOnlyProvider('zai', model)).toBe(false)
+      expect(getEffortOptions('zai', model).map(({ value }) => value)).toEqual([
+        'auto', 'low', 'high', 'max',
+      ])
+    }
   })
 })
 

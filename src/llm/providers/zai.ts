@@ -72,6 +72,7 @@ export class ZAIProvider extends OpenAICompatibleProvider {
   // Serve a static model list because the API has no /models endpoint.
   async listModels(_apiKey: string, _apiUrl: string): Promise<string[]> {
     return [
+      "glm-5.4",
       "glm-5.3-flash",
       "glm-5.3-flashx",
       "glm-5.3-flashx-legal",
