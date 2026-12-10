@@ -158,6 +158,115 @@
   color: var(--lumiverse-primary);
 }
 
+/* ── Custom spoken tags ────────────────────────────────────────────── */
+
+.tagInputRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.textInput {
+  flex: 1;
+  min-width: 0;
+  max-width: 220px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--lumiverse-border);
+  background: var(--lumiverse-bg);
+  color: var(--lumiverse-text);
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+}
+
+.textInput:focus {
+  outline: none;
+  border-color: var(--lumiverse-primary);
+}
+
+.textInput[aria-invalid='true'] {
+  border-color: var(--lumiverse-danger);
+}
+
+.fieldError {
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-danger);
+  overflow-wrap: anywhere;
+}
+
+.tagListActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.actionBtnDanger:hover:not(:disabled) {
+  border-color: var(--lumiverse-danger);
+  color: var(--lumiverse-danger);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.tagChips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tagChip {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border-radius: 5px;
+  background: var(--lumiverse-primary-010);
+  border: 1px solid var(--lumiverse-primary-020);
+  color: var(--lumiverse-primary-muted);
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+}
+
+.tagChip code {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tagChipRemove {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  min-width: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.7;
+}
+
+.tagChipRemove:hover,
+.tagChipRemove:focus-visible {
+  opacity: 1;
+  background: var(--lumiverse-primary-015);
+}
+
+.tagChipRemove:focus-visible {
+  outline: 2px solid var(--lumiverse-primary);
+  outline-offset: 1px;
+}
+
 /* ── Subsection title ──────────────────────────────────────────────── */
 
 .subHeader {

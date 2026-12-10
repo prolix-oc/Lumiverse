@@ -19,6 +19,7 @@ import { isMobileViewportOrDevice } from '@/lib/mobile'
 import { DEFAULT_IMPERSONATION_MODE, resolveImpersonationMode } from '@/lib/impersonationPreset'
 import { isChatImageSize, isChatImageAlignment, isChatImageTargets, DEFAULT_CHAT_IMAGE_TARGETS } from '@/lib/chatImagePresentation'
 import { whistleLanguage } from '@/lib/whistle/config'
+import { normalizeTtsProseTags } from '@/lib/speechDetection'
 import { createSettingsLoadGenerationGuard } from './settings-load-generation'
 import { reconcileInstalledExtensionDrawerTabs } from '../extension-drawer-reconciliation'
 import {
@@ -897,6 +898,7 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
       quoted: 'speech' as const,
       undecorated: 'narration' as const,
     },
+    ttsProseTags: [],
     narrationVoice: null,
   },
   ...PRODUCTIVITY_DEFAULTS,
@@ -999,6 +1001,9 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
       }
       if (partial.speechDetectionRules) {
         voiceSettings.speechDetectionRules = { ...state.voiceSettings.speechDetectionRules, ...partial.speechDetectionRules }
+      }
+      if (partial.ttsProseTags) {
+        voiceSettings.ttsProseTags = normalizeTtsProseTags(partial.ttsProseTags)
       }
       persistKey('voiceSettings', voiceSettings)
       return { voiceSettings }
