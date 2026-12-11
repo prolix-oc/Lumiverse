@@ -2086,6 +2086,7 @@ export async function assemblePrompt(
   // never have been opened by the Loom editor. Resolve their behavior values
   // at the generation boundary so every mode shares the same reliable defaults.
   const promptBehavior = resolvePromptBehavior(prompts.promptBehavior);
+  const importedFromSillyTavern = preset?.metadata?.source?.type === "st_import";
   const completionSettings: CompletionSettings =
     prompts.completionSettings ?? {};
   const samplerOverrides: SamplerOverrides | null =
@@ -3181,6 +3182,7 @@ export async function assemblePrompt(
   let hasWiBefore = false;
   let hasWiAfter = false;
   let firstChatIdx = -1;
+  const standaloneHistorySeparators = new WeakSet<LlmMessage>();
   let blockYieldCounter = 0;
   phaseStartedAt = performance.now();
 
@@ -3303,8 +3305,8 @@ export async function assemblePrompt(
         });
       }
 
-      // Insert new-chat separator only before the first real assistant reply.
-      if (isGenuinelyNewChat(messages)) {
+      // SillyTavern uses this prompt to mark the start of history on every request.
+      if (importedFromSillyTavern || isGenuinelyNewChat(messages)) {
         const {
           prompt: newChatPrompt,
           label: newChatPromptLabel,
@@ -3321,15 +3323,17 @@ export async function assemblePrompt(
             assemblyId,
           );
           const trimmed = resolved.trim();
-          if (trimmed && !isDecorativeNewChatSeparator(trimmed)) {
-            const msg: LlmMessage = { role: "system", content: presetOwner ? resolved : trimmed };
+          if (trimmed && (importedFromSillyTavern || !isDecorativeNewChatSeparator(trimmed))) {
+            const content = importedFromSillyTavern || presetOwner ? resolved : trimmed;
+            const msg: LlmMessage = { role: "system", content };
+            if (importedFromSillyTavern) standaloneHistorySeparators.add(msg);
             if (presetOwner) markAsOpaqueMacroOutput(msg);
             result.push(msg);
             breakdown.push({
               type: "separator",
               name: newChatPromptLabel,
               role: "system",
-              content: presetOwner ? resolved : trimmed,
+              content,
             });
           }
         }
@@ -4416,7 +4420,7 @@ export async function assemblePrompt(
     completionSettings,
     character,
     persona,
-    ctx.generationType,
+    standaloneHistorySeparators,
   );
 
   // ---- Apply pending append blocks ----
@@ -7338,7 +7342,7 @@ function applyCompletionSettings(
   settings: CompletionSettings,
   character: Character,
   persona: Persona | null,
-  generationType: GenerationType,
+  standaloneHistorySeparators: WeakSet<LlmMessage>,
 ): void {
   const squash = settings.squashSystemMessages;
   const noSystem = settings.useSystemPrompt === false;
@@ -7349,20 +7353,19 @@ function applyCompletionSettings(
   // when we emit a message. Consecutive system messages are merged into the
   // write-pointer's current position.
   let write = 0;
+  let previousWasMergeableSystem = false;
   for (let read = 0; read < result.length; read++) {
     let msg = result[read];
 
-    // Squash: merge consecutive system messages into the previous written message
-    // If noSystem is true, the previous system message was already converted to "user",
-    // so we must check if it was originally a system message. We can tag it to know.
+    // Track the original role so role conversion still permits system squashing.
     const isSystem = msg.role === "system";
+    const isMergeableSystem = isSystem && !standaloneHistorySeparators.has(msg);
 
     if (
       squash &&
-      isSystem &&
+      isMergeableSystem &&
       !isContinueNudge(msg) &&
-      write > 0 &&
-      (result[write - 1] as any)._fromSystem &&
+      previousWasMergeableSystem &&
       isOpaqueMacroOutputMessage(msg) ===
         isOpaqueMacroOutputMessage(result[write - 1])
     ) {
@@ -7389,11 +7392,6 @@ function applyCompletionSettings(
     // useSystemPrompt false: convert system → user
     if (noSystem && isSystem) {
       msg = { ...msg, role: "user" };
-    }
-
-    // Tag the message if it originated as a system message so squash can find it
-    if (isSystem) {
-      (msg as any)._fromSystem = true;
     }
 
     // namesBehavior: 1 = add name field, 2 = prepend "Name: " to content
@@ -7431,6 +7429,7 @@ function applyCompletionSettings(
 
     if (write !== read) result[write] = msg;
     else if (msg !== result[read]) result[write] = msg;
+    previousWasMergeableSystem = isMergeableSystem;
     write++;
   }
 

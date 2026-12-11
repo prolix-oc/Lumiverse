@@ -2,6 +2,7 @@ import { uuidv4 } from "../utils/uuid";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { join } from "node:path";
 import { closeDatabase, initDatabase } from "../db/connection";
+import { CustomProvider } from "../llm/providers/custom";
 import { createCharacter } from "./characters.service";
 import { addSwipe, createChat, createMessage, getMessage } from "./chats.service";
 import { createPreset } from "./presets.service";
@@ -53,4 +54,56 @@ test("Edit-and-Send caps preset history at the committed user turn", async () =>
   const result = await assemblePrompt({ ...ctx, prefetched: await prefetchAssemblyData(ctx) });
   expect(JSON.stringify(result.messages)).toContain("HISTORY=Before");
   expect(JSON.stringify(result.messages)).not.toContain("Future");
+});
+
+test.each([false, true])("SillyTavern history keeps its separator on every turn", async (squashSystemMessages) => {
+  const { chat, reply } = setup();
+  const separator = "\n<!-- Start a new Chat -->\n";
+  const recall: PromptBlock = { ...block("Recall the tracker rules"), position: "post_history" };
+  const preset = createPreset(userId, {
+    name: "Imported preset",
+    provider: "loom",
+    metadata: { source: { type: "st_import" } },
+    prompt_order: [block("Story rules"), block("Tracker rules"), block("", "chat_history"), recall],
+    prompts: { promptBehavior: { newChatPrompt: separator }, completionSettings: { squashSystemMessages } },
+  });
+  const ctx = { userId, chatId: chat.id, presetOverride: preset, generationType: "normal" as const, macroCommit: false };
+  const provider = new CustomProvider();
+  const beforeHistory = squashSystemMessages
+    ? [{ role: "system", content: "Story rules\n\nTracker rules" }]
+    : [{ role: "system", content: "Story rules" }, { role: "system", content: "Tracker rules" }];
+
+  // An empty history puts system messages on both sides of the separator.
+  const opening = await assemblePrompt(ctx);
+  expect(provider.serializeMessages(opening.messages)).toEqual([
+    ...beforeHistory,
+    { role: "system", content: separator },
+    { role: "system", content: recall.content },
+  ]);
+
+  createMessage(chat.id, { is_user: true, name: "User", content: "Hello" }, userId);
+  reply("Imported preset", "Hello back");
+  createMessage(chat.id, { is_user: true, name: "User", content: "What happened next?" }, userId);
+  const ongoing = await assemblePrompt(ctx);
+  expect(provider.serializeMessages(ongoing.messages)).toEqual([
+    ...beforeHistory,
+    { role: "system", content: separator },
+    { role: "user", content: "Hello" },
+    { role: "assistant", content: "Hello back" },
+    { role: "user", content: "What happened next?" },
+    { role: "system", content: recall.content },
+  ]);
+});
+
+test("an imported preset can explicitly omit its separator", async () => {
+  const { chat } = setup();
+  const preset = createPreset(userId, {
+    name: "Imported preset with no separator",
+    provider: "loom",
+    metadata: { source: { type: "st_import" } },
+    prompt_order: [block("Story rules"), block("", "chat_history")],
+    prompts: { promptBehavior: { newChatPrompt: "" } },
+  });
+  const result = await assemblePrompt({ userId, chatId: chat.id, presetOverride: preset, generationType: "normal", macroCommit: false });
+  expect(new CustomProvider().serializeMessages(result.messages)).toEqual([{ role: "system", content: "Story rules" }]);
 });

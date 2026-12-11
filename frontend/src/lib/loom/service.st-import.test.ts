@@ -12,6 +12,36 @@ import {
 } from './service'
 
 describe('SillyTavern preset import', () => {
+  test('keeps the chat separator, system squash setting and relative history placement', () => {
+    const separator = '\n<!-- Start a new Chat -->\n'
+    const imported = coerceImportedLoomPreset({
+      new_chat_prompt: separator,
+      squash_system_messages: true,
+      prompts: [
+        { identifier: 'rules', content: 'Tracker rules', injection_position: 0 },
+        { identifier: 'chatHistory', marker: true },
+        { identifier: 'recall', content: 'Recall the tracker rules', injection_position: 0 },
+        { identifier: 'depth', content: 'An instruction at depth two', injection_position: 1, injection_depth: 2 },
+      ],
+      prompt_order: [{ character_id: 100001, order: [
+        { identifier: 'rules' }, { identifier: 'chatHistory' }, { identifier: 'recall' }, { identifier: 'depth' },
+      ] }],
+    }, 'With separator')
+    const saved = marshalPreset(imported)
+
+    expect(saved.metadata).toMatchObject({ source: { type: 'st_import' } })
+    expect(saved.prompts).toMatchObject({
+      promptBehavior: { newChatPrompt: separator },
+      completionSettings: { squashSystemMessages: true },
+    })
+    expect(saved.prompt_order).toMatchObject([
+      { id: 'rules', position: 'pre_history' },
+      { marker: 'chat_history' },
+      { id: 'recall', role: 'system', position: 'post_history' },
+      { id: 'depth', position: 'in_history', depth: 2 },
+    ])
+  })
+
   test('keeps ST identifiers as block ids so prompts stay addressable', () => {
     const preset = importFromSTPreset({
       prompts: [

@@ -1507,6 +1507,7 @@ interface STPresetData {
   new_chat_prompt?: string
   new_group_chat_prompt?: string
   send_if_empty?: string
+  squash_system_messages?: boolean
 }
 
 /**
@@ -1527,7 +1528,12 @@ function importSTExtensions(extensions: unknown): Record<string, unknown> {
  * Other prompts keep their ST identifier as the block id (when safe and unused), so
  * preset extensions that reference prompts by identifier still resolve them.
  */
-function convertSTPromptToBlock(p: STPrompt, enabled: boolean, allocateId: (preferred?: string) => string): PromptBlock {
+function convertSTPromptToBlock(
+  p: STPrompt,
+  enabled: boolean,
+  allocateId: (preferred?: string) => string,
+  relativePosition: 'pre_history' | 'post_history' = 'pre_history',
+): PromptBlock {
   const instruction = p.lumiverse_character_instruction
   if (
     isRecord(instruction)
@@ -1574,7 +1580,7 @@ function convertSTPromptToBlock(p: STPrompt, enabled: boolean, allocateId: (pref
   if (wikiCategoryMatch) displayName = wikiCategoryMatch[1].trim()
   else if (wikiSubCategoryMatch) displayName = wikiSubCategoryMatch[1].trim()
 
-  let position: PromptBlock['position'] = 'pre_history'
+  let position: PromptBlock['position'] = relativePosition
   let depth = 0
   if (p.injection_position === 1 && typeof p.injection_depth === 'number') {
     position = 'in_history'
@@ -1657,6 +1663,7 @@ export function importFromSTPreset(stPresetData: STPresetData, name: string): Lo
   }
 
   // First pass: follow prompt_order sequence
+  let relativePosition: 'pre_history' | 'post_history' = 'pre_history'
   for (const identifier of orderSequence) {
     const p = promptByIdentifier.get(identifier)
     if (!p || processedPrompts.has(p)) continue
@@ -1666,7 +1673,10 @@ export function importFromSTPreset(stPresetData: STPresetData, name: string): Lo
       ? enabledOverrides.get(p.identifier)!
       : (p.enabled !== false)
 
-    blocks.push(convertSTPromptToBlock(p, enabled, allocateBlockId))
+    const block = convertSTPromptToBlock(p, enabled, allocateBlockId, relativePosition)
+    blocks.push(block)
+    // ST relative prompts inherit their placement from the order of Chat History.
+    if (block.marker === 'chat_history') relativePosition = 'post_history'
   }
 
   // Second pass: append any prompts not in prompt_order (preserves prompts[] order)
@@ -1732,7 +1742,10 @@ export function importFromSTPreset(stPresetData: STPresetData, name: string): Lo
       ...(stPresetData.new_group_chat_prompt != null && { newGroupChatPrompt: stPresetData.new_group_chat_prompt }),
       ...(stPresetData.send_if_empty != null && { sendIfEmpty: stPresetData.send_if_empty }),
     },
-    completionSettings: { ...DEFAULT_COMPLETION_SETTINGS },
+    completionSettings: {
+      ...DEFAULT_COMPLETION_SETTINGS,
+      ...(typeof stPresetData.squash_system_messages === 'boolean' && { squashSystemMessages: stPresetData.squash_system_messages }),
+    },
     advancedSettings: { ...DEFAULT_ADVANCED_SETTINGS },
     modelProfiles: {},
     lastProfileKey: null,
