@@ -26,7 +26,7 @@
         "hono": "^4.13.14",
         "js-tiktoken": "^1.0.16",
         "linkedom": "0.18.13",
-        "lumiverse-spindle-types": "0.6.84",
+        "lumiverse-spindle-types": "0.6.85",
         "mute-stream": "^3.0.0",
         "sharp": "0.35.5",
         "ssh2-sftp-client": "^12.1.1",
@@ -690,7 +690,7 @@
 
     "lru-cache": ["lru-cache@11.2.7", "", {}, "sha512-aY/R+aEsRelme17KGQa/1ZSIpLpNYYrhcrepKTZgE+W3WM16YMCaPwOHLHsmopZHELU0Ojin1lPVxKR0MihncA=="],
 
-    "lumiverse-spindle-types": ["lumiverse-spindle-types@0.6.84", "", {}, "sha512-nlrKYn8fkSPsrOnlpjYmGcAVY50H7N6WFOF5MzlvJa9ZbQSWGRU1fNhMGjAnInlQJA5QJuN99muuewe2tVe9EQ=="],
+    "lumiverse-spindle-types": ["lumiverse-spindle-types@0.6.85", "", {}, "sha512-jHTkBjgSmthoVHntAHFrDeM5VVVMsFVVTaKe292pfEXeAoFZcDEs+uQRXE18i9cs11/civQ58UKC/1TmvnF9Ow=="],
 
     "math-intrinsics": ["math-intrinsics@1.1.0", "", {}, "sha512-/IXtbwEk5HTPyEwyKX6hGkYXxM9nbj64B+ilVJnC/R6B0pH5G4V3b0pVbL7DBj4tkhBAppbQUlf6F6Xl9LHu1g=="],
 
