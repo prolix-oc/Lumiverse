@@ -2,6 +2,7 @@ import { getDb, getDbGeneration, onDbReset } from "../db/connection";
 import type { TokenizerConfig, TokenizerModelPattern, TokenCountResult, TokenCountBreakdownEntry, TokenizerType } from "../types/tokenizer";
 import { getTextContent, type AssemblyBreakdownEntry, type LlmMessage } from "../llm/types";
 import { readTokenizerResource, discardTokenizerResource, tokenizerFingerprint, type TokenizerResource } from "./tokenizer-resource-cache";
+import { TokenizerLoadError } from "./tokenizer-load-error";
 import { TiktokenCounter } from "./tiktoken-counter";
 import { createPromptAssemblyProfiler, type PromptAssemblyProfiler } from "./prompt-assembly-profiler";
 
@@ -17,6 +18,7 @@ export const APPROXIMATE_TOKENIZER_NAME = "approximate";
 export const MAX_COUNT_BATCH_TEXTS = 64;
 /** Yield periodically while counting extension-host token batches. */
 export const COUNT_BATCH_YIELD_EVERY = 8;
+export const TOKENIZER_FOREGROUND_WAIT_MS = 5_000;
 
 /** A loaded tokenizer instance with a count(text) method. */
 interface TokenizerInstance {
@@ -26,7 +28,7 @@ interface TokenizerInstance {
 }
 
 export interface TokenCounterMetrics {
-  instance: "hit" | "miss" | "pending" | "cooldown" | "approximate";
+  instance: "hit" | "miss" | "pending" | "wait-timeout" | "cooldown" | "approximate";
   hits: number;
   misses: number;
   encodeMs: number;
@@ -131,13 +133,27 @@ async function resource(url: string, config: TokenizerConfig, label: string, pro
   const started = performance.now();
   const fingerprint = tokenizerFingerprint([config.type, config.config]);
   const format = config.type === "tiktoken" && label === "model" ? "text" : "json";
-  const result = await readTokenizerResource(url, fingerprint, format);
-  profiler.addPhase(`${label}-${result.source}`, performance.now() - started);
-  return { ...result, discard: () => discardTokenizerResource(url, fingerprint, result.text, format) };
+  try {
+    const result = await readTokenizerResource(url, fingerprint, format);
+    profiler.addPhase(`${label}-${result.source}`, performance.now() - started - result.parseMs);
+    if (result.parseMs > 0) profiler.addPhase(`${label}-parse`, result.parseMs);
+    return { ...result, discard: () => discardTokenizerResource(url, fingerprint, result.digest, format) };
+  } catch (error) {
+    const failure = error instanceof TokenizerLoadError ? error
+      : new TokenizerLoadError("read", "resource", "Could not read the tokenizer resource");
+    const stage = `${label}-${failure.stage}`;
+    profiler.addPhase(stage, performance.now() - started);
+    throw new TokenizerLoadError(stage, failure.reason, `Tokenizer ${label}: ${failure.message}`);
+  }
+}
+
+function constructTokenizer<T>(profiler: PromptAssemblyProfiler, construct: () => T): T {
+  try { return profiler.measureSync("construct", construct); }
+  catch { throw new TokenizerLoadError("construct", "invalid-tokenizer", "Could not construct the tokenizer from its data"); }
 }
 
 async function constructFromResources<T>(resources: LoadedResource[], profiler: PromptAssemblyProfiler, construct: () => T): Promise<T> {
-  try { return profiler.measureSync("construct", construct); }
+  try { return constructTokenizer(profiler, construct); }
   catch (error) {
     // HTTP 200 and valid JSON do not guarantee a usable tokenizer. Allow the
     // normal retry cooldown to recover from transient bad resource responses.
@@ -147,7 +163,7 @@ async function constructFromResources<T>(resources: LoadedResource[], profiler: 
 }
 
 function resourceIdentity(resources: TokenizerResource[]): Pick<TokenizerInstance, "revision" | "expiresAt"> {
-  return { revision: tokenizerFingerprint(resources.map(r => r.text)), expiresAt: Math.min(...resources.map(r => r.expiresAt)) };
+  return { revision: tokenizerFingerprint(resources.map(r => r.digest)), expiresAt: Math.min(...resources.map(r => r.expiresAt)) };
 }
 
 // ---- Helpers ----
@@ -231,23 +247,40 @@ function getTokenizerIdForModel(modelId: string): string | null {
 // ---- Loaders ----
 
 async function loadTokenizer(config: TokenizerConfig): Promise<TokenizerInstance> {
-  const meta = { tokenizer: config.id, type: config.type, runtime: tokenizerRuntime(), failed: false };
+  const meta = {
+    tokenizer: config.id, type: config.type, runtime: tokenizerRuntime(), failed: false,
+    stage: undefined as string | undefined, reason: undefined as string | undefined,
+    optionalConfigFailure: undefined as string | undefined,
+  };
   const profiler = createPromptAssemblyProfiler("tokenizer-load", meta);
   try {
     switch (config.type) {
       case "openai":
-        return await profiler.measure("module-import", () => loadOpenAI(config));
+        return await importTokenizer(profiler, () => loadOpenAI(config));
       case "huggingface":
         return await loadHuggingFace(config, profiler);
       case "tiktoken":
-        return await loadTiktoken(config, profiler);
+        return await loadTiktoken(config, profiler, (error) => {
+          meta.optionalConfigFailure = error instanceof TokenizerLoadError ? error.reason : "resource";
+        });
       case "approximate":
         return loadApproximate(config);
       default:
         throw new Error(`Unknown tokenizer type: ${config.type}`);
     }
-  } catch (error) { meta.failed = true; throw error; }
-  finally { profiler.finish(); }
+  } catch (error) {
+    const failure = error instanceof TokenizerLoadError ? error
+      : new TokenizerLoadError("config", "invalid-config", "Invalid tokenizer configuration");
+    meta.failed = true;
+    meta.stage = failure.stage;
+    meta.reason = failure.reason;
+    throw failure;
+  } finally { profiler.finish(meta.failed || meta.optionalConfigFailure !== undefined); }
+}
+
+async function importTokenizer<T>(profiler: PromptAssemblyProfiler, load: () => Promise<T>): Promise<T> {
+  try { return await profiler.measure("module-import", load); }
+  catch { throw new TokenizerLoadError("module-import", "module-unavailable", "Could not load the tokenizer module"); }
 }
 
 async function loadOpenAI(config: TokenizerConfig): Promise<TokenizerInstance> {
@@ -273,12 +306,12 @@ async function loadHuggingFace(config: TokenizerConfig, profiler: PromptAssembly
   // Try package import first (e.g. @lenml/tokenizer-claude)
   if (cfg.package) {
     try {
-      const mod = await profiler.measure("module-import", () => import(cfg.package));
+      const mod = await importTokenizer(profiler, () => import(cfg.package));
 
       // @lenml/tokenizer-* v3.x packages export fromPreTrained(params?) which builds
       // a tokenizer from embedded model data (tokenizerJSON + tokenizerConfig baked in)
       if (typeof mod.fromPreTrained === "function") {
-        const tokenizer = profiler.measureSync("construct", () => withoutBenignTokenizerWarning(() => mod.fromPreTrained()));
+        const tokenizer = constructTokenizer(profiler, () => withoutBenignTokenizerWarning(() => mod.fromPreTrained()));
         if (tokenizer?.encode) {
           return { count: (text: string) => tokenizer.encode(text).length };
         }
@@ -289,70 +322,64 @@ async function loadHuggingFace(config: TokenizerConfig, profiler: PromptAssembly
       if (tokenizer?.encode) {
         return { count: (text: string) => tokenizer.encode(text).length };
       }
-    } catch {
-      // fall through to URL loading
+      throw new TokenizerLoadError("module-import", "missing-encoder", "Tokenizer module does not provide an encoder");
+    } catch (error) {
+      if (!cfg.url) throw error;
     }
   }
 
   // URL-based loading via @lenml/tokenizers
   if (cfg.url) {
-    const { TokenizerLoader } = await profiler.measure("module-import", () => import("@lenml/tokenizers"));
+    const { TokenizerLoader } = await importTokenizer(profiler, () => import("@lenml/tokenizers"));
+    type ModelData = Parameters<typeof TokenizerLoader.fromPreTrained>[0];
 
     // v3.x requires both tokenizerJSON and tokenizerConfig URLs.
     // Auto-derive config URL from the tokenizer URL if not explicitly provided.
     const configUrl = cfg.configUrl || cfg.url.replace(/tokenizer\.json$/, "tokenizer_config.json");
 
-    // If the user's URL doesn't end with tokenizer.json (e.g. a direct download link),
-    // try fetching the JSON data manually and use fromPreTrained() instead of fromPreTrainedUrls()
-    if (configUrl === cfg.url) {
-      const model = await resource(cfg.url, config, "model", profiler);
-      const tokenizerJSON = profiler.measureSync("parse", () => JSON.parse(model.text));
-      const tokenizer = await constructFromResources([model], profiler, () => withoutBenignTokenizerWarning(() => TokenizerLoader.fromPreTrained({
-        tokenizerJSON,
-        tokenizerConfig: { tokenizer_class: "PreTrainedTokenizer" },
-      })));
-      return { count: (text: string) => tokenizer.encode(text).length, ...resourceIdentity([model]) };
-    }
-
-    // Fetch both files ourselves so warning suppression is scoped only to construction,
-    // not the whole network request inside fromPreTrainedUrls().
     const [model, settings] = await Promise.all([
       resource(cfg.url, config, "model", profiler),
-      resource(configUrl, config, "config", profiler),
+      configUrl === cfg.url ? null : resource(configUrl, config, "config", profiler),
     ]);
-    const [tokenizerJSON, tokenizerConfig] = profiler.measureSync("parse", () => [JSON.parse(model.text), JSON.parse(settings.text)]);
-    const tokenizer = await constructFromResources([model, settings], profiler, () => withoutBenignTokenizerWarning(() =>
-      TokenizerLoader.fromPreTrained({ tokenizerJSON, tokenizerConfig })
+    const resources = settings ? [model, settings] : [model];
+    const tokenizer = await constructFromResources(resources, profiler, () => withoutBenignTokenizerWarning(() =>
+      TokenizerLoader.fromPreTrained({
+        tokenizerJSON: model.json as ModelData["tokenizerJSON"],
+        tokenizerConfig: settings ? settings.json as ModelData["tokenizerConfig"] : { tokenizer_class: "PreTrainedTokenizer" },
+      })
     ));
-    return { count: (text: string) => tokenizer.encode(text).length, ...resourceIdentity([model, settings]) };
+    return { count: (text: string) => tokenizer.encode(text).length, ...resourceIdentity(resources) };
   }
 
-  throw new Error("HuggingFace tokenizer requires either 'package' or 'url' in config");
+  throw new TokenizerLoadError("config", "missing-source", "Hugging Face tokenizer requires a package or URL");
 }
 
-async function loadTiktoken(config: TokenizerConfig, profiler: PromptAssemblyProfiler): Promise<TokenizerInstance> {
+async function loadTiktoken(config: TokenizerConfig, profiler: PromptAssemblyProfiler, onOptionalFailure: (error: unknown) => void): Promise<TokenizerInstance> {
   const cfg = config.config;
-  if (!cfg.url) throw new Error("Tiktoken requires 'url' in config pointing to .model file");
+  if (!cfg.url) throw new TokenizerLoadError("config", "missing-source", "Tiktoken requires a URL pointing to its model file");
 
   const [model, settings] = await Promise.all([
     resource(cfg.url, config, "model", profiler),
-    cfg.configUrl ? resource(cfg.configUrl, config, "config", profiler).catch(() => null) : null,
+    cfg.configUrl ? resource(cfg.configUrl, config, "config", profiler).catch(error => {
+      onOptionalFailure(error);
+      return null;
+    }) : null,
   ]);
 
   // Parse special tokens from tokenizer_config.json if provided
   const specialTokens: Record<string, number> = {};
   if (settings) {
     try {
-      const configData = profiler.measureSync("parse-config", () => JSON.parse(settings.text));
-      if (configData.added_tokens_decoder) {
+      const configData = settings.json as { added_tokens_decoder?: Record<string, { special?: boolean; content: string }> } | null;
+      if (configData?.added_tokens_decoder) {
         for (const [id, tok] of Object.entries(configData.added_tokens_decoder)) {
-          if ((tok as any).special) {
-            specialTokens[(tok as any).content] = parseInt(id, 10);
+          if (tok?.special) {
+            specialTokens[tok.content] = parseInt(id, 10);
           }
         }
       }
     } catch {
-      // ignore config fetch errors
+      onOptionalFailure(new TokenizerLoadError("config", "invalid-special-tokens", "Invalid tokenizer special tokens"));
     }
   }
 
@@ -452,17 +479,32 @@ async function getInstance(tokenizerId: string, metrics?: TokenCounterMetrics): 
 
 // ---- Public API ----
 
-export async function countForModel(modelId: string, text: string): Promise<number | null> {
+/** A foreground wait ends independently of the shared load so later calls can use it. */
+async function waitForInstance(load: Promise<LoadedTokenizer>, waitMs: number, metrics?: TokenCounterMetrics): Promise<LoadedTokenizer> {
+  const timeout = new TokenizerLoadError("foreground", "wait-timeout", "Tokenizer is still loading");
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const expired = waitMs <= 0 ? Promise.reject(timeout) : new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(timeout), waitMs);
+    });
+    return await Promise.race([load, expired]);
+  } catch (error) {
+    if (metrics && error === timeout) metrics.instance = "wait-timeout";
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+
+export async function countForModel(modelId: string, text: string, waitMs = TOKENIZER_FOREGROUND_WAIT_MS): Promise<number | null> {
   const tokenizerId = getTokenizerIdForModel(modelId);
   if (!tokenizerId) return null;
   try {
-    return await countWithTokenizer(tokenizerId, text);
+    return await countWithTokenizer(tokenizerId, text, waitMs);
   } catch {
     return null;
   }
 }
 
-export async function countWithTokenizer(tokenizerId: string, text: string): Promise<number> {
+export async function countWithTokenizer(tokenizerId: string, text: string, waitMs?: number): Promise<number> {
   const config = getConfig(tokenizerId);
   if (!config) throw new Error(`Tokenizer not found: ${tokenizerId}`);
   if (!text) return 0;
@@ -475,7 +517,8 @@ export async function countWithTokenizer(tokenizerId: string, text: string): Pro
       return hit;
     }
   }
-  const loaded = await getInstance(tokenizerId);
+  const load = getInstance(tokenizerId);
+  const loaded = await (waitMs === undefined ? load : waitForInstance(load, waitMs));
   return countCached(loaded.key, loaded.instance, text);
 }
 
@@ -574,19 +617,19 @@ export async function countBreakdown(
  * instance (cached after first use), returns a `count(text)` that runs
  * in-process with zero per-call await overhead, and a display `name`.
  *
- * When no tokenizer can be resolved (unknown model, fetch failure, etc.),
+ * When a tokenizer is unavailable or still loading after the foreground wait,
  * falls back to the `char/4` heuristic and reports the name as `"approximate"`.
  *
  * Intended for hot loops (e.g. context-budget clipping) that tokenize every
  * message in the assembled prompt and need to avoid async overhead per call.
  */
-export async function resolveCounter(modelId: string): Promise<ResolvedTokenCounter> {
+export async function resolveCounter(modelId: string, waitMs = TOKENIZER_FOREGROUND_WAIT_MS): Promise<ResolvedTokenCounter> {
   const metrics: TokenCounterMetrics = { instance: "approximate", hits: 0, misses: 0, encodeMs: 0 };
   const tokenizerId = modelId ? getTokenizerIdForModel(modelId) : null;
   if (tokenizerId) {
     const config = getConfig(tokenizerId);
     try {
-      const loaded = await getInstance(tokenizerId, metrics);
+      const loaded = await waitForInstance(getInstance(tokenizerId, metrics), waitMs, metrics);
       const name = getConfig(tokenizerId)?.name || config?.name || tokenizerId;
       return {
         count: (text: string) => {

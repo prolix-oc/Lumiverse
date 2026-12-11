@@ -53,10 +53,10 @@ export class PromptAssemblyProfiler {
     this.phases.push({ name, ms });
   }
 
-  finish(): void {
+  finish(force = false): void {
     const totalMs = performance.now() - this.startedAt;
     const slowPhases = this.phases.filter((phase) => phase.ms >= SLOW_PHASE_MS);
-    if (totalMs < SLOW_TOTAL_MS && slowPhases.length === 0) return;
+    if (!force && totalMs < SLOW_TOTAL_MS && slowPhases.length === 0) return;
 
     const meta = Object.entries(this.meta)
       .filter(([, value]) => value !== undefined && value !== null)

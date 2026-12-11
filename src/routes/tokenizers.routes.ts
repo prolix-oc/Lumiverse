@@ -106,10 +106,11 @@ app.post("/count-batch", publicTokenizerBodyLimit, async (c) => {
   }
 
   const results: Array<{ token_count: number | null; char_count: number }> = [];
+  const deadline = performance.now() + tokenizerSvc.TOKENIZER_FOREGROUND_WAIT_MS;
   for (let index = 0; index < body.texts.length; index += 1) {
     const text = body.texts[index] as string;
     results.push({
-      token_count: await tokenizerSvc.countForModel(body.model_id, text),
+      token_count: await tokenizerSvc.countForModel(body.model_id, text, Math.max(0, deadline - performance.now())),
       char_count: text.length,
     });
     if ((index + 1) % tokenizerSvc.COUNT_BATCH_YIELD_EVERY === 0) {

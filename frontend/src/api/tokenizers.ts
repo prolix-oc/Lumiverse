@@ -128,10 +128,9 @@ export const tokenizersApi = {
   create(input: { name: string; type: string; config?: Record<string, any> }) {
     return post<TokenizerConfig>('/tokenizers', input)
   },
-  // Inspect a pasted HuggingFace model URL / slug. Longer timeout than the 30s
-  // default: the server downloads + verifies the tokenizer before responding.
+  // Explicit verification includes repository discovery and a full tokenizer download.
   resolve(url: string) {
-    return post<ResolveTokenizerResult>('/tokenizers/resolve', { url }, { timeout: 60_000 })
+    return post<ResolveTokenizerResult>('/tokenizers/resolve', { url }, { timeout: 160_000 })
   },
   install(input: InstallTokenizerInput) {
     return post<{ config: TokenizerConfig; pattern: TokenizerModelPattern | null }>('/tokenizers/install', input)
@@ -151,7 +150,7 @@ export const tokenizersApi = {
     return del<{ deleted: boolean }>(`/tokenizers/${id}`)
   },
   test(tokenizerId: string, text: string) {
-    return post<TokenizerTestResult>('/tokenizers/test', { tokenizer_id: tokenizerId, text })
+    return post<TokenizerTestResult>('/tokenizers/test', { tokenizer_id: tokenizerId, text }, { timeout: 130_000 })
   },
   countForModel(modelId: string, text: string, options?: RequestOptions) {
     return post<{ token_count: number | null; char_count: number }>(

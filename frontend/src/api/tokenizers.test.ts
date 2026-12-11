@@ -11,6 +11,19 @@ mock.module('./client', () => ({
 
 const { tokenizersApi } = await import('./tokenizers')
 
+test('gives explicit tokenizer verification time for the complete resource download', async () => {
+  post.mockClear()
+  await tokenizersApi.test('gemma-3', 'hello')
+  await tokenizersApi.resolve('unsloth/gemma-3-4b-it')
+
+  expect(post).toHaveBeenNthCalledWith(
+    1, '/tokenizers/test', { tokenizer_id: 'gemma-3', text: 'hello' }, { timeout: 130_000 },
+  )
+  expect(post).toHaveBeenNthCalledWith(
+    2, '/tokenizers/resolve', { url: 'unsloth/gemma-3-4b-it' }, { timeout: 160_000 },
+  )
+})
+
 describe('tokenizersApi.countForModel', () => {
   beforeEach(() => {
     post.mockClear()
