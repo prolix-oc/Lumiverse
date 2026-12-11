@@ -104,7 +104,8 @@ import { NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
 import { WorkerHostInteractionApi } from "./worker-host-interaction-api";
 import { WorkerHostPresentationApi } from "./worker-host-presentation-api";
 import { WorkerHostMcpApi } from "./worker-host-mcp-api";
-import { createRuntimeTransport, type RuntimeTransport } from "./runtime-transport";
+import { createRuntimeTransport, resolveRuntimeMode, type RuntimeTransport } from "./runtime-transport";
+import { getWorkerRuntimePath } from "./worker-runtime-bundle";
 import {
   providerRegistry,
   PROVIDER_BROKER_KINDS,
@@ -1320,7 +1321,8 @@ export class WorkerHost {
       return;
     }
 
-    const runtimePath = join(import.meta.dir, "worker-runtime.ts");
+    const mode = resolveRuntimeMode();
+    const runtimePath = await getWorkerRuntimePath(mode);
     const storagePath = this.getStorageRootPath(this.manifest.identifier);
     const repoPath = managerSvc.getRepoPath(this.manifest.identifier);
     this.runtimeStopping = false;
@@ -1331,6 +1333,7 @@ export class WorkerHost {
 
     this.runtime = createRuntimeTransport({
       runtimePath,
+      mode,
       extensionIdentifier: this.manifest.identifier,
       repoPath,
       storagePath,

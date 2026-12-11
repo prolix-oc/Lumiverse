@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import type { ServerBundleManifest } from "../src/runtime/bundle";
+import { buildWorkerRuntimeBundle, WORKER_RUNTIME_BUNDLE } from "../src/spindle/worker-runtime-bundle";
 import { stageIntelLanceDb } from "./lancedb-macos-native";
 import { unzipSync } from "fflate";
 
@@ -152,6 +153,7 @@ async function build(): Promise<void> {
       }
     }
     cpSync(join(ROOT, "src"), join(app, "src"), { recursive: true, filter: (path) => !/\.(test|spec)\.[cm]?[jt]sx?$/.test(path) && !["test-fixtures", "__tests__"].includes(path.split(sep).at(-1)!) });
+    await buildWorkerRuntimeBundle(app);
     mkdirSync(join(app, "scripts"));
     for (const name of ["reset-password.ts", "input.ts", "ui.ts"]) copyFileSync(join(ROOT, "scripts", name), join(app, "scripts", name));
     cpSync(join(ROOT, "frontend", "dist"), join(app, "frontend", "dist"), { recursive: true });
@@ -159,7 +161,7 @@ async function build(): Promise<void> {
     cpSync(join(ROOT, "user-docs", "docs"), join(app, "user-docs", "docs"), { recursive: true });
     cpSync(join(ROOT, "user-docs", "docs-ko"), join(app, "user-docs", "docs-ko"), { recursive: true });
     const { files, executableFiles } = collectBundleFiles(realpathSync(app));
-    const requiredFiles = ["src/index.ts", "src/db/baseline.sql", "src/db/execution-subprocess.ts", "src/services/year-in-review-subprocess.ts", "src/services/chat-history-worker.ts", "src/spindle/native-runner-runtime.ts", "frontend/dist/index.html", "src/runtime/bundled-check.ts", "package.json",
+    const requiredFiles = ["src/index.ts", "src/db/baseline.sql", "src/db/execution-subprocess.ts", "src/services/year-in-review-subprocess.ts", "src/services/chat-history-worker.ts", "src/spindle/native-runner-runtime.ts", WORKER_RUNTIME_BUNDLE, "frontend/dist/index.html", "src/runtime/bundled-check.ts", "package.json",
       "user-docs/docs/index.md", "user-docs/docs-ko/index.md", `runtime/${process.platform === "win32" ? "bun.exe" : "bun"}`,
       ...Object.keys(files).filter((path) => /\.(node|dylib|dll|so(?:\.\d+)*)$/.test(path))];
     console.log(`[bundle] Archiving ${Object.keys(files).length} files for ${target.platform}-${target.arch}...`);

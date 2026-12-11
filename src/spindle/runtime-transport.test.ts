@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { createRuntimeTransport, type RuntimeTransport } from "./runtime-transport";
+import { getWorkerRuntimePath } from "./worker-runtime-bundle";
 
 async function runBackend(source: string, payload?: unknown, transport?: "stdio" | "ipc", stopOnReady = false) {
   const directory = mkdtempSync(join(tmpdir(), "lumiverse-runtime-test-"));
@@ -61,7 +62,7 @@ test("extension pipe stop messages run cleanup and deliver the terminal reply", 
   expect(events).toEqual([{ type: "ready" }, { type: "message", payload: { reason: "test" } }, { type: "complete" }]);
 });
 
-test("the extension runtime receives RPC replies and flushes shutdown after sandboxing", async () => {
+async function checkExtensionRuntime(runtimePath: string, processTransport: "ipc" | "stdio") {
   const directory = mkdtempSync(join(tmpdir(), "lumiverse-worker-test-"));
   const entry = join(directory, "extension.ts");
   await Bun.write(entry, "console.log('extension loaded'); export {};\n");
@@ -72,9 +73,9 @@ test("the extension runtime receives RPC replies and flushes shutdown after sand
     const exitCode = await new Promise<number | null>((resolve, reject) => {
       timeout = setTimeout(() => reject(new Error("Extension runtime timed out")), 5_000);
       runtime = createRuntimeTransport({
-        runtimePath: join(import.meta.dir, "worker-runtime.ts"),
+        runtimePath,
         extensionIdentifier: "worker-test", repoPath: directory, storagePath: directory,
-        mode: "process", processTransport: "stdio",
+        mode: "process", processTransport,
         onMessage(message) {
           const event = message as any;
           events.push(event);
@@ -92,5 +93,27 @@ test("the extension runtime receives RPC replies and flushes shutdown after sand
     if (timeout) clearTimeout(timeout);
     runtime?.terminate(true);
     rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+test("the source extension runtime receives RPC replies and flushes shutdown", async () => {
+  await checkExtensionRuntime(join(import.meta.dir, "worker-runtime.ts"), "stdio");
+});
+
+test("the opt-in reuses one bundle and starts it through each supported subprocess transport", async () => {
+  const previous = process.env.LUMIVERSE_SPINDLE_PREBUNDLE;
+  try {
+    delete process.env.LUMIVERSE_SPINDLE_PREBUNDLE;
+    expect(basename(await getWorkerRuntimePath("process"))).toBe("worker-runtime.ts");
+    process.env.LUMIVERSE_SPINDLE_PREBUNDLE = "true";
+    const [first, second] = await Promise.all([getWorkerRuntimePath("process"), getWorkerRuntimePath("sandbox")]);
+    expect(basename(first)).toBe("worker-runtime.js");
+    expect(first).toBe(second);
+    expect(basename(await getWorkerRuntimePath("worker"))).toBe("worker-runtime.ts");
+    await checkExtensionRuntime(first, "stdio");
+    if (process.platform !== "win32") await checkExtensionRuntime(first, "ipc");
+  } finally {
+    if (previous === undefined) delete process.env.LUMIVERSE_SPINDLE_PREBUNDLE;
+    else process.env.LUMIVERSE_SPINDLE_PREBUNDLE = previous;
   }
 });

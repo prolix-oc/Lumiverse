@@ -89,7 +89,7 @@ function writeSandboxProfile(identifier: string, repoPath: string, storagePath: 
   return profilePath;
 }
 
-function resolveRuntimeMode(modeOverride?: RuntimeTransportMode): RuntimeTransportMode {
+export function resolveRuntimeMode(modeOverride?: RuntimeTransportMode): RuntimeTransportMode {
   if (modeOverride) return modeOverride;
   const raw = process.env.LUMIVERSE_SPINDLE_RUNTIME_MODE?.trim().toLowerCase();
   if (raw === "worker") return "worker";

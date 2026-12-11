@@ -49,7 +49,7 @@ COPY src/utils/uuid.ts /app/src/utils/
 RUN echo "frontend-refresh: ${FRONTEND_REFRESH}" && bun run build
 
 # ---------------------------------------------------------------------------
-# Stage 2: Install backend production dependencies
+# Stage 2: Install backend production dependencies and bundle the Spindle runtime
 # ---------------------------------------------------------------------------
 FROM oven/bun:1.4.5-slim@sha256:b780593f3e10918cbdaec3d5a08d52224b9198069a65eb47812085c2ec007643 AS backend-deps
 
@@ -59,6 +59,9 @@ COPY package.json bun.lock* ./
 # Fail loudly if the lockfile is missing or out of sync — no silent re-resolve.
 # (See the frontend stage above for the rationale.) The lockfile is committed.
 RUN bun install --production --frozen-lockfile
+COPY tsconfig.json ./
+COPY src/ ./src/
+RUN bun --no-env-file src/spindle/worker-runtime-bundle.ts
 
 # ---------------------------------------------------------------------------
 # Stage 3: Runtime
@@ -101,7 +104,8 @@ COPY --from=frontend-build /app/frontend/package.json ./frontend/package.json
 
 # Backend source
 COPY package.json ./
-COPY src/ ./src/
+COPY --from=backend-deps /app/src/ ./src/
+COPY --from=backend-deps /app/dist/spindle/ ./dist/spindle/
 
 # User guide docs for built-in help
 COPY user-docs/ ./user-docs/
