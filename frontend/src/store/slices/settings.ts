@@ -1111,9 +1111,9 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
       if (!automatic || get().fullSettingsLoaded) {
         persistKey(key as string, value, source)
         if (unboundReasoningSettings) persistKey('unboundReasoningSettings', unboundReasoningSettings, source)
-        // Persist a language selection before the app can be closed or opened
-        // on another device; the pending-settings bridge still covers failures.
-        if (key === 'uiLanguage' && source === 'user') {
+        // Persist language and completion sound choices promptly. The native
+        // desktop notification transport uses the saved sound preference.
+        if ((key === 'uiLanguage' || key === 'chatHeadsCompletionSoundEnabled') && source === 'user') {
           void flushSettingsNow().catch(() => {})
         }
       } else {

@@ -46,6 +46,7 @@ interface PushDeliveryOptions {
   bypassPresence?: boolean;
   destinationId?: string;
   generationId?: string;
+  desktopSilent?: boolean;
 }
 
 const DEFAULT_PREFERENCES: PushNotificationPreferences = {
@@ -321,7 +322,7 @@ export async function sendPushToUser(
     sent += eventBus.sendDesktopNotification(
       userId,
       desktopDestinations.map((destination) => destination.id),
-      normalizedNotification,
+      options.desktopSilent ? { ...normalizedNotification, silent: true } : normalizedNotification,
     );
   }
 
@@ -558,7 +559,14 @@ export async function dispatchGenerationEndedPush(
   }
 
   const notification = await buildGenerationEndedNotification(userId, payload);
-  const sent = await sendPushToUser(userId, notification, { ...options, generationId: payload.generationId });
+  const desktopSilent = !isError
+    && destinations.some((destination) => destination.type === "tauri_desktop")
+    && getSetting(userId, "chatHeadsCompletionSoundEnabled")?.value === false;
+  const sent = await sendPushToUser(userId, notification, {
+    ...options,
+    generationId: payload.generationId,
+    desktopSilent,
+  });
   return { sent };
 }
 

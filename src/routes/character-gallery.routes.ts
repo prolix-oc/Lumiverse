@@ -86,10 +86,12 @@ app.post("/link", async (c) => {
   if (!characterId) return c.json({ error: "characterId is required" }, 400);
   const body = await c.req.json<{ image_id: string; caption?: string }>();
 
-  if (!body.image_id) return c.json({ error: "image_id is required" }, 400);
-
-  const item = svc.addToGallery(userId, characterId, body.image_id, body.caption);
-  return c.json(item, 201);
+  try {
+    return c.json(svc.linkExistingGalleryImage(userId, characterId, body), 201);
+  } catch (error) {
+    if (error instanceof svc.GalleryLinkError) return c.json({ error: error.message }, error.status);
+    throw error;
+  }
 });
 
 // POST /extract — scan character data for embedded images and import them

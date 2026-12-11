@@ -89,6 +89,9 @@ pub struct DesktopNotificationPayload {
     tag: Option<String>,
     icon: Option<String>,
     image: Option<String>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[serde(default)]
+    silent: bool,
 }
 
 #[derive(Deserialize)]
@@ -821,6 +824,12 @@ fn show_desktop_notification(
 
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body).auto_icon();
+    // macOS and Windows already send without an explicit sound. Linux
+    // notification servers can play a default sound unless asked to suppress it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if payload.silent {
+        notification.hint(notify_rust::Hint::SuppressSound(true));
+    }
     if let Some(path) = media_path.as_ref() {
         notification.image_path(path.to_string_lossy().as_ref());
     }
@@ -1188,6 +1197,8 @@ mod tests {
         assert_eq!(payload.title, "Ready");
         assert_eq!(payload.body, "Generation complete");
         assert_eq!(payload.tag.as_deref(), Some("generation-chat"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert!(!payload.silent);
         assert_eq!(
             payload.icon.as_deref(),
             Some("/api/v1/characters/char-1/avatar?size=sm")
@@ -1200,6 +1211,18 @@ mod tests {
             notification_media_reference(&payload),
             Some("/api/v1/image-gen/results/image-1?size=lg")
         );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn native_notification_can_request_silence() {
+        let payload: DesktopNotificationPayload = serde_json::from_value(serde_json::json!({
+            "title": "Ready",
+            "body": "Generation complete",
+            "silent": true,
+        }))
+        .unwrap();
+        assert!(payload.silent);
     }
 
     #[test]

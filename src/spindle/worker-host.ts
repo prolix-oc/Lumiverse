@@ -1412,6 +1412,7 @@ export class WorkerHost {
           ...CONNECTION_ORGANIZATION_CAPABILITIES,
           "character-search-v1": 1,
           "character-system-filter-v1": 1,
+          "character-gallery-write-v1": 1,
           "message-preset-context-v1": 1,
           "chat-swipe-variables-v1": 1,
           "generation-message-sessions-v1": 1,
@@ -2222,6 +2223,9 @@ export class WorkerHost {
         break;
       case "characters_get_gallery":
         this.contentApi.handleCharactersGetGallery(msg.requestId, msg.characterId, msg.userId);
+        break;
+      case "characters_add_to_gallery":
+        this.contentApi.handleCharactersAddToGallery(msg.requestId, msg.characterId, msg.input, msg.userId);
         break;
       case "characters_create":
         this.contentApi.handleCharactersCreate(msg.requestId, msg.input, msg.userId);

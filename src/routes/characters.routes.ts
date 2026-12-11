@@ -924,7 +924,7 @@ app.put("/:id", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json();
   try {
-    const char = await svc.updateCharacterAsync(userId, c.req.param("id"), body);
+    const char = await svc.updateCharacterAsync(userId, c.req.param("id"), body, { preserveGalleryReferences: true });
     if (!char) return c.json({ error: "Not found" }, 404);
     return c.json(char);
   } catch (err) { if (isInvalidLibraryScopeError(err)) return respondInvalidLibraryScope(c); throw err; }

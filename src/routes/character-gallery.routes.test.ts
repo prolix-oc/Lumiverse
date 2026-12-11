@@ -27,6 +27,29 @@ describe("character gallery reference routes", () => {
 
   afterEach(closeDatabase);
 
+  test("link validates both owners and preserves the first caption across retries", async () => {
+    const db = getDb();
+    db.query('INSERT INTO "user" (id, name, email) VALUES (?, ?, ?)').run("other", "Other", "other@example.com");
+    const card = createCharacter(USER_ID, { name: "Aster" });
+    const other = createCharacter("other", { name: "Fern" });
+    const insert = db.query("INSERT INTO images (id, user_id, filename, mime_type) VALUES (?, ?, ?, 'image/png')");
+    insert.run("local", USER_ID, "local.png");
+    insert.run("foreign", "other", "foreign.png");
+    const link = (id: string, image_id: string, caption: unknown) => app.request(`/characters/${id}/gallery/link`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ image_id, caption }),
+    });
+    expect((await link(other.id, "local", "")).status).toBe(404);
+    expect((await link(card.id, "foreign", "")).status).toBe(404);
+    expect((await link(card.id, "local", {})).status).toBe(400);
+    expect(db.query("SELECT id FROM character_gallery").all()).toEqual([]);
+    const first = await link(card.id, "local", "First");
+    expect(first.status).toBe(201);
+    const item = await first.json();
+    expect(item).toMatchObject({ caption: "First", reference: "gallery://image-1" });
+    expect(await (await link(card.id, "local", "Retry")).json()).toEqual(item);
+    expect(await (await app.request(`/characters/${card.id}/gallery`)).json()).toEqual([item]);
+  });
+
   test('gallery removal reports completion and rejects an item under a different character path', async () => {
     const character = createCharacter(USER_ID, { name: 'Aster' });
     const other = createCharacter(USER_ID, { name: 'Other' });

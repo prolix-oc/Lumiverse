@@ -4,7 +4,7 @@
 
 Full CRUD access to the user's character cards. Use this for extensions that manage, analyze, or batch-edit characters.
 
-Reading gallery image bytes with `spindle.images.readBinary()` also requires the `images` permission.
+Reading gallery image bytes with `spindle.images.readBinary()` and adding images to a card also require the `images` permission.
 
 ## Usage
 
@@ -89,6 +89,7 @@ const deleted = await spindle.characters.delete(newChar.id)
 | `list(options?)` | `Promise<{ data: CharacterDTO[], total: number }>` | List characters. Options: `{ limit?, offset?, search?, userId?, includeSystem? }`. Search is capped at 200 characters and requires `character-search-v1`. Defaults: limit 50, max 200. On hosts advertising `character-system-filter-v1`, host-internal system/container cards are omitted unless `includeSystem: true`; this also applies to search results and totals. Older hosts include them and ignore this option. |
 | `get(characterId)` | `Promise<CharacterDTO \| null>` | Get a character by ID. Returns `null` if not found. Direct ID lookup still returns system/container cards. |
 | `getGallery(characterId)` | `Promise<CharacterGalleryItemDTO[]>` | List the character's gallery images in gallery order without changing saved character data. Returns `[]` if the character has no gallery or is not found. Optional on older hosts; check support before calling. |
+| `addToGallery(characterId, { image_id, caption? }, userId?)` | `Promise<CharacterGalleryItemDTO>` | Link an image owned by this extension to the user's card. Requires `characters` and `images`. Available on hosts advertising `character-gallery-write-v1`. |
 | `create(input)` | `Promise<CharacterDTO>` | Create a new character. `name` is required. |
 | `update(characterId, input)` | `Promise<CharacterDTO>` | Update a character. All fields are optional. |
 | `delete(characterId)` | `Promise<boolean>` | Delete a character. Returns `true` if deleted. |
@@ -120,6 +121,32 @@ const deleted = await spindle.characters.delete(newChar.id)
   updated_at: number
 }
 ```
+
+## Add an image to a card
+
+`owner_character_id` is a filter for the image library, not a gallery link. Check for support **before** uploading. Use the same character and user IDs for both calls, even if the active chat changes while the upload runs.
+
+```ts
+async function addScene(characterId: string, pngBytes: Uint8Array, userId?: string) {
+  if (!spindle.characters.addToGallery) throw new Error('This host cannot add gallery images')
+  const image = await spindle.images.upload({
+    data: pngBytes,
+    filename: 'dawn.png',
+    mime_type: 'image/png',
+    owner_character_id: characterId,
+  }, userId)
+  const item = await spindle.characters.addToGallery(characterId, {
+    image_id: image.id,
+    caption: 'Dawn over the harbor',
+  }, userId)
+  return `![Dawn](${item.reference})`
+}
+```
+
+- Already have a saved image from this extension? Pass its image ID directly. No second upload is needed. Operator-scoped extensions must pass `userId`.
+- Upload and link are separate operations. If linking fails, the upload remains in the image library. Retry with the same image ID. While the link exists, retries return the current item without replacing its caption or custom reference.
+- The host rejects non-image media, images from another extension or account, and missing or deleting cards. Non-committing macro previews cannot write.
+- Use the returned `reference` for embeds. Adding an image does not insert Markdown into the card. Do not write gallery aliases or counters through `characters.update()`.
 
 ## CharacterGalleryItemDTO
 

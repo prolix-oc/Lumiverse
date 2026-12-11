@@ -1575,24 +1575,51 @@ export async function deleteImageAsync(userId: string, id: string): Promise<bool
 }
 
 export async function deleteImageIfUnreferencedAsync(userId: string, id: string): Promise<boolean> {
-  if (await isImageReferencedAsync(userId, id)) return false;
-  return deleteImageAsync(userId, id);
+  return (await deleteImagesBulk(userId, [id], { onlyUnreferenced: true })) > 0;
+}
+
+const pendingImageDeletes = new Map<string, number>();
+
+export function isImageDeletionPending(userId: string, imageId: string): boolean {
+  return pendingImageDeletes.has(`${userId}\0${imageId}`);
+}
+
+export async function withImageDeletionGuard<Result>(userId: string, ids: ReadonlySet<string>, run: () => Promise<Result>): Promise<Result> {
+  const keys = Array.from(ids, id => `${userId}\0${id}`);
+  for (const key of keys) pendingImageDeletes.set(key, (pendingImageDeletes.get(key) ?? 0) + 1);
+  try {
+    return await run();
+  } finally {
+    for (const key of keys) {
+      const remaining = pendingImageDeletes.get(key)! - 1;
+      if (remaining) pendingImageDeletes.set(key, remaining);
+      else pendingImageDeletes.delete(key);
+    }
+  }
 }
 
 export async function deleteImagesBulk(
   userId: string,
   ids: Iterable<string>,
-  options?: { emitEvents?: boolean },
+  options?: { emitEvents?: boolean; onlyUnreferenced?: boolean },
 ): Promise<number> {
-  const plan = await imageDeletePlanAsync(userId, ids);
-  if (plan.rowIds.length === 0) return 0;
-  await unlinkPaths(plan.paths);
-  const results = await executeDatabaseOperation<Array<Array<{ id: string }>>>({ kind: "transaction", statements: imageRowDeleteStatements(userId, plan.rowIds) });
-  const rows = results.flat();
-  if (options?.emitEvents !== false) {
-    for (const row of rows) eventBus.emit(EventType.IMAGE_DELETED, { id: row.id }, userId);
-  }
-  return rows.length;
+  const candidates = new Set([...ids].filter(id => typeof id === "string" && id.length > 0));
+  return withImageDeletionGuard(userId, candidates, async () => {
+    if (options?.onlyUnreferenced) {
+      const referenced = await findReferencedImageIdsAsync(userId, candidates);
+      for (const id of referenced) candidates.delete(id);
+    }
+    if (!candidates.size) return 0;
+    const plan = await imageDeletePlanAsync(userId, candidates);
+    if (plan.rowIds.length === 0) return 0;
+    await unlinkPaths(plan.paths);
+    const results = await executeDatabaseOperation<Array<Array<{ id: string }>>>({ kind: "transaction", statements: imageRowDeleteStatements(userId, plan.rowIds) });
+    const rows = results.flat();
+    if (options?.emitEvents !== false) {
+      for (const row of rows) eventBus.emit(EventType.IMAGE_DELETED, { id: row.id }, userId);
+    }
+    return rows.length;
+  });
 }
 
 function clearWallpaperAssignments(userId: string, imageId: string): void {

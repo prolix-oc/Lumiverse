@@ -39,7 +39,7 @@ export type DatabaseOperation =
   | { kind: "transaction"; statements: SqlStatementOperation[] }
   | { kind: "read"; statement: SqlStatementOperation }
   | { kind: "character-tags"; userId: string; input: { ids: string[]; operation: "add" | "remove" | "replace"; tags: string[] } }
-  | { kind: "character-update"; userId: string; id: string; input: import("../types/character").UpdateCharacterInput; preserveUpdatedAt?: boolean }
+  | { kind: "character-update"; userId: string; id: string; input: import("../types/character").UpdateCharacterInput; preserveUpdatedAt?: boolean; preserveGalleryReferences?: boolean }
   | { kind: "checkpoint" }
   | { kind: "snapshot"; userId: string }
   | { kind: "maintenance"; options: {

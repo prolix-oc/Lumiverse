@@ -58,7 +58,7 @@ function setup(optimistic = false) {
   const fetchLatestMessages = mock(() => track(tail.promise))
   const dependencies: Record<string, any> = {
     store, useStore: store, fetchLatestMessages, PENDING_METRICS_MAX: 20,
-    pendingGenerationMetrics: new Map(), triggerTTSAutoPlay() {}, playNotificationPing() {},
+    pendingGenerationMetrics: new Map(), triggerTTSAutoPlay() {}, playNotificationPing: mock(() => {}),
     generateApi: { acknowledge: async () => {} }, syncMultiplayerChatHeadFromStore() {},
     getEmptyGeneratedSwipeTarget: () => null,
     deleteEmptyGeneratedSwipe: async (_target: unknown, messages: Message[]) => messages,
@@ -89,9 +89,27 @@ function setup(optimistic = false) {
     await pending
     expect(rejections).toEqual([])
   }
-  return { store, receive, update, finish, fetchLatestMessages, invalidations: dependencies.invalidateDisplayRegexCacheForMessage,
+  return { store, receive, update, finish, fetchLatestMessages, playNotificationPing: dependencies.playNotificationPing,
+    invalidations: dependencies.invalidateDisplayRegexCacheForMessage,
     historyInvalidations: dependencies.invalidateDisplayRegexCacheForPresetHistory }
 }
+
+test('background completion audio waits for account settings and respects the saved preference', () => {
+  const h = setup()
+  const backgroundDone = { ...ended, chatId: 'background' }
+  h.store.setState({ chatHeadsEnabled: true, chatHeadsCompletionSoundEnabled: true, fullSettingsLoaded: false })
+  h.receive('GENERATION_ENDED', backgroundDone)
+  expect(h.playNotificationPing).not.toHaveBeenCalled()
+
+  h.store.setState({ chatHeadsCompletionSoundEnabled: false, fullSettingsLoaded: true })
+  h.receive('GENERATION_ENDED', backgroundDone)
+  expect(h.playNotificationPing).not.toHaveBeenCalled()
+
+  h.store.setState({ chatHeadsCompletionSoundEnabled: true, chatHeadsCustomCompletionSound: { uploadedAt: 123 } })
+  h.receive('GENERATION_ENDED', backgroundDone)
+  expect(h.playNotificationPing).toHaveBeenCalledTimes(1)
+  expect(h.playNotificationPing).toHaveBeenCalledWith(123)
+})
 
 describe('preset history cache refresh', () => {
   test('refreshes active names while ignoring timing-only updates and inactive swipes', () => {

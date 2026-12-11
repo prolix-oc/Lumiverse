@@ -19,12 +19,18 @@ db.exec(await Bun.file(new URL("../db/migrations/128_ios_live_activities.sql", i
 db.exec(await Bun.file(new URL("../db/migrations/131_ios_notification_delivery.sql", import.meta.url)).text());
 mock.module("../crypto/init", () => ({ getEncryptionKeyBytes: () => new Uint8Array(32).fill(41) }));
 let pushNotificationPreferences: Record<string, unknown> | null = null;
+let completionSoundEnabled: boolean | undefined;
 const builtPayloads: Array<Record<string, unknown>> = [];
 mock.module("../db/connection", () => ({ getDb: () => db }));
 mock.module("./settings.service", () => ({
-  getSetting: () => pushNotificationPreferences === null
-    ? null
-    : { value: pushNotificationPreferences },
+  getSetting: (_userId: string, key: string) => {
+    if (key === "chatHeadsCompletionSoundEnabled") {
+      return completionSoundEnabled === undefined ? null : { value: completionSoundEnabled };
+    }
+    return key === "pushNotificationPreferences" && pushNotificationPreferences !== null
+      ? { value: pushNotificationPreferences }
+      : null;
+  },
 }));
 mock.module("../crypto/vapid", () => ({ getVapidPrivateJWK: () => ({}), getVapidPublicKey: () => "test-key" }));
 mock.module("@pushforge/builder", () => ({
@@ -86,6 +92,7 @@ beforeEach(() => {
   sendAPNsNotification.mockReset();
   sendAPNsNotification.mockImplementation(async () => ({ sent: true }));
   pushNotificationPreferences = null;
+  completionSoundEnabled = undefined;
   validateHost.mockReset();
   validateHost.mockImplementation(async () => {});
   for (const device of ["phone", "desktop"]) {
@@ -289,7 +296,7 @@ describe("push presence suppression", () => {
     });
   });
 
-  test("delivers backend payloads over a connected notification-only desktop socket", async () => {
+  test("keeps desktop completion notifications visible and respects the saved sound preference", async () => {
     const enrollment = createDesktopDestination(userId, {
       deviceId: "desktop-device-connected",
       label: "Lumiverse Desktop",
@@ -310,6 +317,24 @@ describe("push presence suppression", () => {
         event: "DESKTOP_NOTIFICATION",
         payload: { title: "Lumiverse", body: "Native done" },
       });
+      expect(JSON.parse(frames[0]).payload).not.toHaveProperty("silent");
+
+      completionSoundEnabled = false;
+      expect(await dispatchGenerationEndedPush(userId, { content: "Quiet done" })).toEqual({ sent: 3 });
+      expect(JSON.parse(frames[1])).toMatchObject({
+        event: "DESKTOP_NOTIFICATION",
+        payload: { title: "Lumiverse", body: "Quiet done", silent: true },
+      });
+      expect(builtPayloads[2]).not.toHaveProperty("silent");
+      expect(builtPayloads[3]).not.toHaveProperty("silent");
+
+      expect(await dispatchGenerationEndedPush(userId, { error: "Provider unavailable" })).toEqual({ sent: 3 });
+      expect(JSON.parse(frames[2]).payload).not.toHaveProperty("silent");
+
+      completionSoundEnabled = true;
+      expect(await dispatchGenerationEndedPush(userId, { content: "Done again" })).toEqual({ sent: 3 });
+      expect(JSON.parse(frames[3]).payload).not.toHaveProperty("silent");
+
       createDesktopDestination(userId, {
         deviceId: "desktop-device-connected",
         label: "Lumiverse Desktop",

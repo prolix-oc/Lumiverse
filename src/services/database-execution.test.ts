@@ -1,6 +1,7 @@
 import { uuidv4 } from "../utils/uuid";
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
@@ -58,6 +59,93 @@ afterEach(async () => {
 });
 
 describe("file-backed service execution", () => {
+  test("gallery links roll back with reference failures and emit only after commit", () => {
+    const db = getDb();
+    const image_id = uuidv4();
+    db.query("INSERT INTO images (id, user_id, filename, mime_type) VALUES (?, 'user', 'scene.png', 'image/png')").run(image_id);
+    const link = () => gallery.linkExistingGalleryImage("user", "character-user", { image_id });
+    db.exec("CREATE TRIGGER reject_gallery_link BEFORE UPDATE OF extensions ON characters BEGIN SELECT RAISE(ABORT, 'alias failed'); END");
+    const transactions: boolean[] = [];
+    const emit = spyOn(eventBus, "emit").mockImplementation((type) => {
+      if (type === EventType.CHARACTER_EDITED) transactions.push(db.inTransaction);
+    });
+    try {
+      expect(link).toThrow("alias failed");
+      expect(db.query("SELECT id FROM character_gallery").all()).toEqual([]);
+      expect(transactions).toEqual([]);
+      db.exec("DROP TRIGGER reject_gallery_link");
+      const item = link();
+      expect(link()).toEqual(item);
+      expect(transactions).toEqual([false]);
+    } finally { emit.mockRestore(); }
+  });
+
+  test("gallery links cannot race a pending unlink and can retry after a failed deletion", async () => {
+    const image_id = uuidv4();
+    const filename = `${image_id}.png`;
+    getDb().query("INSERT INTO images (id, user_id, filename, mime_type) VALUES (?, 'user', ?, 'image/png')").run(image_id, filename);
+    await Bun.write(join(directory, 'images', filename), 'image');
+    await startDatabaseExecution();
+    const link = () => gallery.linkExistingGalleryImage("user", "character-user", { image_id });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const unlink = spyOn(fsPromises, "unlink").mockImplementation(async () => {
+      reached.resolve();
+      await release.promise;
+      throw new Error("unlink failed");
+    });
+    const cleanup = images.deleteImageIfUnreferencedAsync("user", image_id).catch(error => error);
+    try {
+      await reached.promise;
+      expect(link).toThrow("Image not found");
+    } finally {
+      release.resolve();
+      await cleanup;
+      unlink.mockRestore();
+    }
+    expect(await cleanup).toBeInstanceOf(Error);
+    expect(link().image_id).toBe(image_id);
+  });
+
+  test("gallery relink during pending removal cleanup survives stale registration and image collection", async () => {
+    const db = getDb();
+    const image_id = uuidv4();
+    db.query("INSERT INTO images (id, user_id, filename, mime_type) VALUES (?, 'user', 'scene.png', 'image/png')").run(image_id);
+    const old = gallery.linkExistingGalleryImage("user", "character-user", { image_id });
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const collect = images.deleteImageIfUnreferencedAsync;
+    const cleanup = spyOn(images, "deleteImageIfUnreferencedAsync").mockImplementation(async (...args) => {
+      reached.resolve();
+      await release.promise;
+      return collect(...args);
+    });
+    await startDatabaseExecution();
+    const removal = gallery.removeFromGalleryAsync("user", "character-user", old.id);
+    try {
+      await reached.promise;
+      gallery.registerGalleryReferences("user", "character-user", [old]);
+      expect(characters.getCharacter("user", "character-user")?.extensions.risu_asset_map).toEqual({});
+      const item = gallery.linkExistingGalleryImage("user", "character-user", { image_id, caption: "New" });
+      expect(item.id).not.toBe(old.id);
+      expect(item.reference).toBe("gallery://image-2");
+      release.resolve();
+      await removal;
+      await characters.updateCharacterAsync("user", "character-user", { extensions: {
+        risu_asset_map: { [old.reference]: image_id }, gallery_reference_names: { [image_id]: old.reference }, gallery_reference_sequence: 1,
+      } }, { preserveGalleryReferences: true });
+      expect(gallery.listGallery("user", "character-user", { registerReferences: false })).toEqual([item]);
+      expect(characters.getCharacter("user", "character-user")?.extensions).toMatchObject({
+        risu_asset_map: { [item.reference]: image_id }, gallery_reference_names: { [image_id]: item.reference }, gallery_reference_sequence: 2,
+      });
+      expect(characters.getCharacter("user", "character-user")?.extensions.risu_asset_map[old.reference]).toBeUndefined();
+    } finally {
+      release.resolve();
+      cleanup.mockRestore();
+      await removal;
+    }
+  });
+
   test('gallery removal confirms its committed relationship before slow image cleanup without backend-thread SQL', async () => {
     const db = getDb();
     const imageId = uuidv4();

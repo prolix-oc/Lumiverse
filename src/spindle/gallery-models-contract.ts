@@ -20,10 +20,21 @@ export interface ConnectionModelDTO {
   label: string;
 }
 
+export interface GalleryLinkInput {
+  image_id: string;
+  caption?: string;
+}
+
 export type CharacterGalleryWorkerMessage = {
   type: "characters_get_gallery";
   requestId: string;
   characterId: string;
+  userId?: string;
+} | {
+  type: "characters_add_to_gallery";
+  requestId: string;
+  characterId: string;
+  input: GalleryLinkInput;
   userId?: string;
 };
 

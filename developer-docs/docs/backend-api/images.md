@@ -161,6 +161,7 @@ Same ownership and `specificity` fields as `ImageListOptionsDTO`, minus paginati
 ## Ownership Model
 
 - Every upload made through `spindle.images.upload()` or `spindle.images.uploadFromDataUrl()` is automatically tagged with `owner_extension_identifier = <current extension id>`.
+- `owner_character_id` alone does not add an image to a character card. Use [`spindle.characters.addToGallery()`](characters.md#add-an-image-to-a-card) with the saved image ID to do that explicitly.
 - `onlyOwned: true` applies that extension filter at read time, which avoids scanning the full user asset set when an extension only cares about its own uploads.
 - `characterId` and `chatId` are additive filters. Combine them with `onlyOwned: true` when you want "only my extension's assets for this character/chat".
 

@@ -34,7 +34,7 @@ import * as globalAddonsSvc from "../services/global-addons.service";
 import * as settingsSvc from "../services/settings.service";
 import * as imagesSvc from "../services/images.service";
 import { IMAGE_READ_MAX_BYTES } from "./image-binary-contract";
-import type { CharacterGalleryItemDTO } from "./gallery-models-contract";
+import type { CharacterGalleryItemDTO, GalleryLinkInput } from "./gallery-models-contract";
 import { prepareActivationPatterns } from "../services/regex-activation-inputs.service";
 import type { ActivationPatternsOptions } from "./activation-patterns-contract";
 import * as mediaSvc from "../services/media.service";
@@ -294,6 +294,11 @@ export class WorkerHostContentApi {
     }
   }
 
+  private galleryItemDTO(item: CharacterGalleryItemDTO): CharacterGalleryItemDTO {
+    const { id, image_id, reference, caption, sort_order, created_at, width, height, mime_type } = item;
+    return { id, image_id, reference, caption, sort_order, created_at, width, height, mime_type };
+  }
+
   handleCharactersGetGallery(requestId: string, characterId: string, userId?: string): void {
     try {
       if (!this.hasPermission("characters")) {
@@ -303,18 +308,28 @@ export class WorkerHostContentApi {
       if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
       this.enforceScopedUser(resolvedUserId);
 
-      const items: CharacterGalleryItemDTO[] = characterGallerySvc.listGallery(resolvedUserId, characterId, { registerReferences: false }).map((item) => ({
-        id: item.id,
-        image_id: item.image_id,
-        reference: item.reference,
-        caption: item.caption,
-        sort_order: item.sort_order,
-        created_at: item.created_at,
-        width: item.width,
-        height: item.height,
-        mime_type: item.mime_type,
-      }));
+      const items = characterGallerySvc.listGallery(resolvedUserId, characterId, { registerReferences: false }).map(this.galleryItemDTO);
       this.postToWorker({ type: "response", requestId, result: items });
+    } catch (err: any) {
+      this.postToWorker({ type: "response", requestId, error: err.message });
+    }
+  }
+
+  handleCharactersAddToGallery(requestId: string, characterId: string, input: GalleryLinkInput, userId?: string): void {
+    try {
+      if (!this.hasPermission("characters")) {
+        throw new Error(`${PERMISSION_DENIED_PREFIX} characters — Characters permission not granted`);
+      }
+      if (!this.hasPermission("images")) {
+        throw new Error(`${PERMISSION_DENIED_PREFIX} images — Images permission not granted`);
+      }
+      const resolvedUserId = this.resolveEffectiveUserId(userId);
+      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
+      this.enforceScopedUser(resolvedUserId);
+      const identifier = this.manifest.identifier;
+      if (!identifier?.trim()) throw new Error("Extension identifier is required");
+      const item = characterGallerySvc.linkExistingGalleryImage(resolvedUserId, characterId, input, identifier);
+      this.postToWorker({ type: "response", requestId, result: this.galleryItemDTO(item) });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message });
     }
@@ -438,7 +453,7 @@ export class WorkerHostContentApi {
         update.extensions = mergedExtensions;
       }
 
-      const c = charactersSvc.updateCharacter(resolvedUserId, characterId, update);
+      const c = charactersSvc.updateCharacter(resolvedUserId, characterId, update, { preserveGalleryReferences: true });
       if (!c) throw new Error("Character not found");
       this.postToWorker({ type: "response", requestId, result: this.toCharacterDTO(c) });
     } catch (err: any) {
@@ -1635,6 +1650,7 @@ export class WorkerHostContentApi {
         userId,
         characterId,
         this.asBatchRecord(args.input ?? {}, "input") as unknown as Parameters<typeof charactersSvc.updateCharacter>[2],
+        { preserveGalleryReferences: true },
       );
       if (!character) throw new Error("Character not found");
       return this.toBatchJson(this.toCharacterDTO(character));

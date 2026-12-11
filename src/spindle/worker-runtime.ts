@@ -130,7 +130,7 @@ import type { DryRunResultDTO, GetBreakdownWorkerMessage, SavedBreakdownDTO } fr
 import type { MacroInterceptorCtx, MacroInterceptorResult } from "./macro-interceptor";
 import type { WorldInfoInterceptorCtxDTO, WorldInfoInterceptorResultDTO } from "./world-info-interceptor";
 import type { ImageReadBinaryMessage } from "./image-binary-contract";
-import type { CharacterGalleryItemDTO, CharacterGalleryWorkerMessage, ConnectionModelDTO, ConnectionModelsWorkerMessage } from "./gallery-models-contract";
+import type { CharacterGalleryItemDTO, CharacterGalleryWorkerMessage, ConnectionModelDTO, ConnectionModelsWorkerMessage, GalleryLinkInput } from "./gallery-models-contract";
 import type { ActivationPatternsMessage, ActivationPatternsOptions, ActivationPatternsResult } from "./activation-patterns-contract";
 import type { DesktopCaptureWorkerMessage, SpindleDesktopAPI, DesktopCaptureDevice, CapturedMediaRef, DesktopCaptureApprovalStatus } from "./desktop-capture-contract";
 import { deserializeWorkerResponseError } from "./worker-response-error";
@@ -766,6 +766,7 @@ type RuntimeSpindleAPI = Omit<SpindleAPI, "presets" | "world_books" | "runtimeSt
   };
   characters: SpindleAPI["characters"] & {
     getGallery(characterId: string, userId?: string): Promise<CharacterGalleryItemDTO[]>;
+    addToGallery(characterId: string, input: GalleryLinkInput, userId?: string): Promise<CharacterGalleryItemDTO>;
   };
   connections: SpindleAPI["connections"] & {
     organization: BackendOrganizationAPI;
@@ -3007,6 +3008,11 @@ const spindleApi: RuntimeSpindleAPI = {
       const requestId = uuidv4();
       const result = await request({ type: "characters_get_gallery", requestId, characterId, userId });
       return result as CharacterGalleryItemDTO[];
+    },
+    async addToGallery(characterId: string, input: GalleryLinkInput, userId?: string): Promise<CharacterGalleryItemDTO> {
+      assertMutationAllowed("spindle.characters.addToGallery()");
+      const requestId = uuidv4();
+      return await request({ type: "characters_add_to_gallery", requestId, characterId, input, userId }) as CharacterGalleryItemDTO;
     },
     async create(input: CharacterCreateDTO, userId?: string): Promise<CharacterDTO> {
       assertMutationAllowed("spindle.characters.create()");

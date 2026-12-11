@@ -1302,8 +1302,11 @@ export function useWebSocket() {
             state.updateChatHead(payload.generationId, {
               status: payload.error ? 'error' : 'completed',
             })
-            // Ping when a backgrounded chat finishes successfully
-            if (!payload.error && state.chatHeadsEnabled && state.chatHeadsCompletionSoundEnabled) {
+            // A completion can arrive before the saved sound preference loads.
+            if (
+              !payload.error && state.fullSettingsLoaded
+              && state.chatHeadsEnabled && state.chatHeadsCompletionSoundEnabled
+            ) {
               playNotificationPing(state.chatHeadsCustomCompletionSound?.uploadedAt ?? null)
             }
           }
