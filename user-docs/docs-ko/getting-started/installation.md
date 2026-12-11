@@ -129,15 +129,23 @@ SMART 수동 설치, Linux의 `sudo` 요구 사항, 표시되는 드라이브 �
     |------|-------------|
     | *(플래그 없음)* | 일반 시작. Bun이 1.4.5 미만이면 최신 안정 버전으로 자동 업그레이드 |
     | `-b`, `--build` | 시작 전에 프런트엔드 재빌드 |
+    | `-a`, `--auto-open` | 시작할 때 기본 브라우저에서 Lumiverse 열기 |
     | `--build-only` | 프런트엔드만 재빌드하고 시작하지 않음 |
-    | `--backend-only` | 프런트엔드를 건너뛰고 백엔드만 시작 |
+    | `--backend-only` | 프런트엔드를 다시 빌드하지 않고 백엔드를 시작합니다. 기존 프런트엔드 빌드가 있으면 제공합니다. |
     | `--dev` | 감시 모드(변경 시 자동 새로고침) |
     | `--setup` | 설정 마법사 실행 |
     | `--reset-password` | 소유자 계정 비밀번호 초기화 |
+    | `--edit-env` | 편집기에서 [`.env`](../reference/environment-variables.md#find-and-edit-the-file) 열기 |
     | `-m`, `--migrate-st` | [SillyTavern 마이그레이션](#migrating-from-sillytavern) 도구 실행 |
+    | `-k`, `--kill-pkgs` | 프런트엔드와 백엔드의 `bun.lock` 파일과 `node_modules` 디렉터리를 삭제합니다. 백엔드 의존성은 즉시, 프런트엔드 의존성은 다음 빌드 때 다시 설치합니다. |
+    | `--install-desktop` 또는 `--desktop` | Lumiverse Desktop을 빌드하고 설치한 뒤 실행 바로가기 만들기 |
     | `--no-runner` | 러너 없이 시작(운영자 패널의 업데이트/재시작/브랜치 전환 제어 비활성화) |
+    | `--safe-theme` | 테마 복구를 위해 사용자 지정 CSS와 컴포넌트 재정의를 끈 상태로 시작 |
     | `--upgrade-bun` | Bun을 최신 안정 릴리스로 업그레이드한 뒤 계속 |
     | `--upgrade-bun-canary` | Bun을 최신 canary 빌드로 업그레이드한 뒤 계속 |
+    | `-h`, `--help` | 실행기 사용법을 표시하고 종료 |
+
+    다른 프런트엔드 소스 디렉터리를 사용하려면 `start.sh`를 실행하기 전에 셸에서 `FRONTEND_PATH`를 설정하세요. 기본값은 스크립트 옆의 `frontend/` 폴더입니다.
 
     !!! note "Termux 동작"
         Bun 내장 `bun upgrade` 명령은 네이티브 Termux에서 작동하지 않습니다. Termux는 glibc 대신 Android의 bionic libc를 사용하므로 `'bun upgrade' is unsupported on systems without ld` 오류로 중단됩니다. Termux에서는 다음과 같이 동작합니다.
@@ -150,15 +158,20 @@ SMART 수동 설치, Linux의 `sudo` 요구 사항, 표시되는 드라이브 �
 
     | 플래그 | 설명 |
     |------|-------------|
-    | *(플래그 없음)* | 일반 시작. Bun이 1.4.5 미만이면 최신 안정 버전으로 자동 업그레이드 |
+    | `-Mode all`(기본값) | 일반 시작. Bun이 1.4.5 미만이면 최신 안정 버전으로 자동 업그레이드 |
     | `-Build` 또는 `-b` | 시작 전에 프런트엔드 재빌드 |
     | `-Mode build-only` | 프런트엔드만 재빌드 |
-    | `-Mode backend-only` | 백엔드만 시작 |
+    | `-Mode backend-only` | 프런트엔드를 다시 빌드하지 않고 백엔드를 시작합니다. 기존 프런트엔드 빌드가 있으면 제공합니다. |
     | `-Mode dev` | 감시 모드 |
     | `-Mode setup` | 설정 마법사 실행 |
     | `-Mode reset-password` | 소유자 계정 비밀번호 초기화 |
-    | `-MigrateST` 또는 `-m` | SillyTavern 마이그레이션 도구 실행 |
+    | `-EditEnv` 또는 `-Mode edit-env` | 편집기에서 [`.env`](../reference/environment-variables.md#find-and-edit-the-file) 열기 |
+    | `-MigrateST`, `-m` 또는 `-Mode migrate-st` | [SillyTavern 마이그레이션](#migrating-from-sillytavern) 도구 실행 |
+    | `-KillPkgs`, `-k` 또는 `-Mode kill-pkgs` | 프런트엔드와 백엔드의 `bun.lock` 파일과 `node_modules` 디렉터리를 삭제합니다. 백엔드 의존성은 즉시, 프런트엔드 의존성은 다음 빌드 때 다시 설치합니다. |
+    | `-InstallDesktop`, `-Desktop` 또는 `-Mode install-desktop` | Lumiverse Desktop을 빌드하고 설치한 뒤 실행 바로가기 만들기 |
+    | `-FrontendPath <path>` | 다른 프런트엔드 소스 디렉터리를 사용합니다. 기본값은 스크립트 옆의 `frontend/` 폴더입니다. |
     | `-NoRunner` | 러너 없이 시작(운영자 패널의 업데이트/재시작/브랜치 전환 제어 비활성화) |
+    | `-SafeTheme` | 테마 복구를 위해 사용자 지정 CSS와 컴포넌트 재정의를 끈 상태로 시작 |
     | `-UpgradeBun` | Bun을 최신 안정 릴리스로 업그레이드한 뒤 계속 |
     | `-UpgradeBunCanary` | Bun을 최신 canary 빌드로 업그레이드한 뒤 계속 |
 

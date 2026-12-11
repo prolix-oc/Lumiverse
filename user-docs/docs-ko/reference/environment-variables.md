@@ -8,7 +8,7 @@ title: 환경 변수(.env)
 
 API 연결, 프리셋, 일반 계정 환경설정은 Lumiverse 설정에서 관리합니다. `-Build`, `--build` 같은 실행기 옵션은 `.env` 항목이 아닌 명령줄 플래그입니다. [시작 스크립트 옵션](../getting-started/installation.md#start-script-options)을 참고하세요.
 
-## 파일 찾기와 편집
+## <a id="find-and-edit-the-file"></a>파일 찾기와 편집
 
 `.env`는 Lumiverse 폴더의 `start.ps1`, `start.sh`, `.env.example` 옆에 있습니다. 그 폴더에서 터미널을 여세요.
 
@@ -106,6 +106,7 @@ Tailscale Serve나 다른 리버스 프록시가 HTTPS를 처리하면 비워 �
 | 변수 | 기본값 | 값과 동작 |
 |----------|---------|---------------------|
 | `LUMIVERSE_SMOL` | 활성화됨 | 실행기의 저메모리 Bun 모드입니다. `false`, `0`, `off`, `no`로 끄며 다른 값은 켜진 상태를 유지합니다. 시작 스크립트나 실행기를 통한 서버 실행에 적용됩니다. |
+| `LUMIVERSE_SPINDLE_PREBUNDLE` | 비활성화됨 | `true` 또는 `1`을 설정하면 백엔드 확장 기능의 하위 프로세스에서 [미리 번들링한 Spindle 런타임](#spindle-runtime-prebundle)을 시험할 수 있습니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKER` | 호환되면 활성화 | 정확히 `false`로 하면 메인 프로세스에서 프롬프트를 조립합니다. 호환되지 않는 확장 기능 훅도 자동 폴백을 일으킬 수 있습니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKERS` | `2` 요청 | 양의 워커 수이며 사용 가능한 CPU 병렬 처리 수로 제한됩니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_IDLE_MS` | `600000`(10분) | 워커 유휴 제한 시간. `30000`–`1800000`(30초~30분)으로 제한됩니다. |
@@ -115,6 +116,18 @@ Tailscale Serve나 다른 리버스 프록시가 HTTPS를 처리하면 비워 �
 | `LUMIVERSE_SQLITE_MMAP_ENABLED` | `false` | 정확히 `true`로 하면 SQLite 메모리 매핑 I/O를 켭니다. 파일시스템/디스크 공간 오류로 프로세스가 충돌할 수 있어 보통 꺼 두세요. |
 | `LUMIVERSE_SQLITE_MMAP_DISABLED` | 미설정 | 이전 방식 강제 종료 스위치입니다. 정확히 `true`이면 mmap 활성화보다 우선합니다. |
 | `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | **설정 → MCP 서버**에서 **최대 도구 호출 라운드**를 비워 두었을 때 적용되는 응답당 인라인 도구 호출 라운드 수입니다. 최소 `1`이며 소수점 이하는 버립니다. |
+
+### <a id="spindle-runtime-prebundle"></a>Spindle 런타임 사전 번들링
+
+`.env`에 다음 줄을 추가하고 Lumiverse를 재시작하세요. Docker Compose를 사용한다면 Lumiverse 서비스의 `environment` 항목에 설정을 추가하고 `docker compose up -d`로 적용하세요.
+
+```dotenv
+LUMIVERSE_SPINDLE_PREBUNDLE=true
+```
+
+각 백엔드 확장 기능은 자체 하위 프로세스에서 공통 Spindle 런타임 번들을 불러옵니다. Lumiverse는 배포본에 포함된 번들이 있으면 사용하고, 소스에서 실행할 때는 백엔드를 실행할 때마다 한 번 빌드합니다. 빌드에 실패하면 기존 TypeScript 진입점을 사용합니다.
+
+백엔드 로그에 `Using the packaged worker runtime bundle` 또는 `Built the worker runtime bundle for this backend session`이 표시되는지 확인하세요. 이 기능은 실험적이며 메모리 절감 효과는 플랫폼과 작업 부하에 따라 달라집니다. 기본 동작으로 돌아가려면 해당 줄을 삭제하거나 값을 `false`로 바꾼 뒤 재시작하세요.
 
 ## 디스크 상태
 

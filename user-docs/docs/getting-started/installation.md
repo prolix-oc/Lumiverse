@@ -132,15 +132,23 @@ The start scripts accept flags to control behavior:
     |------|-------------|
     | *(no flags)* | Start normally; auto-upgrade Bun to latest stable when below 1.4.5 |
     | `-b`, `--build` | Rebuild frontend before starting |
+    | `-a`, `--auto-open` | Open Lumiverse in the default browser on startup |
     | `--build-only` | Rebuild frontend only, don't start |
-    | `--backend-only` | Start backend only, skip frontend |
+    | `--backend-only` | Start the backend without rebuilding the frontend. Serve the existing frontend build if available. |
     | `--dev` | Watch mode (auto-reload on changes) |
     | `--setup` | Run the setup wizard |
     | `--reset-password` | Reset the owner account password |
+    | `--edit-env` | Open [`.env`](../reference/environment-variables.md#find-and-edit-the-file) in your editor |
     | `-m`, `--migrate-st` | Run the [SillyTavern migration](#migrating-from-sillytavern) tool |
+    | `-k`, `--kill-pkgs` | Delete the frontend and backend `bun.lock` files and `node_modules` directories. Reinstall backend dependencies now and frontend dependencies on the next build. |
+    | `--install-desktop` or `--desktop` | Build and install Lumiverse Desktop and create launcher shortcuts |
     | `--no-runner` | Start without the runner (disables Operator Panel update/restart/branch-switch controls) |
+    | `--safe-theme` | Start with custom CSS and component overrides suppressed for theme recovery |
     | `--upgrade-bun` | Upgrade Bun to the latest stable release, then continue |
     | `--upgrade-bun-canary` | Upgrade Bun to the latest canary build, then continue |
+    | `-h`, `--help` | Show launcher usage and exit |
+
+    To use a different frontend source directory, set `FRONTEND_PATH` in your shell before running `start.sh`. The default is the `frontend/` folder beside the script.
 
     !!! note "Termux behavior"
         Bun's built-in `bun upgrade` command does not work on native Termux — it aborts with `'bun upgrade' is unsupported on systems without ld` because Termux uses Android's bionic libc, not glibc. On Termux:
@@ -153,15 +161,20 @@ The start scripts accept flags to control behavior:
 
     | Flag | Description |
     |------|-------------|
-    | *(no flags)* | Start normally; auto-upgrade Bun to latest stable when below 1.4.5 |
+    | `-Mode all` (default) | Start normally. Auto-upgrade Bun to the latest stable release when below 1.4.5. |
     | `-Build` or `-b` | Rebuild frontend before starting |
     | `-Mode build-only` | Rebuild frontend only |
-    | `-Mode backend-only` | Start backend only |
+    | `-Mode backend-only` | Start the backend without rebuilding the frontend. Serve the existing frontend build if available. |
     | `-Mode dev` | Watch mode |
     | `-Mode setup` | Run the setup wizard |
     | `-Mode reset-password` | Reset the owner account password |
-    | `-MigrateST` or `-m` | Run the SillyTavern migration tool |
+    | `-EditEnv` or `-Mode edit-env` | Open [`.env`](../reference/environment-variables.md#find-and-edit-the-file) in your editor |
+    | `-MigrateST`, `-m`, or `-Mode migrate-st` | Run the [SillyTavern migration](#migrating-from-sillytavern) tool |
+    | `-KillPkgs`, `-k`, or `-Mode kill-pkgs` | Delete the frontend and backend `bun.lock` files and `node_modules` directories. Reinstall backend dependencies now and frontend dependencies on the next build. |
+    | `-InstallDesktop`, `-Desktop`, or `-Mode install-desktop` | Build and install Lumiverse Desktop and create launcher shortcuts |
+    | `-FrontendPath <path>` | Use a different frontend source directory. The default is the `frontend/` folder beside the script. |
     | `-NoRunner` | Start without the runner (disables Operator Panel update/restart/branch-switch controls) |
+    | `-SafeTheme` | Start with custom CSS and component overrides suppressed for theme recovery |
     | `-UpgradeBun` | Upgrade Bun to the latest stable release, then continue |
     | `-UpgradeBunCanary` | Upgrade Bun to the latest canary build, then continue |
 

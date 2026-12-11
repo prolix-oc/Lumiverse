@@ -108,6 +108,7 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 | Variable | Default | Values and behavior |
 |----------|---------|---------------------|
 | `LUMIVERSE_SMOL` | Enabled | Launcher's lower-memory Bun mode. Set `false`, `0`, `off`, or `no` to disable; other values keep it enabled. Applies to server launches through the start scripts or runner. |
+| `LUMIVERSE_SPINDLE_PREBUNDLE` | Disabled | Set `true` or `1` to try the [prebundled Spindle runtime](#spindle-runtime-prebundle) in backend extension subprocesses. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKER` | Enabled when compatible | Set exactly `false` to assemble prompts in the main process. Incompatible extension hooks can also cause an automatic fallback. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKERS` | Requests `2` | Positive worker count, capped by available CPU parallelism. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_IDLE_MS` | `600000` (10 minutes) | Worker idle timeout, clamped to `30000`–`1800000` (30 seconds–30 minutes). |
@@ -117,6 +118,18 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 | `LUMIVERSE_SQLITE_MMAP_ENABLED` | `false` | Set exactly `true` to opt into SQLite memory-mapped I/O. Normally leave disabled: filesystem or disk-space failures can crash the process. |
 | `LUMIVERSE_SQLITE_MMAP_DISABLED` | Unset | Legacy kill switch: exactly `true` overrides the mmap opt-in. |
 | `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | Default rounds of inline tool execution per reply when the account leaves **Max tool rounds** blank in **Settings → MCP Servers**. Accepts a number of at least `1`, rounded down. |
+
+### Spindle runtime prebundle
+
+Add the following line to `.env` and restart Lumiverse. With Docker Compose, pass the setting through the Lumiverse service's `environment` entries and apply it with `docker compose up -d`.
+
+```dotenv
+LUMIVERSE_SPINDLE_PREBUNDLE=true
+```
+
+Each backend extension loads the shared Spindle runtime bundle in its own subprocess. Lumiverse uses the packaged bundle when available or builds it once per backend session from a source checkout. If the build fails, Lumiverse uses the TypeScript entry.
+
+Look for `Using the packaged worker runtime bundle` or `Built the worker runtime bundle for this backend session` in the backend log. This is experimental, and memory savings vary by platform and workload. To return to the default, remove the entry or set it to `false`, then restart.
 
 ## Disk health
 
