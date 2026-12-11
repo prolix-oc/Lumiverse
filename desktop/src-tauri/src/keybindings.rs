@@ -518,7 +518,7 @@ pub fn desktop_keybindings_show(app: AppHandle, window: WebviewWindow) -> Result
     if let Some(window) = app.get_webview_window("keybindings") {
         return window.set_focus().map_err(|e| e.to_string());
     }
-    tauri::WebviewWindowBuilder::new(
+    crate::profile::webview_window_builder(
         &app,
         "keybindings",
         tauri::WebviewUrl::App("keybindings.html".into()),

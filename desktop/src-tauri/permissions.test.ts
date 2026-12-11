@@ -196,7 +196,7 @@ describe("capability origins", () => {
     const frontend = readSource("frontend.rs");
     const labels: string[] = [];
     for (const m of frontend.matchAll(
-      /WebviewWindowBuilder::new\(\s*&app,\s*([^,]+?),\s*WebviewUrl::App/g,
+      /(?:WebviewWindowBuilder::new|webview_window_builder)\(\s*&app,\s*([^,]+?),\s*WebviewUrl::App/g,
     )) {
       const constName = m[1].trim().replace(/^&/, "");
       // Resolve `const FOO: &str = "bar";` to its literal.

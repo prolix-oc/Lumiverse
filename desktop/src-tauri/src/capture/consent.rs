@@ -160,6 +160,7 @@ impl Context {
         })
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn remember(&self, source: String) {
         if !self.can_remember || source.is_empty() || source.len() > 4096 {
             return;
@@ -184,6 +185,7 @@ impl Context {
         };
     }
 
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn invalidate(&self) {
         let state = self.app.state::<super::DesktopCaptureState>();
         if let Ok(mut store) = state.consent.lock() {

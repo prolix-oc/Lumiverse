@@ -1,4 +1,5 @@
 //! Owns the packaged server. Configuration crosses private stdio, never HTTP.
+use crate::profile::{configure_webview, webview_window_builder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -6,7 +7,7 @@ use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindow};
 use tokio::sync::oneshot;
 
 const SETUP_WINDOW: &str = "server-setup";
@@ -120,7 +121,7 @@ fn show_setup(app: AppHandle) -> tauri::Result<()> {
     {
         let _ = app.set_dock_visibility(true);
     }
-    let window = crate::profile::configure_webview(WebviewWindowBuilder::new(
+    let window = configure_webview(webview_window_builder(
         &app,
         SETUP_WINDOW,
         WebviewUrl::App("server-setup.html".into()),
@@ -585,15 +586,31 @@ pub fn force_stop<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
 mod tests {
     use super::*;
 
+    // Tauri embeds the application manifest in the tray executable. The MSVC
+    // test harness needs its own Common Controls v6 dependency for TaskDialogIndirect.
+    #[cfg(target_env = "msvc")]
+    #[used]
+    #[unsafe(link_section = ".drectve")]
+    static TEST_COMMON_CONTROLS_MANIFEST: [u8; 167] =
+        *b" \"/manifestdependency:type='win32' name='Microsoft.Windows.Common-Controls' \
+            version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'\"";
+
     /// Run separately: WebView2 needs a Windows desktop, and a deadlocked
     /// native event loop must fail the process instead of hanging the suite.
     #[test]
     #[ignore = "requires native Windows WebView2; run explicitly in desktop CI"]
     fn first_run_setup_keeps_windows_event_loop_responsive() {
         let mut context = tauri::generate_context!();
-        // Use real packaged setup assets without booting the tray or touching
-        // an installed user's settings, server, or WebView profile.
-        context.config_mut().app.windows.clear();
+        // Start the configured hidden tray WebView first to reproduce the
+        // shared WebView2 environment. A blank URL avoids running tray startup.
+        let tray = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+            .expect("configured tray window");
+        tray.url = WebviewUrl::External("about:blank".parse().unwrap());
         context.config_mut().build.dev_url = None;
         context.config_mut().identifier =
             format!("chat.lumiverse.tray.setup-test.{}", uuid::Uuid::new_v4());
@@ -611,6 +628,7 @@ mod tests {
             .manage(BundledServerState::default())
             .on_page_load(move |window, payload| {
                 if window.label() == SETUP_WINDOW
+                    && payload.url().path() == "/server-setup.html"
                     && matches!(payload.event(), tauri::webview::PageLoadEvent::Finished)
                 {
                     let _ = loaded.send(());
@@ -619,6 +637,8 @@ mod tests {
             .setup(move |app| {
                 let handle = app.handle().clone();
                 std::thread::spawn(move || {
+                    let tray = handle.get_webview_window("main").expect("tray WebView");
+                    assert!(!tray.is_visible().expect("read tray visibility"));
                     // Match the authenticated setup frame from the bundled
                     // server's background stdout reader.
                     assert!(handle_frame(
