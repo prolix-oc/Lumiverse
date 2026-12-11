@@ -166,6 +166,25 @@ and for installing a mobile PWA; see [Connect to a remote instance](#connect-to-
 Turning this toggle off limits direct connections to this computer; a separately
 configured reverse proxy or Tailscale Serve can still forward to its local port.
 
+### Built-in server environment
+
+Select **Open Lumiverse Data Folder** from the tray and open `server.env` in a
+text editor. Desktop creates a commented template if the file is missing.
+Save your changes, then use **Stop Server** and **Start Server** to apply them.
+
+```dotenv
+LUMIVERSE_SPINDLE_PREBUNDLE=true
+BUN_OPTIONS=--smol
+```
+
+The first setting enables the experimental Spindle prebundle. The second adds
+Bun's smaller heap mode to extension subprocesses. The main backend already
+uses smol mode by default. To disable it, set `LUMIVERSE_SMOL=false` and remove
+`--smol` from `BUN_OPTIONS`.
+
+Variables already set when Desktop launches take precedence. Desktop's saved
+data folder, port, and network access settings still control the launcher.
+
 ## Linux graphics and browser troubleshooting
 
 Use **Browser → Linux Graphics & Diagnostics…** to choose a backend/rendering

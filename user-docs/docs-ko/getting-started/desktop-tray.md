@@ -90,6 +90,19 @@ LUMIVERSE_TLS_KEY_FILE=/etc/lumiverse/tls/privkey.pem
 
 원격 접근을 켠 상태에서 같은 네트워크의 다른 기기로 `http://<this-computer-LAN-IP>:7860`을 여세요. 포트는 서버에 맞게 바꿉니다. 요청이 나오면 호스트 방화벽의 수신 연결을 허용하세요. 감지된 LAN IP는 이미 신뢰되지만 사용자 지정 주소는 **설정 → 운영자 → 신뢰할 수 있는 호스트 이름**에 정확한 원본 주소를 추가하고 재시작해야 합니다. 운영자 패널의 **원격 모드**는 원본 제한을 변경하는 기능으로 이 리스너 설정과 별개입니다. 다른 Lumiverse Desktop 클라이언트 연결과 모바일 PWA 설치에는 HTTPS가 필요합니다. [원격 인스턴스 연결](#connect-to-a-remote-instance)을 참조하세요. 이 토글을 끄면 직접 연결은 현재 기기로 제한되지만 별도로 설정한 리버스 프록시나 Tailscale Serve는 여전히 로컬 포트로 전달할 수 있습니다.
 
+### <a id="built-in-server-environment"></a>내장 서버 환경 변수
+
+트레이에서 **Lumiverse 데이터 폴더 열기**를 선택한 뒤 텍스트 편집기로 `server.env`를 여세요. 파일이 없으면 Desktop이 주석이 달린 예시 파일을 만듭니다. 변경 사항을 저장한 다음 **서버 중지**와 **서버 시작**을 차례로 선택하면 적용됩니다.
+
+```dotenv
+LUMIVERSE_SPINDLE_PREBUNDLE=true
+BUN_OPTIONS=--smol
+```
+
+첫 번째 설정은 실험적인 Spindle 사전 번들링을 켭니다. 두 번째 설정은 확장 기능의 하위 프로세스에도 Bun의 작은 힙 모드를 적용합니다. 메인 백엔드는 기본으로 smol 모드를 사용합니다. 이 모드를 끄려면 `LUMIVERSE_SMOL=false`를 설정하고 `BUN_OPTIONS`에서 `--smol`을 제거하세요.
+
+Desktop을 실행할 때 이미 설정된 환경 변수가 우선합니다. 데이터 폴더, 포트, 원격 접근은 Desktop에 저장된 설정을 따릅니다.
+
 ## Linux 그래픽과 브라우저 문제 해결
 
 **브라우저 → Linux 그래픽 및 진단…**에서 백엔드/렌더링 모드를 선택하거나 불투명 진단 창을 만들거나 민감 정보를 가린 런타임 보고서를 복사합니다. 변경은 Desktop을 종료했다 다시 열면 적용됩니다. 명시적인 실행 환경 값이 저장된 선택보다 우선합니다.

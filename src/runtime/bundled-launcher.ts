@@ -32,6 +32,18 @@ No system Bun, Node.js, Git checkout, or package installation is needed to serve
 Git-based extensions, MCP programs, and SMART monitoring use external tools.
 `;
 
+function readDesktopServerEnv(dataDir: string): Record<string, string | undefined> {
+  const path = join(dataDir, "server.env");
+  try {
+    return Object.fromEntries(Object.entries(parseEnv(readFileSync(path, "utf8")))
+      .map(([name, value]) => [process.platform === "win32" ? name.toUpperCase() : name, value] as const)
+      .filter(([name]) => !(name in process.env)));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return {};
+    throw new Error(`Could not load the built-in server environment from ${path}: ${error}`);
+  }
+}
+
 export async function runBundledServer(archive: string, manifest: ServerBundleManifest): Promise<void> {
   const options = parseBundleOptions(process.argv.slice(2));
   if (options.command === "help") { console.log(USAGE); return; }
@@ -137,16 +149,21 @@ export async function runBundledServer(archive: string, manifest: ServerBundleMa
     if (options.command === "check") checkData = mkdtempSync(join(root, ".check-"));
     const dataDir = checkData || settings.dataDir;
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+    // Use the final data folder after setup. Keep launcher settings and the
+    // private Desktop channel in the parent environment.
+    const desktopServerEnv = desktop ? readDesktopServerEnv(dataDir) : {};
+    const runtimeVariable = (name: string) => process.env[name] ?? desktopServerEnv[name];
     readyToken = randomBytes(32).toString("hex");
     const childEnv: Record<string, string | undefined> = {
+      ...desktopServerEnv,
       ...process.env,
       NODE_ENV: "production",
-      BUN_OPTIONS: `${process.env.BUN_OPTIONS || ""} --no-env-file`,
-      PATH: [join(root, "bin"), process.env.PATH, join(root, "compat")].filter(Boolean).join(delimiter),
+      BUN_OPTIONS: `${runtimeVariable("BUN_OPTIONS") || ""} --no-env-file`,
+      PATH: [join(root, "bin"), runtimeVariable("PATH"), join(root, "compat")].filter(Boolean).join(delimiter),
       DATA_DIR: dataDir,
       PORT: String(settings.port),
       LUMIVERSE_HOST: settings.host,
-      FRONTEND_DIR: process.env.FRONTEND_DIR || join(root, "app", "frontend", "dist"),
+      FRONTEND_DIR: runtimeVariable("FRONTEND_DIR") || join(root, "app", "frontend", "dist"),
       LUMIVERSE_BUNDLE_ID: manifest.payloadSha256,
       LUMIVERSE_BUNDLE_BRANCH: manifest.branch,
       LUMIVERSE_BUNDLE_COMMIT: manifest.commit,
@@ -163,11 +180,11 @@ export async function runBundledServer(archive: string, manifest: ServerBundleMa
       : options.command === "reset-password" ? "scripts/reset-password.ts" : "src/index.ts";
     let ready = false;
     const browserHost = ["::", "0.0.0.0"].includes(settings.host) ? "127.0.0.1" : settings.host.includes(":") ? `[${settings.host}]` : settings.host;
-    const browserUrl = `${process.env.LUMIVERSE_TLS_CERT_FILE || process.env.LUMIVERSE_TLS_CONFIG_FILE ? "https" : "http"}://${browserHost}:${settings.port}/`;
+    const browserUrl = `${runtimeVariable("LUMIVERSE_TLS_CERT_FILE") || runtimeVariable("LUMIVERSE_TLS_CONFIG_FILE") ? "https" : "http"}://${browserHost}:${settings.port}/`;
     console.log("[bundle] Starting backend...");
     child = spawnBundleBackend({
       cmd: [join(root, "bin", process.platform === "win32" ? "bun.exe" : "bun"),
-        ...(["false", "0"].includes(process.env.LUMIVERSE_SMOL || "") ? [] : ["--smol"]), join(root, "app", entry)],
+        ...(["false", "0"].includes(runtimeVariable("LUMIVERSE_SMOL") || "") ? [] : ["--smol"]), join(root, "app", entry)],
       env: childEnv, desktop: Boolean(desktop), serve: options.command === "serve",
       onMessage(value) {
         const message = value as { type?: string; token?: string } | null;
@@ -195,6 +212,9 @@ export async function runBundledServer(archive: string, manifest: ServerBundleMa
       await Bun.sleep(2000);
     }
     process.exitCode = startupFailure ? 1 : exitCode;
+  } catch (error) {
+    desktop?.failed(error instanceof Error ? error.message : String(error));
+    throw error;
   } finally {
     clearTimeout(startupTimer);
     child?.close();

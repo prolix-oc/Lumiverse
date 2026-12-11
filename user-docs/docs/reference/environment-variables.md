@@ -10,6 +10,8 @@ API connections, presets, and normal account preferences belong in Lumiverse's s
 
 ## Find and edit the file
 
+With Desktop's built-in server, edit [`server.env` in the data folder](../getting-started/desktop-tray.md#built-in-server-environment).
+
 Your `.env` is in the Lumiverse folder, beside `start.ps1`, `start.sh`, and `.env.example`. Open a terminal in that folder:
 
 === "Windows"
@@ -107,8 +109,9 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 
 | Variable | Default | Values and behavior |
 |----------|---------|---------------------|
-| `LUMIVERSE_SMOL` | Enabled | Launcher's lower-memory Bun mode. Set `false`, `0`, `off`, or `no` to disable; other values keep it enabled. Applies to server launches through the start scripts or runner. |
+| `LUMIVERSE_SMOL` | Enabled | Lower-memory mode for the main backend. Set `false` or `0` to disable it. Source launchers also accept `off` and `no`. |
 | `LUMIVERSE_SPINDLE_PREBUNDLE` | Disabled | Set `true` or `1` to try the [prebundled Spindle runtime](#spindle-runtime-prebundle) in backend extension subprocesses. |
+| `BUN_OPTIONS` | Unset | Extra Bun runtime flags. Use `--smol` to also enable smaller heaps for Bun extension subprocesses. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKER` | Enabled when compatible | Set exactly `false` to assemble prompts in the main process. Incompatible extension hooks can also cause an automatic fallback. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKERS` | Requests `2` | Positive worker count, capped by available CPU parallelism. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_IDLE_MS` | `600000` (10 minutes) | Worker idle timeout, clamped to `30000`–`1800000` (30 seconds–30 minutes). |
@@ -121,7 +124,7 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 
 ### Spindle runtime prebundle
 
-Add the following line to `.env` and restart Lumiverse. With Docker Compose, pass the setting through the Lumiverse service's `environment` entries and apply it with `docker compose up -d`.
+Add the following line to the checkout's `.env` or Desktop's `server.env`, then restart the server. With Docker Compose, pass the setting through the Lumiverse service's `environment` entries and apply it with `docker compose up -d`.
 
 ```dotenv
 LUMIVERSE_SPINDLE_PREBUNDLE=true

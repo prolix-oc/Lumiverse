@@ -105,8 +105,9 @@ Tailscale Serve나 다른 리버스 프록시가 HTTPS를 처리하면 비워 �
 
 | 변수 | 기본값 | 값과 동작 |
 |----------|---------|---------------------|
-| `LUMIVERSE_SMOL` | 활성화됨 | 실행기의 저메모리 Bun 모드입니다. `false`, `0`, `off`, `no`로 끄며 다른 값은 켜진 상태를 유지합니다. 시작 스크립트나 실행기를 통한 서버 실행에 적용됩니다. |
+| `LUMIVERSE_SMOL` | 활성화됨 | 메인 백엔드의 저메모리 모드입니다. `false`나 `0`으로 끌 수 있습니다. 소스 설치 실행기는 `off`와 `no`도 지원합니다. |
 | `LUMIVERSE_SPINDLE_PREBUNDLE` | 비활성화됨 | `true` 또는 `1`을 설정하면 백엔드 확장 기능의 하위 프로세스에서 [미리 번들링한 Spindle 런타임](#spindle-runtime-prebundle)을 시험할 수 있습니다. |
+| `BUN_OPTIONS` | 미설정 | 추가 Bun 실행 옵션입니다. `--smol`을 지정하면 확장 기능의 Bun 하위 프로세스에도 작은 힙 모드를 적용합니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKER` | 호환되면 활성화 | 정확히 `false`로 하면 메인 프로세스에서 프롬프트를 조립합니다. 호환되지 않는 확장 기능 훅도 자동 폴백을 일으킬 수 있습니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKERS` | `2` 요청 | 양의 워커 수이며 사용 가능한 CPU 병렬 처리 수로 제한됩니다. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_IDLE_MS` | `600000`(10분) | 워커 유휴 제한 시간. `30000`–`1800000`(30초~30분)으로 제한됩니다. |
@@ -119,7 +120,7 @@ Tailscale Serve나 다른 리버스 프록시가 HTTPS를 처리하면 비워 �
 
 ### <a id="spindle-runtime-prebundle"></a>Spindle 런타임 사전 번들링
 
-`.env`에 다음 줄을 추가하고 Lumiverse를 재시작하세요. Docker Compose를 사용한다면 Lumiverse 서비스의 `environment` 항목에 설정을 추가하고 `docker compose up -d`로 적용하세요.
+체크아웃의 `.env` 또는 [Desktop 내장 서버의 `server.env`](../getting-started/desktop-tray.md#built-in-server-environment)에 다음 줄을 추가하고 서버를 재시작하세요. Docker Compose를 사용한다면 Lumiverse 서비스의 `environment` 항목에 설정을 추가하고 `docker compose up -d`로 적용하세요.
 
 ```dotenv
 LUMIVERSE_SPINDLE_PREBUNDLE=true

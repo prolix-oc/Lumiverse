@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultBundleDirectories, parseBundleOptions, validateSettings, type ServerBundleManifest } from "../src/runtime/bundle";
@@ -109,6 +109,71 @@ describe("server bundle runtime", () => {
     expect(await query(["--data-dir", "cli-data"], { DATA_DIR: "environment-data" })).toBe(join(base, "cli-data"));
     expect(readFileSync(join(config, "server.json"), "utf8")).toBe(saved);
     expect(existsSync(selected)).toBe(false);
+  });
+
+  test("loads the built-in server environment from the selected data folder on each start", async () => {
+    const base = realpathSync(directory());
+    const dataDir = join(base, "Selected data Δ");
+    const config = join(base, "config");
+    const cache = join(base, "cache");
+    const launcher = join(base, "launcher.ts");
+    const manifest: ServerBundleManifest = { format: 1, version: "test", bunVersion: Bun.version,
+      platform: process.platform, arch: process.arch, branch: "staging", commit: "test",
+      payloadSha256: "0".repeat(64), executableFiles: [], requiredFiles: ["src/index.ts"], ffmpeg: false };
+    const root = join(cache, "server", manifest.payloadSha256);
+    for (const path of [dataDir, config, join(root, "app", "src"), join(root, "bin"), join(root, "compat")]) {
+      mkdirSync(path, { recursive: true });
+    }
+    writeFileSync(join(dataDir, "owner.credentials"), "fixture owner");
+    writeFileSync(join(config, "server.json"), JSON.stringify({ format: 1, dataDir, port: 17860, host: "127.0.0.1" }));
+    writeFileSync(join(root, ".complete"), manifest.payloadSha256);
+    copyFileSync(process.execPath, join(root, "bin", process.platform === "win32" ? "bun.exe" : "bun"));
+    writeFileSync(join(root, "compat", process.platform === "win32" ? "node.exe" : "node"), "fixture");
+    writeFileSync(join(root, "app", "src", "index.ts"), `
+      console.log("backend-env " + JSON.stringify({
+        prebundle: process.env.LUMIVERSE_SPINDLE_PREBUNDLE ?? null,
+        smol: process.execArgv.includes("--smol"),
+        dataDir: process.env.DATA_DIR,
+        port: process.env.PORT,
+        host: process.env.LUMIVERSE_HOST,
+      }));
+      process.exit(0);
+    `);
+    writeFileSync(launcher, `import { runBundledServer } from ${JSON.stringify(resolve(import.meta.dir, "../src/runtime/bundled-launcher.ts"))};\nawait runBundledServer("missing-archive", ${JSON.stringify(manifest)});\n`);
+
+    const env: NodeJS.ProcessEnv = { ...process.env, LUMIVERSE_DESKTOP_CHANNEL_TOKEN: "desktop-env-regression-token" };
+    for (const key of ["DATA_DIR", "PORT", "LUMIVERSE_HOST", "BUN_OPTIONS", "LUMIVERSE_SMOL", "LUMIVERSE_SPINDLE_PREBUNDLE"]) {
+      delete env[key];
+    }
+    const run = async (desktop: boolean, overrides: Record<string, string> = {}) => {
+      const child = Bun.spawn([process.execPath, "--no-env-file", launcher, "--no-open",
+        "--config-dir", config, "--cache-dir", cache, ...(desktop ? ["--desktop"] : [])],
+      { cwd: base, env: { ...env, ...overrides }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+      const timeout = setTimeout(() => child.kill(), 5_000);
+      try {
+        const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        expect(stderr).toBe("");
+        expect(exitCode).toBe(0);
+        const marker = "backend-env ";
+        const line = stdout.split("\n").find((value) => value.startsWith(marker));
+        expect(line).toBeDefined();
+        return JSON.parse(line!.slice(marker.length));
+      } finally {
+        clearTimeout(timeout);
+      }
+    };
+
+    const baseline = { prebundle: null, smol: true, dataDir, port: "17860", host: "127.0.0.1" };
+    expect(await run(true)).toEqual(baseline);
+    const file = join(dataDir, "server.env");
+    const contents = "\ufeffLUMIVERSE_SPINDLE_PREBUNDLE=true\r\nLUMIVERSE_SMOL=false\r\nDATA_DIR=elsewhere\r\nPORT=1\r\nLUMIVERSE_HOST=::\r\n";
+    writeFileSync(file, contents);
+    expect(await run(true)).toEqual({ ...baseline, prebundle: "true", smol: false });
+    writeFileSync(file, contents + "BUN_OPTIONS=--smol\r\n");
+    expect(await run(true)).toEqual({ ...baseline, prebundle: "true" });
+    expect(await run(true, { LUMIVERSE_SPINDLE_PREBUNDLE: "false", BUN_OPTIONS: "" }))
+      .toEqual({ ...baseline, prebundle: "false", smol: false });
+    expect(await run(false)).toEqual(baseline);
   });
 
   test("changes saved network access without extracting a runtime or touching an existing account", async () => {

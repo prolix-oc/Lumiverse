@@ -1,13 +1,41 @@
-//! Open the selected local server's storage without starting or configuring it.
-use std::path::PathBuf;
+//! Open the selected local server's storage without starting it.
+use std::fs::OpenOptions;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tauri::{AppHandle, WebviewWindow};
+
+const SERVER_ENV_TEMPLATE: &str = "\
+# Runtime settings for Lumiverse Desktop's built-in server.\n\
+# Uncomment a setting, save this file, then stop and start the server from the tray.\n\
+# Values already set in the tray's launch environment take precedence.\n\n\
+# Try the experimental Spindle prebundle for backend extension subprocesses.\n\
+# LUMIVERSE_SPINDLE_PREBUNDLE=true\n\n\
+# Use Bun's smaller heap mode in Bun extension subprocesses.\n\
+# BUN_OPTIONS=--smol\n\n\
+# The main backend uses smol mode by default. Uncomment this to turn it off.\n\
+# LUMIVERSE_SMOL=false\n";
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LocalServerSource {
     Bundled,
     Checkout,
+}
+
+fn create_server_env_template(data_dir: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(data_dir.join("server.env")) {
+        Ok(mut file) => file.write_all(SERVER_ENV_TEMPLATE.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn checkout_command(repo_dir: &str, bun_path: &str) -> Result<Command, String> {
@@ -62,6 +90,7 @@ pub async fn open_lumiverse_data_folder(
     }
     let launch_app = app.clone();
     let path = tauri::async_runtime::spawn_blocking(move || {
+        let bundled = matches!(&source, LocalServerSource::Bundled);
         let command = match source {
             LocalServerSource::Bundled => {
                 let mut command = crate::bundled_server::command(&app)?;
@@ -78,10 +107,13 @@ pub async fn open_lumiverse_data_folder(
             )?,
         };
         let path = read_data_directory(command)?;
-        // A fresh instance has no data yet. Create only the empty directory so
-        // users can copy their old instance before the first server start.
         std::fs::create_dir_all(&path)
             .map_err(|error| format!("Could not access the Lumiverse data folder: {error}"))?;
+        if bundled {
+            if let Err(error) = create_server_env_template(&path) {
+                eprintln!("[desktop] Could not create server.env: {error}");
+            }
+        }
         Ok::<_, String>(path)
     })
     .await
@@ -121,6 +153,22 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn prepares_the_server_env_template_without_overwriting_user_settings() {
+        let checkout = Checkout::new();
+        let path = checkout.0.join("server.env");
+        create_server_env_template(&checkout.0).unwrap();
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("# LUMIVERSE_SPINDLE_PREBUNDLE=true"));
+        std::fs::write(&path, "LUMIVERSE_SPINDLE_PREBUNDLE=true\n").unwrap();
+        create_server_env_template(&checkout.0).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(path).unwrap(),
+            "LUMIVERSE_SPINDLE_PREBUNDLE=true\n"
+        );
     }
 
     #[test]
