@@ -1525,7 +1525,7 @@ export default function OperatorPanel() {
   const currentBranch = status?.branch ?? 'unknown'
   const otherBranch = currentBranch === 'main' ? 'staging' : 'main'
   const latestCommitsUrl = `${LUMIVERSE_COMMITS_URL}/${encodeURIComponent(currentBranch)}`
-  const mmapSupported = dbStatus?.effectiveTuning.mmapSource !== 'disabled'
+  const mmapAvailable = dbStatus?.effectiveTuning.mmapSource !== 'disabled'
   const dbStats = dbStatus?.stats
   const effectiveTuning = dbStatus?.effectiveTuning
   const autoMaintenance = dbStatus?.automaticMaintenance
@@ -2359,8 +2359,8 @@ export default function OperatorPanel() {
                 min={0}
                 step={16}
                 className={styles.fieldInput}
-                placeholder={mmapSupported ? t('operator.mmapAuto') : t('operator.mmapDisabledWindows')}
-                disabled={!mmapSupported}
+                placeholder={mmapAvailable ? t('operator.mmapAuto') : t('operator.placeholderDisabled')}
+                disabled={!mmapAvailable}
                 value={dbTuning.mmapSizeBytes == null ? null : Math.round(dbTuning.mmapSizeBytes / (1024 * 1024))}
                 integer
                 allowEmpty

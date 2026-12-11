@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { DatabaseExecutor, executeDatabaseOperation, getDatabaseExecutionStatus, startDatabaseExecution, stopDatabaseExecution } from "./execution";
 import { closeDatabase, initDatabase } from "./connection";
 import { formatCheckpointDiagnostics } from "./checkpoint-diagnostics";
+import { env } from "../env";
 
 let directory: string;
 let path: string;
@@ -32,6 +33,42 @@ afterEach(async () => {
 });
 
 describe("supervised SQLite execution", () => {
+  test.skipIf(process.platform === "win32")("Operator reports and applies server mmap while the executor stays unmapped", async () => {
+    const { operatorService } = await import("../services/operator.service");
+    const previousMmapEnabled = env.sqliteMmapEnabled;
+    const previousMmapOptIn = process.env.LUMIVERSE_SQLITE_MMAP_ENABLED;
+    const previousMmapOptOut = process.env.LUMIVERSE_SQLITE_MMAP_DISABLED;
+    const mib = 1024 * 1024;
+    env.sqliteMmapEnabled = true;
+    process.env.LUMIVERSE_SQLITE_MMAP_ENABLED = "true";
+    delete process.env.LUMIVERSE_SQLITE_MMAP_DISABLED;
+    try {
+      const main = initDatabase(path);
+      main.run("CREATE TABLE settings (key TEXT, value TEXT, user_id TEXT, updated_at INTEGER, PRIMARY KEY (key, user_id))");
+
+      const status = await operatorService.getDatabaseStatus("owner");
+      expect(status.stats.mmapSize).toBe(256 * mib);
+      expect(status.effectiveTuning.mmapSource).toBe("auto");
+
+      main.query("INSERT INTO settings VALUES ('databaseTuning', ?, 'owner', 0)")
+        .run(JSON.stringify({ mmapSizeBytes: 128 * mib }));
+      const maintenance = await operatorService.maintainDatabase("owner", { optimize: false, refreshTuning: true });
+      expect(maintenance.statsBefore.mmapSize).toBe(256 * mib);
+      expect(maintenance.statsAfter.mmapSize).toBe(128 * mib);
+      expect(maintenance.tuning).toMatchObject({ mmapSizeBytes: 128 * mib, mmapSource: "settings" });
+      expect(await executeDatabaseOperation({ kind: "read", statement: { sql: "PRAGMA mmap_size", mode: "get" } }))
+        .toEqual({ mmap_size: 0 });
+      expect((await operatorService.getDatabaseStatus("owner")).stats.mmapSize).toBe(128 * mib);
+    } finally {
+      await stopDatabaseExecution();
+      closeDatabase();
+      env.sqliteMmapEnabled = previousMmapEnabled;
+      if (previousMmapOptIn === undefined) delete process.env.LUMIVERSE_SQLITE_MMAP_ENABLED;
+      else process.env.LUMIVERSE_SQLITE_MMAP_ENABLED = previousMmapOptIn;
+      if (previousMmapOptOut !== undefined) process.env.LUMIVERSE_SQLITE_MMAP_DISABLED = previousMmapOptOut;
+    }
+  });
+
   test("runtime keeps the legacy lock budget while the subprocess uses short waits", async () => {
     const main = initDatabase(path);
     try {

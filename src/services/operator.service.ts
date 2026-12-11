@@ -9,7 +9,9 @@ import { getDatabasePath, getDb } from "../db/connection";
 import {
   getDatabaseMaintenanceSettingKey,
   getDatabaseMaintenanceStateSettingKey,
+  getDatabaseMmapSize,
   getDatabaseTuningSettingKey,
+  resolveDatabaseMmapTuning,
   type WalCheckpointMode,
 } from "../db/maintenance";
 import { executeDatabaseOperation, getDatabaseExecutionStatus, runDatabaseMaintenanceAsync } from "../db/execution";
@@ -187,7 +189,13 @@ class OperatorService {
     const db = getDb();
     const dbPath = getDatabasePath();
     const snapshot = await executeDatabaseOperation<DatabaseSnapshot>({ kind: "snapshot", userId });
-    const { stats, configuredSettings, maintenanceSettings, maintenanceState, effectiveTuning } = snapshot;
+    const { configuredSettings, maintenanceSettings, maintenanceState } = snapshot;
+    // mmap is connection-local. The executor's guard applies to its own connection.
+    const stats = { ...snapshot.stats, mmapSize: getDatabaseMmapSize(db) };
+    const effectiveTuning = {
+      ...snapshot.effectiveTuning,
+      ...resolveDatabaseMmapTuning(stats, db, configuredSettings),
+    };
     const automaticMaintenance = await getAutomaticDatabaseMaintenanceStatus(db, userId, dbPath, this.busy, snapshot);
 
     return {
@@ -220,7 +228,9 @@ class OperatorService {
     }
   ) {
     return this.runOperation("database-maintenance", async () => {
-      return runDatabaseMaintenanceAsync({
+      const db = getDb();
+      const mmapSizeBefore = getDatabaseMmapSize(db);
+      const result = await runDatabaseMaintenanceAsync({
         userId,
         optimize: options.optimize,
         analyze: options.analyze,
@@ -228,6 +238,17 @@ class OperatorService {
         refreshTuning: options.refreshTuning,
         checkpointMode: options.checkpointMode,
       });
+      const tuning = result.tuning && {
+        ...result.tuning,
+        ...resolveDatabaseMmapTuning(result.statsAfter, db, result.tuning.settings),
+      };
+      if (tuning) db.run(`PRAGMA mmap_size = ${tuning.mmapSizeBytes}`);
+      return {
+        ...result,
+        tuning,
+        statsBefore: { ...result.statsBefore, mmapSize: mmapSizeBefore },
+        statsAfter: { ...result.statsAfter, mmapSize: getDatabaseMmapSize(db) },
+      };
     });
   }
 
