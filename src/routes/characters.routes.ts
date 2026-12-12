@@ -49,6 +49,8 @@ import type { Character, CharacterLibraryScope, CreateCharacterInput, UpdateChar
 
 const app = new Hono();
 const PERSPECTIVE_LAYERS = new Set<svc.PerspectiveLayerKind>(["background", "framing", "subject"]);
+// Per-file cap for the avatar upload parts (`avatar` crop + `original_avatar`).
+const MAX_AVATAR_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 function parseLibraryScope(raw: unknown): CharacterLibraryScope | null {
   try { return svc.normalizeCharacterLibraryScope(raw); } catch { return null; }
 }
@@ -1125,6 +1127,14 @@ app.post("/:id/avatar", async (c) => {
   const file = formData.get("avatar") as File | null;
   const originalFile = formData.get("original_avatar") as File | null;
   if (!file) return c.json({ error: "avatar file is required" }, 400);
+
+  // The 10 MB API-wide bodyLimit middleware skips this route so animated
+  // avatars can upload, so the cap has to live here.
+  for (const upload of [file, originalFile]) {
+    if (upload && typeof upload.size === "number" && upload.size > MAX_AVATAR_UPLOAD_BYTES) {
+      return c.json({ error: "Avatar too large", maxBytes: MAX_AVATAR_UPLOAD_BYTES }, 413);
+    }
+  }
 
   const updated = await svc.replaceCharacterAvatar(userId, char.id, file, originalFile ?? undefined);
   if (!updated) return c.json({ error: "Not found" }, 404);

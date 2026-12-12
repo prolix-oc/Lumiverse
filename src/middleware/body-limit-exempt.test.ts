@@ -39,6 +39,15 @@ describe("isLargeUploadBodyLimitExemptPath", () => {
     expect(isLargeUploadBodyLimitExemptPath("/api/v1/characters/character-1/replace-card")).toBe(true);
   });
 
+  test("allows only character avatar POSTs through the global 10MB guard", () => {
+    const path = "/api/v1/characters/character-1/avatar";
+    expect(isLargeUploadBodyLimitExemptPath(path, "POST")).toBe(true);
+    for (const method of ["GET", "PUT", undefined]) expect(isLargeUploadBodyLimitExemptPath(path, method)).toBe(false);
+    for (const suffix of ["/extra", "-other", "/nested"]) {
+      expect(isLargeUploadBodyLimitExemptPath(path + suffix, "POST")).toBe(false);
+    }
+  });
+
   test.each([
     "/api/v1/characters/preview-card-import",
     "/api/v1/characters/character-1/preview-card-update",

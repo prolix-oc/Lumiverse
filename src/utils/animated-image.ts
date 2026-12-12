@@ -8,9 +8,9 @@ export interface ImageCrop { x: number; y: number; width: number; height: number
 interface Transform { width: number; height: number; quality: number; crop?: ImageCrop; withoutEnlargement?: boolean }
 
 // Bound the output stack and cumulative decoding work before allocating pixels.
-const MAX_PIXELS = 64 * 1024 * 1024;
-const MAX_FRAME_PIXELS = 16 * 1024 * 1024;
-const MAX_FRAMES = 1000;
+const MAX_PIXELS = 128 * 1024 * 1024;
+const MAX_FRAME_PIXELS = 32 * 1024 * 1024;
+const MAX_FRAMES = 2000;
 const animationTypes = new Map<string, Promise<ImageAnimationType | null>>();
 
 async function inspectFileAnimation(path: string): Promise<ImageAnimationType | null> {

@@ -1,6 +1,7 @@
 const GALLERY_PATH_RE = /^\/api\/v1\/characters\/[^/]+\/gallery(?:\/.*)?$/;
 const CHARACTER_CARD_UPLOAD_PATH_RE =
   /^\/api\/v1\/characters\/[^/]+\/(?:replace-card|preview-card-update|apply-card-update)$/;
+const CHARACTER_AVATAR_UPLOAD_PATH_RE = /^\/api\/v1\/characters\/[^/]+\/avatar$/;
 const EXPRESSIONS_ZIP_PATH_RE =
   /^\/api\/v1\/characters\/[^/]+\/expressions\/(?:groups\/[^/]+\/)?upload-zip$/;
 const QWEN_CUSTOM_VOICE_UPLOAD_RE =
@@ -22,6 +23,8 @@ export function isLargeUploadBodyLimitExemptPath(path: string, method?: string):
     path === "/api/v1/characters/preview-card-import" ||
     CHARACTER_IMPORT_JOB_FILE_RE.test(path) ||
     CHARACTER_CARD_UPLOAD_PATH_RE.test(path) ||
+    // The avatar route enforces its own per-file cap (characters.routes.ts).
+    (normalizedMethod === "POST" && CHARACTER_AVATAR_UPLOAD_PATH_RE.test(path)) ||
     path.startsWith("/api/v1/world-books/import") ||
     path === "/api/v1/images" ||
     (normalizedMethod === "POST" && path === "/api/v1/images/crop-animated") ||

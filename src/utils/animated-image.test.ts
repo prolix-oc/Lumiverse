@@ -45,7 +45,7 @@ describe("animated avatars", () => {
   test('rejects invalid bounds, truncated data and oversized frame declarations', async () => {
     await expect(transformAnimatedImage(animatedPng(), { ...options, crop: { x: -1, y: 0, width: 1, height: 1 } })).rejects.toThrow('crop bounds');
     await expect(transformAnimatedImage(animatedPng().subarray(0, -15), options)).rejects.toThrow();
-    await expect(transformAnimatedImage(animatedPng(Array.from({ length: 1001 }, () => ({ color: [0, 0, 0, 255] }))), options)).rejects.toThrow('too large');
+    await expect(transformAnimatedImage(animatedPng(Array.from({ length: 2001 }, () => ({ color: [0, 0, 0, 255] }))), options)).rejects.toThrow('too large');
     await expect(transformAnimatedImage(Buffer.from('not an image'), options)).rejects.toThrow('Expected an animated');
     expect(imageAnimationType(Buffer.from('metadata acTL ANIM'))).toBeNull();
   });
