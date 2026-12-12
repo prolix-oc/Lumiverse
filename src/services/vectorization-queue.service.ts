@@ -546,17 +546,39 @@ export function cleanupQueryCache() {
 let _queryCacheCleanupTimer: ReturnType<typeof setInterval> | null = null;
 let _worldBookSweepTimer: ReturnType<typeof setInterval> | null = null;
 
+/**
+ * Timer callbacks must never throw: an uncaught error inside setInterval takes
+ * down the whole process (a locked database did exactly that during the hourly
+ * query-cache cleanup). Log and let the next tick retry instead.
+ */
+function runMaintenanceJob(name: string, job: () => unknown): void {
+  try {
+    const result = job();
+    if (result instanceof Promise) {
+      result.catch((err) => console.error(`[vectorization] ${name} failed:`, err));
+    }
+  } catch (err) {
+    console.error(`[vectorization] ${name} failed:`, err);
+  }
+}
+
 export function startVectorizationQueueMaintenance(): void {
   if (!_queryCacheCleanupTimer) {
-    _queryCacheCleanupTimer = setInterval(cleanupQueryCache, 3600_000);
+    _queryCacheCleanupTimer = setInterval(
+      () => runMaintenanceJob("query cache cleanup", cleanupQueryCache),
+      3600_000,
+    );
   }
   if (!_worldBookSweepTimer) {
-    _worldBookSweepTimer = setInterval(sweepWorldBookVectorizationQueue, WORLD_BOOK_SWEEP_INTERVAL_MS);
+    _worldBookSweepTimer = setInterval(
+      () => runMaintenanceJob("world book sweep", sweepWorldBookVectorizationQueue),
+      WORLD_BOOK_SWEEP_INTERVAL_MS,
+    );
   }
 
   // Kick off a passive startup scan so pre-existing pending entries don't have to
   // wait for the first interval tick before being picked up.
-  void sweepWorldBookVectorizationQueue();
+  runMaintenanceJob("world book sweep", sweepWorldBookVectorizationQueue);
 }
 
 export function stopQueryCacheCleanup(): void {
