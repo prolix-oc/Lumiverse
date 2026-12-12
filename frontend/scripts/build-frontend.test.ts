@@ -36,8 +36,10 @@ afterEach(() => {
   }
 })
 
-test('checked-in frontend modules have no unresolved browser imports', () => {
-  assertUsableBuild(resolve(import.meta.dirname, '../dist'))
+// A source checkout no longer includes dist; the build also validates its own output.
+const builtFrontendDir = resolve(import.meta.dirname, '../dist')
+test.skipIf(!existsSync(builtFrontendDir))('built frontend modules have no unresolved browser imports', () => {
+  assertUsableBuild(builtFrontendDir)
 })
 
 describe('atomic frontend build promotion', () => {

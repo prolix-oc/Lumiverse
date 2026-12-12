@@ -67,7 +67,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@typescript-eslint/parser": "^8.75.0",
-    "@vitejs/plugin-react": "6.2.0",
+    "@vitejs/plugin-react": "6.3.1",
     "babel-plugin-react-compiler": "^1.0.0",
     "bun-types": "^1.4.5",
     "esbuild": "^0.28.2",
@@ -76,7 +76,7 @@
     "jsdom": "^29.0.1",
     "oxc-transform-react": "0.154.0",
     "typescript": "^6.0.2",
-    "vite": "8.3.5",
+    "vite": "8.4.2",
     "vite-plugin-pwa": "^2.0.0",
     "workbox-background-sync": "^7.4.1",
     "workbox-expiration": "^7.4.1",
@@ -86,7 +86,7 @@
     "css-tree": "3.2.1"
   },
   "overrides": {
-    "rolldown": "1.2.15",
+    "rolldown": "1.4.0",
     "lightningcss": "1.33.0",
     "workbox-build": {
       "glob": "14.0.6"
@@ -94,7 +94,7 @@
   },
   "optionalDependencies": {
     "@oxc-transform-react/binding-android-arm64": "0.154.0",
-    "@rolldown/binding-android-arm64": "1.2.15",
+    "@rolldown/binding-android-arm64": "1.4.0",
     "lightningcss-android-arm64": "1.33.0"
   },
   "patchedDependencies": {

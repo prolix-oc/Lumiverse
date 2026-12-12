@@ -822,7 +822,7 @@ export function restoreDependencyInstall(
 // Rolldown >=1.2.4 includes the Android ARMv8.0 SIGILL fix.
 const TERMUX_FRONTEND_NATIVE_DEPS = [
   "@oxc-transform-react/binding-android-arm64@0.154.0",
-  "@rolldown/binding-android-arm64@1.2.15",
+  "@rolldown/binding-android-arm64@1.4.0",
   "lightningcss-android-arm64@1.33.0",
 ];
 
