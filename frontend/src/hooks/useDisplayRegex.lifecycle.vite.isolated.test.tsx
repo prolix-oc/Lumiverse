@@ -605,6 +605,33 @@ describe('useDisplayRegex resolver lifecycle', () => {
     }
   })
 
+  test('invalidating an unchanged template key cannot publish a pass using obsolete replacements', async () => {
+    const original = storeState.regexScripts
+    storeState.regexScripts = original.map(s => ({ ...s, replace_string: '{{getvar::scene}}', substitute_macros: 'escaped' }))
+    const { host, root } = await createHarness()
+    const props = { content: 'chunk template', identity: { chatId: 'chat', messageId: 'card' }, isStreaming: false }
+    try {
+      await render(root, props)
+      await settle(props.content, 'Old scene')
+      let finish!: (result: { resolved: Record<string, string> }) => void
+      ownedTemplateResolver.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await act(async () => invalidateDisplayRegexCache())
+      await flushReact()
+      expect(applyDisplayRegexTiered).toHaveBeenCalledTimes(1)
+      expect(readRendered(host)).toBe('Old scene')
+      expect(host.querySelector('output')?.dataset.pending).toBe('false')
+      await act(async () => finish({ resolved: { [`replace:${original[0].id}`]: '' } }))
+      await waitForPending(props.content)
+      expect(readRendered(host)).toBe('Old scene')
+      await settle(props.content, '')
+      expect(readRendered(host)).toBe('')
+      expect(host.querySelector('output')?.dataset.pending).toBe('false')
+    } finally {
+      storeState.regexScripts = original
+      await destroyHarness(host, root)
+    }
+  })
+
   test('an idle cache invalidation keeps resolved HTML visible during refresh', async () => {
     const { host, root } = await createHarness()
     const identity = { chatId: 'chat-refresh', messageId: 'message-refresh' }

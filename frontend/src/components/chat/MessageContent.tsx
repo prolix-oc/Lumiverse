@@ -1969,10 +1969,11 @@ export default function MessageContent({
   // scrollDirection value. Initial mounts deliberately remain unmarked.
   useLayoutEffect(() => {
     const previous = previousRenderContentRef.current
-    const displayReady = previousDisplayPendingRef.current && !displayPending && !isStreaming
+    const pendingChanged = previousDisplayPendingRef.current !== displayPending
+    const displayReady = pendingChanged && !displayPending && !isStreaming
     previousRenderContentRef.current = renderContent
     previousDisplayPendingRef.current = displayPending
-    if (previous === null || (previous === renderContent && !displayReady)) return
+    if (previous === null || (previous === renderContent && !pendingChanged)) return
 
     const container = containerRef.current
     if (!container) return
@@ -2500,6 +2501,7 @@ export default function MessageContent({
         data-chat-image-targets={imageTargets}
         style={imagePresentation ? chatImagePresentationStyle(chatImageSize, chatImageAlignment) : undefined}
         data-display-pending={!isStreaming && displayPending || undefined}
+        data-message-streaming={isStreaming || undefined}
         ref={containerRef}
         className={clsx(styles.content, isUser ? styles.contentUser : styles.contentChar)}
       >

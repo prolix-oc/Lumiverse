@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useStore } from '@/store'
 import { trackInitialDisplayResolve } from '@/lib/chatDisplaySettle'
 import { applyDisplayRegexTiered } from '@/lib/regex/pipeline'
@@ -52,6 +52,7 @@ export interface DisplayPreprocessOpts {
 
 interface ResolvedTemplatesState {
   key: string
+  version: string
   value: ResolvedDisplayRegexTemplates
 }
 
@@ -471,8 +472,6 @@ export function useDisplayPreprocessed(
   return useDisplayPreprocessedState(content, chatId, opts).value
 }
 
-const RAW_MACRO_RE = /\{\{(?!\s*(?:user|char|bot|notChar|not_char|charName)\s*\}\})/i
-
 // id→index lookup shared across every mounted message card, built once per
 // messages-array identity. The previous per-card findIndex selector was
 // O(messages) per card per store update — O(n²) on chat open.
@@ -829,14 +828,15 @@ export function useDisplayRegexState(
 
   const cachedTemplates = templateCacheKey ? displayRegexResolutionCache.get(templateCacheKey)?.value : undefined
   const [resolvedTemplatesState, setResolvedTemplatesState] = useState<ResolvedTemplatesState | null>(() => (
-    templateCacheKey && cachedTemplates ? { key: templateCacheKey, value: cachedTemplates } : null
+    templateCacheKey && cachedTemplates ? { key: templateCacheKey, version: cvSnapshot, value: cachedTemplates } : null
   ))
 
-  const resolvedTemplates = cachedTemplates
-    ?? (resolvedTemplatesState?.key === templateCacheKey ? resolvedTemplatesState.value : undefined)
-    ?? EMPTY_RESOLVED_TEMPLATES
-  const templatesPending = templateCacheKey !== null && !cachedTemplates
-    && resolvedTemplatesState?.key !== templateCacheKey
+  // A variable invalidation can change the replacement without changing the
+  // script key. Never run the new body against the previous template version.
+  const currentTemplates = cachedTemplates ?? (resolvedTemplatesState?.key === templateCacheKey
+    && resolvedTemplatesState.version === cvSnapshot ? resolvedTemplatesState.value : undefined)
+  const resolvedTemplates = currentTemplates ?? EMPTY_RESOLVED_TEMPLATES
+  const templatesPending = templateCacheKey !== null && !currentTemplates
   // Body preprocessing and template resolution load in parallel. Wait for
   // both before applying regexes: otherwise a fast body response starts a
   // provisional pass with empty templates, then repeats it when they arrive.
@@ -876,7 +876,7 @@ export function useDisplayRegexState(
     let cancelled = false
 
     const applyResolvedTemplates = (next: ResolvedDisplayRegexTemplates) => {
-      if (!cancelled) setResolvedTemplatesState({ key: templateCacheKey, value: next })
+      if (!cancelled) setResolvedTemplatesState({ key: templateCacheKey, version: cvSnapshot, value: next })
     }
 
     const cached = displayRegexResolutionCache.get(templateCacheKey)
@@ -1018,11 +1018,15 @@ export function useDisplayRegexState(
 
   const messageId = preprocessOpts?.messageId ?? null
   const carry = useRef<ResolvedContentState | null>(null)
-  const settledDisplay = useRef<{ rawContent: string; value: string } | null>(null)
-  const presetIdentity = presetContext ? `${presetContextKey}|${presetSwipeIndex ?? ''}` : ''
-  const previousPresetIdentity = useRef(presetIdentity)
-  if (previousPresetIdentity.current !== presetIdentity) {
-    previousPresetIdentity.current = presetIdentity; carry.current = null; settledDisplay.current = null
+  const settledDisplay = useRef<{
+    chatId: typeof scopedChatId; messageId: typeof messageId; identity: string
+    rawContent: string; value: string; scripts: RegexScript[]
+  } | null>(null)
+  const identity = `${presetContextKey}|${presetSwipeIndex ?? ''}|${preprocessOpts?.role ?? ''}|${isUser}|${displayOwned}`
+  const previousIdentity = useRef(identity)
+  if (previousIdentity.current !== identity) {
+    previousIdentity.current = identity
+    carry.current = null
   }
   const seenState = useRef(resolvedContentState)
   const lifecycle = useRef({ chatId: scopedChatId, messageId, isStreaming, finishing: false })
@@ -1031,7 +1035,6 @@ export function useDisplayRegexState(
     || (!lifecycle.current.isStreaming && isStreaming)
   ) {
     carry.current = null
-    settledDisplay.current = null
     lifecycle.current.finishing = false
   } else if (lifecycle.current.isStreaming && !isStreaming) {
     lifecycle.current.finishing = true
@@ -1049,26 +1052,35 @@ export function useDisplayRegexState(
       ? resolvedContentState.value : undefined)
   const pending = !presetScripts.ready || !preprocessSettled || templatesPending
   const resolutionPending = pending || (contentCacheKey !== null && live === undefined)
+  // Retain only a committed presentation, including its matching action
+  // definitions. A speculative render is not a safe fallback. An invalidated
+  // source must reserve geometry instead of resurrecting an older body.
+  const previous = settledDisplay.current
+  const compatible = previous && previous.chatId === scopedChatId && previous.messageId === messageId
+    && previous.identity === identity && (previous.rawContent === rawContent
+      || (!!presetContext && rawContent.startsWith(previous.rawContent)))
+  useLayoutEffect(() => {
+    if (isStreaming || (resolutionPending && !compatible)) settledDisplay.current = null
+    else if (!resolutionPending) {
+      settledDisplay.current = { chatId: scopedChatId, messageId, identity, rawContent, value: live ?? content, scripts: regexScripts }
+    }
+  }, [isStreaming, resolutionPending, compatible, rawContent, live, content, regexScripts, messageId, scopedChatId, identity])
   // Appending messages changes the depth of every mounted row and restarts
   // preprocessing. Its provisional raw output can differ from both the prior
   // preprocessed text and the final HTML, so the streaming carry cannot cover
   // this gap. Retain a completed display of the same source through ALL stages
   // of the refresh; cold mounts still reserve their height and stay hidden.
-  if (!isStreaming && resolutionPending && settledDisplay.current && (settledDisplay.current.rawContent === rawContent
-    || (!!presetContext && rawContent.startsWith(settledDisplay.current.rawContent)))) {
-    return { content: settledDisplay.current.value, pending: false, scripts: regexScripts }
+  if (!isStreaming && resolutionPending && compatible) {
+    return { content: previous.value, pending: false, scripts: previous.scripts }
   }
   if (live !== undefined) {
     if (!presetContext || !resolutionPending) carry.current = { key: contentCacheKey ?? '', version, content, value: live }
-    if (!resolutionPending) settledDisplay.current = { rawContent, value: live }
     // Finalization may still need a second pass after preprocessing settles.
     if (!isStreaming && preprocessSettled) lifecycle.current.finishing = false
     return { content: live, pending, scripts: regexScripts }
   }
-  if (carry.current && (
-    isStreaming || lifecycle.current.finishing
-    || carry.current.content === content || RAW_MACRO_RE.test(content)
-  )) return { content: carry.current.value, pending: false, scripts: regexScripts }
-  if (!resolutionPending) settledDisplay.current = { rawContent, value: content }
+  if (carry.current && (isStreaming || lifecycle.current.finishing)) {
+    return { content: carry.current.value, pending: false, scripts: regexScripts }
+  }
   return { content, pending: pending || contentCacheKey !== null, scripts: regexScripts }
 }

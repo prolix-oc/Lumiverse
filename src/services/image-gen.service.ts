@@ -20,7 +20,7 @@ import {
 import { buildMacroEnvForChat } from "./chats.service";
 import { getActivatedWorldInfoEntriesForChat, resolveWorldInfoOutlets } from "./prompt-assembly.service";
 import { evaluate as evaluateMacros, registry as macroRegistry } from "../macros";
-import { resizeInsideToWebp } from "../utils/image-pipeline";
+import { readImageMetadata, resizeInsideToWebp } from "../utils/image-pipeline";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { imageInputMechanism } from "../image-gen/image-input";
@@ -58,16 +58,13 @@ export interface LoraPreset {
   base_tags?: string;
 }
 
-async function buildRelayImagePreview(dataUrl: string): Promise<string | undefined> {
-  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) return undefined;
-  const input = Buffer.from(match[2], "base64");
-
+async function buildRelayImagePreview(input: Buffer): Promise<string | undefined> {
   for (const size of [640, 480, 320]) {
     for (const quality of [75, 60, 45, 30]) {
       try {
         const output = await resizeInsideToWebp(input, size, size, quality, {
           withoutEnlargement: true,
+          autoOrient: true,
         });
         const preview = `data:image/webp;base64,${output.toString("base64")}`;
         if (preview.length <= RELAY_IMAGE_PREVIEW_MAX_CHARS) return preview;
@@ -626,15 +623,24 @@ export async function generateSceneBackground(
       imageId = image.id;
       imageUrl = `/api/v1/image-gen/results/${image.id}`;
       mediaUrl = `/api/v1/images/${image.id}`;
-      const relayPreviewUrl = mediaType === "image" ? await buildRelayImagePreview(response.imageDataUrl) : undefined;
+      // Deferred uploads return before the thumbnail worker fills in dimensions.
+      // Read the actual output header alongside the relay preview, not the
+      // requested provider size. A failed probe must not lose the attachment.
+      const input = mediaType === "image" && (outputTarget === "chat_attachment" || outputTarget === "attach_to_message")
+        ? Buffer.from(response.imageDataUrl.slice(response.imageDataUrl.indexOf(",") + 1), "base64")
+        : null;
+      const [relayPreviewUrl, dimensions] = input ? await Promise.all([
+        buildRelayImagePreview(input),
+        readImageMetadata(input, { autoOrient: true }).catch(() => null),
+      ]) : [];
 
       const newAttachment = {
         type: "image" as const,
         image_id: image.id,
         mime_type: image.mime_type,
         original_filename: image.original_filename,
-        width: image.width ?? undefined,
-        height: image.height ?? undefined,
+        width: dimensions?.width ?? image.width ?? undefined,
+        height: dimensions?.height ?? image.height ?? undefined,
         relay_preview_url: relayPreviewUrl,
       };
       const imageGenMeta = {

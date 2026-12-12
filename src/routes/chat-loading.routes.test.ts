@@ -85,6 +85,35 @@ test("chat lorebook selection merges one owned attachment at a time and prunes d
 });
 
 describe("chat open and cursor history", () => {
+  test("backfills only missing owned image sizes in one read per page, without editing saved messages", async () => {
+    const db = getDb();
+    db.run(`INSERT INTO images(id, user_id, filename, width, height) VALUES
+      ('art', 'owner', 'a.png', 960, 720), ('private', 'other', 'b.png', 80, 60)`);
+    const attachments = [
+      { type: "image", image_id: "art" },
+      { type: "image", image_id: "art", width: 400, height: 300 },
+      { type: "image", image_id: "private" },
+      { type: "audio", image_id: "art" },
+    ];
+    insertMessage("first", 10, "chat", { attachments });
+    insertMessage("last", 11, "chat", { attachments });
+    const sql = countSql();
+    const imageReads = () => sql.filter(q => q.includes("FROM images"));
+    await app.request("/chats/chat/messages?limit=1&offset=0");
+    expect(imageReads()).toHaveLength(0);
+    for (const path of ["open?limit=2", "messages?tail=true&limit=2", "messages?beforeIndex=12&beforeId=end&limit=2"]) {
+      const before = imageReads().length;
+      const response = await (await app.request("/chats/chat/" + path)).json();
+      const rows = (response.messages ?? response).data;
+      expect(rows).toHaveLength(2);
+      for (const row of rows) expect(row.extra.attachments).toEqual([
+        { ...attachments[0], width: 960, height: 720 }, ...attachments.slice(1),
+      ]);
+      expect(imageReads()).toHaveLength(before + 1);
+    }
+    expect(db.query("SELECT extra FROM messages WHERE id='first'").get()).toEqual({ extra: JSON.stringify({ attachments }) });
+  });
+
   test("one bounded open returns fresh group members and light swipes, keeping legacy routes", async () => {
     const db = getDb();
     db.query("INSERT INTO characters(id,user_id,name) VALUES('member','owner','Fresh Member')").run();

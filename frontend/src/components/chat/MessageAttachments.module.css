@@ -134,7 +134,7 @@
   width: var(--chat-image-width) !important;
   max-width: 100%;
   max-height: none;
-  aspect-ratio: auto !important;
+  /* Keep the attachment's intrinsic aspect ratio while LazyImage decodes. */
 }
 
 .customSize .imageThumbUser > div,

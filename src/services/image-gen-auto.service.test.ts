@@ -128,6 +128,7 @@ describe("image-gen auto fallback", () => {
       ? updated?.extra?.attachments
       : [];
     expect(attachments).toHaveLength(1);
+    expect(attachments[0]).toMatchObject({ width: 1, height: 1 });
     expect(updated?.extra?.image_gen?.provider).toBe(PROVIDER_NAME);
   });
 

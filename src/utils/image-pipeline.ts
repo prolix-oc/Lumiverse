@@ -36,9 +36,10 @@ export async function readImageMetadata(
     const format = metadata.format === "heif" && metadata.compression === "av1"
       ? "avif"
       : metadata.format ?? null;
+    const size = options.autoOrient ? metadata.autoOrient ?? metadata : metadata;
     return {
-      width: metadata.width ?? null,
-      height: metadata.height ?? null,
+      width: size.width ?? null,
+      height: size.height ?? null,
       format,
     };
   }

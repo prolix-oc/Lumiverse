@@ -13,6 +13,7 @@ export interface MessageListScrollAdjustmentInput {
   isProgrammaticContentReflow?: boolean
   isWarmDisplayReflow?: boolean
   isAboveVisibleAnchor?: boolean
+  hasReadingAnchor?: boolean
 }
 
 export function shouldAdjustMessageListScrollOnResize({
@@ -29,8 +30,13 @@ export function shouldAdjustMessageListScrollOnResize({
   isProgrammaticContentReflow,
   isWarmDisplayReflow,
   isAboveVisibleAnchor,
+  hasReadingAnchor,
 }: MessageListScrollAdjustmentInput) {
   const overlapsViewportTop = itemStart < scrollOffset && itemEnd > scrollOffset
+
+  // The block observer has already applied the within-row part of the
+  // change. Large insertions can put the new offset past the OLD item end.
+  if (!isPinned && hasReadingAnchor) return false
 
   // Regeneration first replaces the existing body with a much shorter stream,
   // then grows it again as tokens arrive. Once the user has manually unpinned,
@@ -88,5 +94,8 @@ export function shouldAdjustMessageListScrollOnResize({
     return true
   }
 
+  // A late media load isn't necessarily accompanied by a layout event. Its
+  // total delta says nothing about which side of the reader changed.
+  if (!isPinned && hasMeasuredSize && overlapsViewportTop) return false
   return itemStart < scrollOffset && (!hasMeasuredSize || scrollDirection !== 'backward')
 }

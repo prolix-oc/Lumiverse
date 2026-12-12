@@ -18,6 +18,7 @@ import type { Chat, ChatAppearanceAction, ConditionalChatMetadataInput, CreateCh
 import { isTemporaryChatMetadata } from "../types/chat";
 import type {
   Message,
+  MessageAttachment,
   DisplayMessageSource,
   CreateMessageInput,
   UpdateMessageInput,
@@ -2147,6 +2148,38 @@ export function messagesHaveRevisionColumn(): boolean {
 export function getMessages(userId: string, chatId: string, opts?: { light?: boolean }): Message[] {
   const rows = getMsgStmts().all.all(chatId, userId) as any[];
   return rows.map(opts?.light ? rowToMessageLight : rowToMessage);
+}
+
+/** Fill legacy attachment sizes on a freshly projected history page only.
+ * Deferred thumbnail processing updates images, not the saved message JSON. */
+export async function withChatImageDimensions<T extends { data: Message[] }>(userId: string, page: T): Promise<T> {
+  const missing = new Map<string, MessageAttachment[]>();
+  for (const message of page.data) {
+    const attachments = message.extra?.attachments;
+    if (!Array.isArray(attachments)) continue;
+    for (const att of attachments) {
+      if (att?.type !== "image" || typeof att.image_id !== "string" || (att.width > 0 && att.height > 0)) continue;
+      const group = missing.get(att.image_id);
+      if (group) group.push(att);
+      else missing.set(att.image_id, [att]);
+    }
+  }
+  if (!missing.size) return page;
+  const sizes = await executeDatabaseOperation<Array<{ id: string; width: number; height: number }>>({
+    kind: "read", statement: {
+      sql: `SELECT id, width, height FROM images WHERE user_id = ?
+        AND id IN (SELECT value FROM json_each(?)) AND width > 0 AND height > 0`,
+      bindings: [userId, JSON.stringify([...missing.keys()])], mode: "all",
+    },
+  }, { priority: "interactive" }).catch((err) => {
+    // A missing preview hint should never prevent opening the conversation.
+    console.warn("[chats] Failed to look up attachment dimensions:", err);
+    return [];
+  });
+  for (const { id, width, height } of sizes) {
+    for (const att of missing.get(id) ?? []) Object.assign(att, { width, height });
+  }
+  return page;
 }
 
 /** Only display provenance crosses the database subprocess boundary. Message

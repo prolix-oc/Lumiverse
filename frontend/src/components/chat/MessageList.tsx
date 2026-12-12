@@ -20,6 +20,7 @@ import MessageCard from './MessageCard'
 import GroupChatProgressBar from './GroupChatProgressBar'
 import GroupChatMemberBar from './GroupChatMemberBar'
 import { shouldAdjustMessageListScrollOnResize } from './messageListScrollAdjust'
+import { createMessageReadingAnchor } from './messageReadingAnchor'
 import { createWarmDisplayMeasurementQueue } from './warmDisplayMeasurement'
 import { isMessageListScrollRangeClamp, shouldPinMessageListTail, type MessageListScrollPosition } from './messageListPinning'
 import { COLLAPSIBLE_TOGGLE_LAYOUT_EVENT, isCollapsibleToggleElement } from './collapsibleLayout'
@@ -240,6 +241,12 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   useScrollGate(scrollRef)
   const isPinnedRef = useRef(true)
   const userUnpinnedRef = useRef(false)
+  const [userUnpinned, setUnpinned] = useState(false)
+  const setUserUnpinned = useCallback((unpinned: boolean) => {
+    if (userUnpinnedRef.current === unpinned) return
+    userUnpinnedRef.current = unpinned
+    setUnpinned(unpinned)
+  }, [])
   const isProgrammaticScrollRef = useRef(false)
   const forcedScrollAnimationRef = useRef<ForcedScrollAnimation | null>(null)
   const forcedScrollEnabledRef = useRef(false)
@@ -296,6 +303,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const programmaticReflowByRowRef = useRef(new WeakMap<Element, { until: number; warm: boolean }>())
   const warmDisplayMeasurementsRef = useRef<ReturnType<typeof createWarmDisplayMeasurementQueue> | null>(null)
   const coldDisplayAnchorIndexRef = useRef<number | null>(null)
+  const readingAnchorRef = useRef<ReturnType<typeof createMessageReadingAnchor> | null>(null)
   const previousSwipeIdByMessageIdRef = useRef<Map<string, number>>(new Map())
   const swipeVariantReflowUntilByMessageIdRef = useRef<Map<string, number>>(new Map())
   const findHighlightTimerRef = useRef<number | null>(null)
@@ -316,6 +324,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   }, [])
 
   const beginForcedScroll = useCallback(() => {
+    readingAnchorRef.current?.pause(MAX_FORCED_SCROLL_DURATION_MS + 160)
     forcedScrollEnabledRef.current = true
   }, [])
 
@@ -356,7 +365,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
           !editingInList && touchYRef.current == null &&
           (el.scrollHeight - el.clientHeight - el.scrollTop) * getUiScale() <= KEYBOARD_TAIL_EPSILON) {
         isPinnedRef.current = true
-        userUnpinnedRef.current = false
+        setUserUnpinned(false)
         keyboardRepinSuppressedUntilRef.current = 0
       }
       // Motion measurements arrive inside rAF. Commit virtual padding and
@@ -385,7 +394,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       vv?.removeEventListener('resize', syncSafeZone)
       vv?.removeEventListener('scroll', syncSafeZone)
     }
-  }, [])
+  }, [setUserUnpinned])
 
   // Re-arm top-pagination on chat switch.
   useEffect(() => {
@@ -398,7 +407,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     focusedFindRequestRef.current = null
     initialScrollStartedAtRef.current = 0
     initialScrollSettleUntilRef.current = 0
-    userUnpinnedRef.current = false
+    setUserUnpinned(false)
     setEditableFocusInList(false)
     setCollapsibleResizeActive(false)
     recentCollapsibleToggleMessageIdRef.current = null
@@ -414,7 +423,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       cancelAnimationFrame(initialScrollRafRef.current)
       initialScrollRafRef.current = null
     }
-  }, [cancelForcedScroll, chatId])
+  }, [cancelForcedScroll, chatId, setUserUnpinned])
 
   // Reset the fade-in state synchronously on chat switch so the next chat
   // starts hidden instead of flashing the new content for one frame.
@@ -501,7 +510,9 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     const tick = (now: number) => {
       if (forcedScrollAnimationRef.current !== animation) return
 
-      const progress = Math.min(1, (now - animation.startedAt) / animation.duration)
+      // The frame timestamp can predate a start or retarget in this frame.
+      // Negative progress would extrapolate away from the destination.
+      const progress = Math.min(1, Math.max(0, now - animation.startedAt) / animation.duration)
       const nextOffset = animation.startOffset
         + (animation.targetOffset - animation.startOffset) * easeOutQuart(progress)
       el.scrollTop = nextOffset
@@ -651,6 +662,9 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     for (const message of visibleMessages) {
       next.set(message.id, message.swipe_id)
       if (previous.has(message.id) && previous.get(message.id) !== message.swipe_id) {
+        if (readingAnchorRef.current?.row?.dataset.messageId === message.id) {
+          readingAnchorRef.current.pause(SWIPE_VARIANT_REFLOW_SETTLE_MS)
+        }
         swipeVariantReflowUntilByMessageIdRef.current.set(
           message.id,
           now + SWIPE_VARIANT_REFLOW_SETTLE_MS,
@@ -709,15 +723,16 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   }, [])
 
   const markUserUnpinned = useCallback(() => {
-    userUnpinnedRef.current = true
+    setUserUnpinned(true)
     isPinnedRef.current = false
-  }, [])
+  }, [setUserUnpinned])
 
   const markPinned = useCallback(() => {
-    userUnpinnedRef.current = false
+    readingAnchorRef.current?.clear()
+    setUserUnpinned(false)
     isPinnedRef.current = true
     keyboardRepinSuppressedUntilRef.current = 0
-  }, [])
+  }, [setUserUnpinned])
 
   useEffect(() => {
     return () => {
@@ -747,6 +762,8 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     const syncEditableFocus = () => {
       const hasFocus = hasInListEditableFocus()
       setEditableFocusInList(hasFocus)
+      if (hasFocus) readingAnchorRef.current?.clear()
+      else if (!isPinnedRef.current) readingAnchorRef.current?.pause()
       if (!hasFocus) return
 
       cancelInitialScrollToEnd()
@@ -801,6 +818,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       markUserUnpinned()
       suppressKeyboardRepin(USER_CONTROLLED_ROW_RESIZE_SETTLE_MS + 120)
       setCollapsibleResizeActive(true)
+      readingAnchorRef.current?.pause(USER_CONTROLLED_ROW_RESIZE_SETTLE_MS + 120)
       recentCollapsibleToggleMessageIdRef.current = messageId
       recentCollapsibleToggleUntilRef.current = performance.now() + USER_CONTROLLED_ROW_RESIZE_SETTLE_MS
       if (recentCollapsibleToggleTimerRef.current != null) {
@@ -900,6 +918,10 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
   const rangeExtractor = useCallback((range: Range) => {
     const indexes = new Set(defaultRangeExtractor(range))
+    // A correction within a very tall message can cross several screens
+    // before the deferred row measurement catches up. Keep its DOM alive.
+    const readingIndex = Number(readingAnchorRef.current?.row?.dataset.virtualIndex)
+    if (readingIndex >= 0 && readingIndex < range.count) indexes.add(readingIndex)
     // Cold start: only a tight band around the viewport so the expensive
     // per-message pipeline can't block the first paint of a freshly opened
     // chat. The warm flip shortly after mounts the rest.
@@ -961,6 +983,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
         isProgrammaticContentReflow,
         isWarmDisplayReflow: isProgrammaticContentReflow && programmaticReflow?.warm,
         isAboveVisibleAnchor: coldDisplayAnchorIndexRef.current !== null && item.index < coldDisplayAnchorIndexRef.current,
+        hasReadingAnchor: !!element && readingAnchorRef.current?.row === element,
       })
     },
     [streamingTargetMessageId, virtualListItems]
@@ -1057,7 +1080,11 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     // predicate above can keep the viewport stationary throughout the resize.
     anchorTo: editableFocusInList || collapsibleResizeActive ? 'start' : 'end',
     followOnAppend: editableFocusInList || collapsibleResizeActive ? false : true,
-    scrollEndThreshold: SCROLL_END_THRESHOLD,
+    // A large in-row correction can put scrollTop beyond the OLD virtual
+    // end for one frame. Even a zero threshold would then force a second,
+    // full-row correction. Keep prepend anchoring but disable end proximity
+    // until the reader actually returns to the tail.
+    scrollEndThreshold: userUnpinned ? -1 : SCROLL_END_THRESHOLD,
     paddingEnd: inputSafeZone,
     directDomUpdatesMode: 'position',
     scrollPaddingEnd: inputSafeZone,
@@ -1080,6 +1107,17 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
         if (item) return instance.itemSizeCache.get(item.key) ?? item.size
       }
       const height = readMessageRowHeight(row, entry)
+      // The native viewport can advance between the scroll event and this
+      // deferred observer frame. Classify the row and apply any correction
+      // from that live offset, not the previous frame's. Do not rebase on
+      // mount (prepend), or undo a write/clamp from earlier in this batch.
+      if (entry && userUnpinnedRef.current) {
+        const key = instance.options.getItemKey(Number(row.dataset.virtualIndex))
+        if (instance.itemSizeCache.get(key) !== height
+          && scrollRef.current?.scrollTop !== lastObservedScrollRef.current?.scrollTop) {
+          syncNativeScrollOffset(instance)
+        }
+      }
       revealMeasuredMessageRow(row)
       return height
     },
@@ -1525,8 +1563,9 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   if (isStreamingRef.current && !isStreaming) {
     const el = scrollRef.current
     const distFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
-    if (el && distFromBottom > SCROLLED_UP_EPSILON) {
+    if (el && distFromBottom > SCROLLED_UP_EPSILON && !readingAnchorRef.current?.row) {
       streamEndSettleUntilRef.current = performance.now() + STREAM_END_SETTLE_MS
+      readingAnchorRef.current?.pause(STREAM_END_SETTLE_MS + 1)
       captureReflowAnchor()
       runSettleLoop()
     } else {
@@ -1534,6 +1573,34 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     }
   }
   isStreamingRef.current = isStreaming
+
+  useLayoutEffect(() => {
+    const list = scrollRef.current
+    if (!list) return
+    const anchor = createMessageReadingAnchor(list, {
+      scale: getUiScale,
+      canAnchor: row => {
+        if (isPinnedRef.current || forcedScrollAnimationRef.current || touchYRef.current != null
+          || hasInListEditableFocus() || performance.now() < streamEndSettleUntilRef.current) return false
+        const id = row.dataset.messageId
+        return !!id && performance.now() >= (swipeVariantReflowUntilByMessageIdRef.current.get(id) ?? 0)
+          && (recentCollapsibleToggleMessageIdRef.current !== id || performance.now() > recentCollapsibleToggleUntilRef.current)
+      },
+      adjust: delta => {
+        const before = list.scrollTop
+        list.scrollTop = before + delta
+        markProgrammaticScroll(list)
+        recordScrollPosition()
+        syncNativeScrollOffsetRef.current(rowVirtualizer)
+        return list.scrollTop - before
+      },
+    })
+    readingAnchorRef.current = anchor
+    return () => {
+      anchor.dispose()
+      readingAnchorRef.current = null
+    }
+  }, [chatId, hasInListEditableFocus, markProgrammaticScroll, recordScrollPosition, rowVirtualizer])
 
   const scrollToHistoryBottom = useCallback((behavior: ScrollBehavior = 'smooth') => {
     const el = scrollRef.current
@@ -1715,6 +1782,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       streamEndSettleUntilRef.current = 0
       reflowAnchorRef.current = null
     }
+    readingAnchorRef.current?.pause()
 
     if (rangeClamped) {
       if (!userUnpinnedRef.current) updatePinState(el.scrollTop, el.scrollHeight, el.clientHeight)
@@ -1743,6 +1811,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   }, [cancelInitialScrollToEnd, hasMore, isCoarsePointer, loadingOlder, loadMore, markUserUnpinned, recoverTailVoid, suppressKeyboardRepin, updatePinState])
 
   const handleWheel = useCallback((event: WheelEvent<HTMLDivElement>) => {
+    readingAnchorRef.current?.pause()
     interruptForcedScroll()
     suppressKeyboardRepin(1000)
     if (event.deltaY < -30) {
@@ -1753,12 +1822,14 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   }, [cancelInitialScrollToEnd, interruptForcedScroll, markUserUnpinned, suppressKeyboardRepin])
 
   const handleTouchStart = useCallback((event: TouchEvent<HTMLDivElement>) => {
+    readingAnchorRef.current?.clear()
     interruptForcedScroll()
     suppressKeyboardRepin(1000)
     touchYRef.current = event.touches[0]?.clientY ?? null
   }, [interruptForcedScroll, suppressKeyboardRepin])
 
   const handlePointerDown = useCallback((_event: PointerEvent<HTMLDivElement>) => {
+    readingAnchorRef.current?.pause()
     // Native smooth scroll cancels as soon as a user grabs the list. Mirror
     // that behaviour for the retargetable animation so a drag or scrollbar
     // click always wins over a forced navigation.
@@ -1779,6 +1850,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
   const handleTouchEnd = useCallback(() => {
     touchYRef.current = null
+    readingAnchorRef.current?.pause()
   }, [])
 
   // TanStack's end anchoring owns prepend stability. This effect now only
@@ -1870,7 +1942,6 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     const LAYOUT_MEASURE_DEBOUNCE_MS = 80
     let layoutTimer = 0
     let settleTimer = 0
-    let pendingRow: HTMLElement | null = null
     const revealQueue = createMessageRowRevealQueue((row, height) => {
       // This batch runs after commit, when TanStack has written any pending
       // prepend anchor. Rebasing in a child ref would erase that anchor.
@@ -1900,7 +1971,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
     const handleMessageContentLayout = (event: Event) => {
       const target = event.target
-      pendingRow = target instanceof Element
+      const pendingRow = target instanceof Element
         ? target.closest<HTMLElement>('[data-virtual-index]')
         : null
 
@@ -1910,6 +1981,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       if (!isStreaming) extendInitialBottomPin()
 
       if (pendingRow && shouldPreserveScrollAnchorForLayout(event)) {
+        if (!isPinnedRef.current) readingAnchorRef.current?.contentChanged(pendingRow)
         const messageId = pendingRow.dataset.messageId
         if (messageId) {
           const warm = !pendingRow.hasAttribute(MESSAGE_ROW_MEASURING_ATTRIBUTE)
@@ -1917,40 +1989,36 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
             until: performance.now() + PROGRAMMATIC_CONTENT_REFLOW_SETTLE_MS,
             warm,
           })
-          if (warm && !isPinnedRef.current && pendingRow.querySelector('[data-display-pending]')) {
+          if (warm && pendingRow.querySelector('[data-display-pending]')) {
             const index = Number(pendingRow.dataset.virtualIndex)
             if (Number.isInteger(index) && index >= 0 && index < rowVirtualizer.options.count) {
               const key = rowVirtualizer.options.getItemKey(index)
               const height = rowVirtualizer.itemSizeCache.get(key)
               if (height !== undefined && rowVirtualizer.elementsCache.get(key) === pendingRow) {
-                warmDisplayMeasurementsRef.current?.begin(pendingRow, height)
+                // Direct DOM sizing can be newer than React's last estimate.
+                // Reserve the actual rendered height until the atomic swap.
+                pendingRow.style.setProperty('--message-row-reserved-height', `${height}px`)
+                if (!isPinnedRef.current) warmDisplayMeasurementsRef.current?.begin(pendingRow, height)
               }
             }
+          } else {
+            pendingRow.style.removeProperty('--message-row-reserved-height')
           }
         }
       }
 
       if (pendingRow && isMessageDisplayReadyLayout(event)) {
         if (!warmDisplayMeasurementsRef.current?.ready(pendingRow)) revealQueue.schedule(pendingRow)
+      } else if (pendingRow) {
+        // Streaming can take over a pending display without a ready signal.
+        warmDisplayMeasurementsRef.current?.measure(pendingRow)
       }
-      // Some layout events arrive before the debounced measure or a ResizeObserver
-      // notification. Let each held row extend its own quiet window, not just
-      // whichever row happened to dispatch last in the batch.
-      if (pendingRow) warmDisplayMeasurementsRef.current?.measure(pendingRow)
 
-      // Debounce the burst of layout events fired during streaming/content
-      // changes so we don't re-measure the same row multiple times per frame.
+      // The row observer already batches actual size changes. Don't measure
+      // again on each media load or re-read the last event's arbitrary row.
       if (layoutTimer) window.clearTimeout(layoutTimer)
       layoutTimer = window.setTimeout(() => {
         layoutTimer = 0
-        const row = pendingRow
-        pendingRow = null
-        if (row && el.contains(row)) {
-          rowVirtualizer.measureElement(row)
-        } else {
-          measureMountedRows()
-        }
-
         // End anchoring and the iOS content-size observer follow growing rows.
         // recoverTailVoid remains a safety net for drifting measurements.
         if (recoverTailVoid()) return
@@ -1969,7 +2037,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       if (layoutTimer) window.clearTimeout(layoutTimer)
       if (settleTimer) window.clearTimeout(settleTimer)
     }
-  }, [extendInitialBottomPin, isStreaming, measureMountedRows, recoverTailVoid, rowVirtualizer, syncNativeScrollOffset])
+  }, [extendInitialBottomPin, isStreaming, recoverTailVoid, rowVirtualizer, syncNativeScrollOffset])
 
   return (
     <div
@@ -2080,28 +2148,11 @@ const VirtualRow = memo(function VirtualRow({ virtualIndex, estimatedHeight, ite
     const el = elRef.current
     if (!el) return
 
-    let pendingRaf = 0
-    const measure = () => {
-      measureElement(el)
-    }
-
-    const scheduleMeasure = () => {
-      if (pendingRaf) return
-      pendingRaf = requestAnimationFrame(() => {
-        pendingRaf = 0
-        measure()
-      })
-    }
-
-    // Initial measure during commit, before paint.
-    // Rely on TanStack's ResizeObserver (via measureElement) and the
-    // MESSAGE_CONTENT_LAYOUT_EVENT dispatched by MessageContent for ongoing
-    // size changes. The MutationObserver that was here fired on every token
-    // during streaming and caused a measurement storm.
+    // Register once; the border-box observer owns subsequent media resizes.
     // A deferred ResizeObserver notification must not expose a new row's
     // header at its estimated position before the body has been measured.
     el.setAttribute(MESSAGE_ROW_MEASURING_ATTRIBUTE, '')
-    measure()
+    measureElement(el)
     if (el.hasAttribute(MESSAGE_ROW_MEASURING_ATTRIBUTE) && !el.querySelector('[data-display-pending]')) {
       // Cache hits can mount while TanStack skips synchronous scroll-time
       // measurements. Complete those in the same pre-paint batch as async
@@ -2109,15 +2160,7 @@ const VirtualRow = memo(function VirtualRow({ virtualIndex, estimatedHeight, ite
       dispatchMessageContentLayout(el, { displayReady: true })
     }
 
-    el.addEventListener('load', scheduleMeasure, true)
-    el.addEventListener('error', scheduleMeasure, true)
-
-    return () => {
-      if (pendingRaf) cancelAnimationFrame(pendingRaf)
-      el.removeEventListener('load', scheduleMeasure, true)
-      el.removeEventListener('error', scheduleMeasure, true)
-      measureElement(null)
-    }
+    return () => measureElement(null)
   }, [measureElement])
 
   const relaxed = styleMode === 'extension-relaxed'

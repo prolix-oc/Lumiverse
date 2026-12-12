@@ -1,30 +1,8 @@
 import assert from 'node:assert/strict'
-import { fileURLToPath } from 'node:url'
-import { createServer } from 'vite'
-import react from '@vitejs/plugin-react'
 import { launchTestBrowser } from '../../scripts/e2e-diagnostics/browser-runtime.mjs'
+import { startMessageListServer } from './message-list-server.mjs'
 
-const frontend = fileURLToPath(new URL('../', import.meta.url))
-const server = await createServer({
-  configFile: false, root: frontend, appType: 'custom', logLevel: 'warn', plugins: [react()],
-  optimizeDeps: { entries: ['tests/message-list-scroll.fixture.tsx'] },
-  resolve: { alias: { '@': `${frontend}/src` } },
-  define: { __APP_VERSION__: JSON.stringify('test') },
-  server: { host: '127.0.0.1', port: 0, hmr: false },
-})
-server.middlewares.use(async (req, res, next) => {
-  if (req.url.startsWith('/api/')) {
-    res.setHeader('Content-Type', 'application/json')
-    res.end(JSON.stringify({ data: [] }))
-    return
-  }
-  if (req.url.split('?')[0] !== '/') return next()
-  res.setHeader('Content-Type', 'text/html')
-  res.end(await server.transformIndexHtml(req.url, `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-    <link rel="icon" href="data:,"><style>html,body,#root{margin:0;height:100%;overflow:hidden}#root{display:flex;flex-direction:column}</style>
-    <div id="root"></div><script type="module" src="/tests/message-list-scroll.fixture.tsx"></script>`))
-})
-await server.listen()
+const server = await startMessageListServer()
 try {
   for (const name of (process.env.RESIZE_BROWSERS || 'chromium,firefox,webkit').split(',')) {
     const runtime = await launchTestBrowser(name)

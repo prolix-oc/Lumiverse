@@ -510,7 +510,7 @@ app.get("/:id/open", async (c) => {
     : null;
   return c.json({
     chat: { ...chat, character_display_owner },
-    messages: svc.listMessagesTail(userId, chat.id, limit, { light: true }),
+    messages: await svc.withChatImageDimensions(userId, svc.listMessagesTail(userId, chat.id, limit, { light: true })),
     characters,
   });
 });
@@ -873,18 +873,19 @@ app.get("/:chatId/messages", async (c) => {
       return c.json({ error: "beforeIndex and beforeId must identify a message boundary" }, 400);
     }
     const limit = Math.min(parsePagination(c.req.query("limit"), undefined).limit, 1000);
-    return c.json(await svc.listMessagesBefore(userId, chatId, { index, id }, limit, { light }));
+    const page = await svc.listMessagesBefore(userId, chatId, { index, id }, limit, { light });
+    return c.json(await svc.withChatImageDimensions(userId, page));
   }
 
   // tail=true fetches the last N messages efficiently (single index scan from end)
   if (c.req.query("tail") === "true") {
     const requestedLimit = parsePagination(c.req.query("limit"), undefined).limit;
     const limit = Math.min(requestedLimit, 1000);
-    return c.json(svc.listMessagesTail(userId, chatId, limit, { light }));
+    return c.json(await svc.withChatImageDimensions(userId, svc.listMessagesTail(userId, chatId, limit, { light })));
   }
 
   const pagination = parsePagination(c.req.query("limit"), c.req.query("offset"));
-  return c.json(svc.listMessages(userId, chatId, pagination, { light }));
+  return c.json(await svc.withChatImageDimensions(userId, svc.listMessages(userId, chatId, pagination, { light })));
 });
 
 app.get("/:chatId/messages/:id/position", (c) => {

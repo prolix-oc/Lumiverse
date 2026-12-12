@@ -68,17 +68,20 @@ describe('shouldAdjustMessageListScrollOnResize', () => {
     })).toBe(true)
   })
 
-  test('keeps the default adjustment for non-streaming rows above the viewport', () => {
-    expect(shouldAdjustMessageListScrollOnResize({
+  test('only compensates the full height of a measured row wholly above the viewport', () => {
+    const input = {
       delta: 48,
       itemStart: 1200,
-      itemEnd: 1700,
+      itemEnd: 1300,
       scrollOffset: 1350,
-      scrollDirection: 'forward',
+      scrollDirection: 'forward' as const,
       hasMeasuredSize: true,
       isPinned: false,
       isStreamingTail: false,
-    })).toBe(true)
+    }
+    expect(shouldAdjustMessageListScrollOnResize(input)).toBe(true)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, itemEnd: 1700 })).toBe(false)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, hasReadingAnchor: true })).toBe(false)
   })
 
   test('preserves first-measurement compensation while scrolling backward', () => {

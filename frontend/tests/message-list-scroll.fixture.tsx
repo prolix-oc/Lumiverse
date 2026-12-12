@@ -4,7 +4,7 @@ import MessageList from '@/components/chat/MessageList'
 import { useStore } from '@/store'
 import { messagesApi } from '@/api/chats'
 import { registerDisplayResolver } from '@/lib/spindle/display-resolver-registry'
-import { resetDisplayRegexCachesForTests } from '@/hooks/useDisplayRegex'
+import { invalidateDisplayRegexCacheForMessage, resetDisplayRegexCachesForTests } from '@/hooks/useDisplayRegex'
 import { initI18n } from '@/i18n'
 import { reconcileMessageTagRuntimeCapabilities } from '@/lib/spindle/message-tag-runtime-readiness'
 import type { Message } from '@/types/api'
@@ -41,6 +41,7 @@ useStore.setState({
 } as never)
 reconcileMessageTagRuntimeCapabilities([])
 
+let hideStatus = false
 registerDisplayResolver('scroll-fixture', {
   ready: () => true,
   finalizeWithoutScripts: true,
@@ -51,6 +52,10 @@ registerDisplayResolver('scroll-fixture', {
   resolveTemplates: async ({ templates }) => ({ resolved: templates }),
   applyScripts: async ({ content }) => {
     await new Promise(resolve => setTimeout(resolve, displayDelay))
+    if (mode === 'reflow') {
+      return { content: content.replace(/\[status:(hidden|shown)\]/g, (_, state) =>
+        hideStatus || state === 'hidden' ? '' : Array.from({ length: 8 }, (_, i) => `Status line ${i}.`).join('\n\n')) }
+    }
     const index = Number(content.match(/^(?:Source|Message) (\d+)/)?.[1])
     return { content: isHtml(index)
       ? `<div><style>.fixture-html{padding:18px;background:#323044;border:1px solid #a99cdb}.fixture-html p{margin:0 0 12px}</style><article class="fixture-html" style="min-height:${120 + index % 9 * 180}px"><p>Rendered card ${index}</p><p>${'Resolved HTML content. '.repeat(1 + index % 6)}</p></article></div>`
@@ -64,6 +69,10 @@ messagesApi.before = async (_chatId, boundary, limit) => {
   return { data: older.slice(-limit), has_more: older.length > limit, limit }
 }
 Object.assign(window, {
+  setFixtureStatusHidden(hidden: boolean) {
+    hideStatus = hidden
+    invalidateDisplayRegexCacheForMessage('message-119')
+  },
   scrollFixtureStore: useStore,
   clearScrollFixtureCaches: resetDisplayRegexCachesForTests,
   scrollFixtureLoadedCount: () => useStore.getState().messages.length,

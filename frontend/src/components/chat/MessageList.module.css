@@ -73,7 +73,7 @@
    source cannot collapse a previously measured HTML row and move the range. */
 .virtualRow:has(:global([data-display-pending])) {
   box-sizing: border-box;
-  height: var(--message-row-estimated-height);
+  height: var(--message-row-reserved-height, var(--message-row-estimated-height));
   overflow: hidden;
 }
 
