@@ -1054,6 +1054,7 @@ export type PackSortField = 'name' | 'updated' | 'created'
 export interface PacksSlice {
   packs: Pack[]
   selectedPackId: string | null
+  workshopPackId: string | null
   packSearchQuery: string
   packFilterTab: PackFilterTab
   packSortField: PackSortField
@@ -1071,6 +1072,7 @@ export interface PacksSlice {
   updatePackInStore: (id: string, pack: Pack) => void
   removePack: (id: string) => void
   setSelectedPackId: (id: string | null) => void
+  setWorkshopPackId: (id: string | null) => void
   setPackSearchQuery: (query: string) => void
   setPackFilterTab: (tab: PackFilterTab) => void
   setPackSortField: (field: PackSortField) => void
@@ -1082,7 +1084,6 @@ export interface PacksSlice {
   setSelectedLoomUtils: (items: LoomItem[]) => void
   setSelectedLoomRetrofits: (items: LoomItem[]) => void
   setPackWithItems: (id: string, data: PackWithItems) => void
-  removePackWithItems: (id: string) => void
 }
 
 // ---- Council Slice ----

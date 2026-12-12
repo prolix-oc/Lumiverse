@@ -6,6 +6,7 @@ import { settingsApi } from '@/api/settings'
 export const createPacksSlice: StateCreator<PacksSlice> = (set) => ({
   packs: [],
   selectedPackId: null,
+  workshopPackId: null,
   packSearchQuery: '',
   packFilterTab: 'all',
   packSortField: 'updated',
@@ -21,9 +22,23 @@ export const createPacksSlice: StateCreator<PacksSlice> = (set) => ({
   setPacks: (packs: Pack[]) => set({ packs }),
   addPack: (pack: Pack) => set((s) => ({ packs: [pack, ...s.packs] })),
   updatePackInStore: (id: string, pack: Pack) =>
-    set((s) => ({ packs: s.packs.map((p) => (p.id === id ? pack : p)) })),
-  removePack: (id: string) => set((s) => ({ packs: s.packs.filter((p) => p.id !== id) })),
+    set((s) => ({
+      packs: s.packs.map((p) => (p.id === id ? pack : p)),
+      packsWithItems: s.packsWithItems[id]
+        ? { ...s.packsWithItems, [id]: { ...s.packsWithItems[id], ...pack } }
+        : s.packsWithItems,
+    })),
+  removePack: (id: string) => set((s) => {
+    const { [id]: _, ...packsWithItems } = s.packsWithItems
+    return {
+      packs: s.packs.filter((p) => p.id !== id),
+      packsWithItems,
+      selectedPackId: s.selectedPackId === id ? null : s.selectedPackId,
+      workshopPackId: s.workshopPackId === id ? null : s.workshopPackId,
+    }
+  }),
   setSelectedPackId: (id: string | null) => set({ selectedPackId: id }),
+  setWorkshopPackId: (id: string | null) => set({ workshopPackId: id }),
   setPackSearchQuery: (query: string) => set({ packSearchQuery: query }),
   setPackFilterTab: (tab) => {
     set({ packFilterTab: tab })
@@ -63,9 +78,4 @@ export const createPacksSlice: StateCreator<PacksSlice> = (set) => ({
   },
   setPackWithItems: (id: string, data: PackWithItems) =>
     set((s) => ({ packsWithItems: { ...s.packsWithItems, [id]: data } })),
-  removePackWithItems: (id: string) =>
-    set((s) => {
-      const { [id]: _, ...rest } = s.packsWithItems
-      return { packsWithItems: rest }
-    }),
 })

@@ -4,29 +4,25 @@ title: Managing Packs
 
 # Managing Packs
 
-Packs are managed through the **Content Workshop** panel.
+Use **Pack Browser** to install and browse packs. Use **Creator Workshop** to create, edit, and export custom packs.
 
 ---
 
 ## Viewing Installed Packs
 
-Open the **Content Workshop** panel to see all installed packs. Each pack shows:
+Open **Pack Browser** to see installed packs. Filter by **Custom** or **Downloaded**, then open a pack to view its contents. Use the eye button beside a Lumia, Loom item, or Council tool to preview its text without editing it.
 
-- Pack name and author
-- Version number
-- Whether it's a custom (user-created) pack or downloaded
-- Number of Lumia items, Loom items, and Tools included
+To edit a custom pack, select **Edit in Creator Workshop**. To customize an installed download, choose **Make editable** and confirm. This moves the same pack into **My Packs** without duplicating its items or resetting your selections.
 
 ---
 
 ## Creating a Custom Pack
 
-1. Open the **Content Workshop** panel
+1. Open **Creator Workshop**
 2. Click **New Pack**
-3. Fill in the pack details:
+3. Open **Edit pack details** to set:
     - **Name** — Pack name
     - **Author** — Your name
-    - **Version** — Version number
 4. Add items:
     - **Add Lumia** — Create a new AI persona
     - **Add Loom** — Create a narrative content block
@@ -69,15 +65,14 @@ Open the **Content Workshop** panel to see all installed packs. Each pack shows:
 
 ### Export
 
-1. Select a pack in the Content Workshop
+1. Select a pack in Creator Workshop
 2. Click **Export**
 3. The pack is saved as a JSON file with all items included
 
 ### Import
 
-1. Click **Import Pack** in the Content Workshop
-2. Select a pack JSON file
-3. The pack and all its items are created
+- **Install a pack:** In Pack Browser, click **Import Pack** and choose a JSON file, a URL, or a pack from Lucid Cards. It appears under **Downloaded**.
+- **Import a pack to edit:** In Creator Workshop, click **Import JSON Pack** and select a JSON file. It appears under **My Packs**, ready to edit.
 
 ---
 

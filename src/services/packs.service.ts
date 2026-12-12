@@ -613,7 +613,11 @@ function normalizePackPayload(raw: any): PackImportPayload {
   };
 }
 
-export function importPack(userId: string, rawPayload: PackImportPayload): PackWithItems {
+export function importPack(
+  userId: string,
+  rawPayload: PackImportPayload,
+  { isCustom = false }: { isCustom?: boolean } = {},
+): PackWithItems {
   const payload = normalizePackPayload(rawPayload);
   const db = getDb();
   const id = uuidv4();
@@ -629,7 +633,7 @@ export function importPack(userId: string, rawPayload: PackImportPayload): PackW
       payload.author || "",
       payload.coverUrl || null,
       payload.version || "1.0.0",
-      0, // downloaded pack, not custom
+      isCustom ? 1 : 0,
       payload.sourceUrl || null,
       JSON.stringify(payload.extras || {}),
       now, now

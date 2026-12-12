@@ -33,10 +33,10 @@ export default function ContentWorkshop() {
   const removePack = useStore((s) => s.removePack)
   const packsWithItems = useStore((s) => s.packsWithItems)
   const setPackWithItems = useStore((s) => s.setPackWithItems)
-  const removePackWithItems = useStore((s) => s.removePackWithItems)
   const updatePackInStore = useStore((s) => s.updatePackInStore)
   const openModal = useStore((s) => s.openModal)
   const loadAvailableTools = useStore((s) => s.loadAvailableTools)
+  const workshopPackId = useStore((s) => s.workshopPackId)
 
   const [loading, setLoading] = useState(true)
   const [editingPack, setEditingPack] = useState<Pack | null>(null)
@@ -68,6 +68,33 @@ export default function ContentWorkshop() {
     }
     load()
   }, [setPacks, setPackWithItems])
+
+  // The drawer keeps tab roots mounted. Handle handoffs even after the
+  // Workshop has already loaded, including packs outside its first page.
+  useEffect(() => {
+    if (loading || !workshopPackId) return
+    let cancelled = false
+
+    async function openPack(packId: string) {
+      try {
+        const pack = await packsApi.get(packId)
+        if (cancelled || !pack.is_custom) return
+        const state = useStore.getState()
+        if (state.packs.some((p) => p.id === pack.id)) updatePackInStore(pack.id, pack)
+        else addPack(pack)
+        setPackWithItems(pack.id, pack)
+        setSelectedPackId(pack.id)
+        setExpandedPacks((prev) => new Set(prev).add(pack.id))
+      } catch {
+        if (!cancelled) useStore.getState().addToast({ type: 'error', message: t('creatorWorkshop.workshop.failedLoadItems') })
+      } finally {
+        if (!cancelled) useStore.getState().setWorkshopPackId(null)
+      }
+    }
+
+    void openPack(workshopPackId)
+    return () => { cancelled = true }
+  }, [loading, workshopPackId, addPack, setPackWithItems, updatePackInStore, t])
 
   const customPacks = packs.filter((p) => p.is_custom)
 
@@ -146,7 +173,6 @@ export default function ContentWorkshop() {
         await packsApi.delete(deleteTarget.packId)
         void loadAvailableTools()
         removePack(deleteTarget.packId)
-        removePackWithItems(deleteTarget.packId)
         if (selectedPackId === deleteTarget.packId) {
           setSelectedPackId(customPacks.find((p) => p.id !== deleteTarget.packId)?.id || null)
         }
@@ -165,7 +191,7 @@ export default function ContentWorkshop() {
       console.error('Failed to delete:', err)
     }
     setDeleteTarget(null)
-  }, [deleteTarget, removePack, removePackWithItems, selectedPackId, customPacks, refreshPack, loadAvailableTools])
+  }, [deleteTarget, removePack, selectedPackId, customPacks, refreshPack, loadAvailableTools])
 
   const handleExport = useCallback(async (packId: string) => {
     try {
@@ -201,13 +227,10 @@ export default function ContentWorkshop() {
       const text = await file.text()
       const raw = JSON.parse(text)
       const payload = normalizePackJson(raw)
-      const result = await packsApi.importJson(payload)
+      const result = await packsApi.importJson(payload, { isCustom: true })
       void loadAvailableTools()
-      // Mark as custom so it appears in the Creator Workshop as editable
-      await packsApi.update(result.id, { is_custom: true })
-      const updated = { ...result, is_custom: true }
-      addPack(updated)
-      setPackWithItems(result.id, updated)
+      addPack(result)
+      setPackWithItems(result.id, result)
       setSelectedPackId(result.id)
       setExpandedPacks((prev) => new Set(prev).add(result.id))
     } catch (err) {

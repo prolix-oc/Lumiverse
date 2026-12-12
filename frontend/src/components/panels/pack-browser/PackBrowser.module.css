@@ -248,6 +248,9 @@
 
 .sectionHeader {
   display: flex;
+  width: 100%;
+  border: none;
+  text-align: start;
   align-items: center;
   gap: 8px;
   padding: 8px 12px;
@@ -266,25 +269,6 @@
 .sectionCount {
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   color: var(--lumiverse-text-muted);
-}
-
-.sectionAddBtn {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid var(--lumiverse-border);
-  background: transparent;
-  color: var(--lumiverse-text-dim);
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  cursor: pointer;
-  transition: all var(--lumiverse-transition-fast);
-}
-
-.sectionAddBtn:hover {
-  background: var(--lumiverse-fill);
-  color: var(--lumiverse-text);
 }
 
 .sectionContent {
@@ -381,15 +365,6 @@
   text-overflow: ellipsis;
 }
 
-.loomPreview {
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  color: var(--lumiverse-text-muted);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 120px;
-}
-
 .categoryBadge {
   font-size: calc(10px * var(--lumiverse-font-scale, 1));
   padding: 1px 6px;
@@ -401,40 +376,26 @@
   white-space: nowrap;
 }
 
-/* Item actions */
-.itemActions {
-  display: flex;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-/* .itemActionBtn, .itemActionBtnDanger — migrated to shared Button component */
-
 .itemActionBtnActive {
   background: rgba(139, 92, 246, 0.1);
   color: var(--lumiverse-primary);
 }
 
-/* Lumia entry wrapper (row + optional preview panel) */
-.lumiaEntry {
-  display: flex;
-  flex-direction: column;
-}
-
-/* Lumia content preview panel */
-.lumiaPreviewPanel {
+/* Pack item content preview */
+.itemPreviewPanel {
   border-top: 1px solid var(--lumiverse-border);
   background: var(--lumiverse-fill-subtle);
 }
 
-.lumiaPreviewTabs {
+.itemPreviewTabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   padding: 8px 12px;
   border-bottom: 1px solid var(--lumiverse-border);
 }
 
-.lumiaPreviewTab {
+.itemPreviewTab {
   padding: 3px 8px;
   border-radius: 4px;
   border: 1px solid var(--lumiverse-border);
@@ -447,19 +408,19 @@
   transition: all var(--lumiverse-transition-fast);
 }
 
-.lumiaPreviewTabActive {
+.itemPreviewTabActive {
   background: rgba(139, 92, 246, 0.15);
   border-color: rgba(139, 92, 246, 0.4);
   color: var(--lumiverse-primary);
 }
 
-.lumiaPreviewContent {
+.itemPreviewContent {
   padding: 8px 12px;
   max-height: 150px;
   overflow-y: auto;
 }
 
-.lumiaPreviewText {
+.itemPreviewText {
   margin: 0;
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   line-height: 1.6;
@@ -570,44 +531,6 @@
 
 .fieldInput:focus {
   border-color: var(--lumiverse-primary);
-}
-
-.fieldSelect {
-  padding: 7px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--lumiverse-border);
-  background: var(--lumiverse-fill-subtle);
-  color: var(--lumiverse-text);
-  font-size: calc(13px * var(--lumiverse-font-scale, 1));
-  outline: none;
-  width: 100%;
-  box-sizing: border-box;
-}
-
-.fieldTextarea {
-  padding: 7px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--lumiverse-border);
-  background: var(--lumiverse-fill-subtle);
-  color: var(--lumiverse-text);
-  font-size: calc(13px * var(--lumiverse-font-scale, 1));
-  outline: none;
-  width: 100%;
-  box-sizing: border-box;
-  resize: vertical;
-  min-height: 80px;
-  font-family: inherit;
-  line-height: 1.5;
-}
-
-.fieldTextarea:focus {
-  border-color: var(--lumiverse-primary);
-}
-
-.charCount {
-  font-size: calc(11px * var(--lumiverse-font-scale, 1));
-  color: var(--lumiverse-text-muted);
-  text-align: right;
 }
 
 /* .btnCancel, .btnSave — migrated to shared Button component */
