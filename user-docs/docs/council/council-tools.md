@@ -74,6 +74,18 @@ Each Loom Tool has:
 - **Result Variable** — Where the result is stored (accessible via `{{loomCouncilResult::variable_name}}`)
 - **Store in Deliberation** — Whether results appear in the deliberation block
 
+### Giving feedback a distinct voice
+
+By default, sidecar feedback is analytical. To make a custom tool sound like an inner voice, ask for that form in the tool's **Prompt**, not in the chat. For example:
+
+> Give one short, labeled inner aside in the assigned member's voice. Notice one concrete detail from the scene and offer an interpretation. Do not advance the scene or decide what the player's character thinks or does.
+
+That changes what appears in **Council → Feedback**. If you also want the main reply to include inner asides, enable **Store in Deliberation**, include `{{lumiaCouncilDeliberation}}` in the active preset, and add an explicit presentation instruction to that preset:
+
+> Where useful, adapt one or two Council observations into short, labeled inner asides. Keep them separate from character dialogue and leave the player's choices open.
+
+Without a preset instruction for inner voices or active OOC commentary, the main model uses Council feedback silently.
+
 ---
 
 ## MCP Tools
