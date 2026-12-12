@@ -1,3 +1,5 @@
+import { prepareEmbeddedImage, syncEmbeddedImageReservation } from './embeddedImageSizing'
+
 // Remember source attributes separately from live attributes: native details,
 // form controls and regex actions can change their state between stream frames.
 const sourceAttributes = new WeakMap<Element, Map<string, string>>()
@@ -59,6 +61,7 @@ export function reconcileMessageHtml(root: HTMLElement | ShadowRoot, next: HTMLE
     images.set(key, pool)
   }
   const used = new Set<Node>()
+  const baseURI = root.ownerDocument.baseURI
 
   const patchChildren = (parent: Node, desired: Node) => {
     const candidates = new Map<string, { nodes: Node[]; index: number }>()
@@ -85,11 +88,17 @@ export function reconcileMessageHtml(root: HTMLElement | ShadowRoot, next: HTMLE
           if (!used.has(candidate)) { current = candidate; break }
         }
       }
+      const isNew = !current
       current ??= child.cloneNode(false)
       used.add(current)
 
       if (current.nodeType === Node.ELEMENT_NODE) {
-        syncAttributes(current as Element, child as Element)
+        const element = current as Element
+        syncAttributes(element, child as Element)
+        if (element.localName === 'img' && element.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+          if (isNew) prepareEmbeddedImage(element as HTMLImageElement, child as HTMLImageElement, baseURI)
+          else syncEmbeddedImageReservation(element as HTMLImageElement, child as HTMLImageElement)
+        }
       } else if (current.nodeValue !== child.nodeValue) {
         current.nodeValue = child.nodeValue
       }

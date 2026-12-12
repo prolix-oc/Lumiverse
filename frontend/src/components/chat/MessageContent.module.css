@@ -524,6 +524,13 @@
 }
 
 /* ── Images ── */
+/* Also installed inside HTML islands. Do not outrank authored sizing rules. */
+:where(img[data-lumiverse-embedded-image-size]) {
+  contain: size;
+  contain-intrinsic-size: var(--lumiverse-embedded-image-width) var(--lumiverse-embedded-image-height);
+  aspect-ratio: auto var(--lumiverse-embedded-image-ratio);
+}
+
 .proseImageWrap {
   display: inline-block;
   margin: 8px 0;

@@ -6,16 +6,28 @@ import { JSDOM } from 'jsdom'
 import type { PackWithItems } from '@/types/api'
 import type { PacksSlice } from '@/types/store'
 
-const fixture = {
+const common = { version: '1.0.0', created_at: 1, updated_at: 1 }
+const itemDefaults = { ...common, pack_id: 'installed', author_name: 'Original author', sort_order: 0 }
+const fixture: PackWithItems = {
+  ...common,
   id: 'installed',
+  user_id: 'owner',
   name: 'Installed pack',
   author: 'Original author',
+  cover_url: null,
   is_custom: false,
-  lumia_items: [{ id: 'lumia', name: 'Aster', definition: 'A careful observer', personality: '', behavior: '' }],
-  loom_items: [{ id: 'loom', name: 'Quiet', category: 'narrative_style', content: 'Use a restrained style' }],
-  loom_tools: [{ id: 'tool', tool_name: 'review', prompt: 'Review the scene', description: 'A second opinion' }],
-  regex_scripts: [],
-} as PackWithItems
+  source_url: null,
+  extras: {},
+  lumia_items: [{
+    ...itemDefaults, id: 'lumia', name: 'Aster', avatar_url: null, gender_identity: 3,
+    definition: 'A careful observer', personality: '', behavior: '',
+  }],
+  loom_items: [{ ...itemDefaults, id: 'loom', name: 'Quiet', category: 'narrative_style', content: 'Use a restrained style' }],
+  loom_tools: [{
+    ...itemDefaults, id: 'tool', tool_name: 'review', display_name: '', prompt: 'Review the scene',
+    description: 'A second opinion', input_schema: {}, result_variable: '', store_in_deliberation: false,
+  }],
+}
 
 let installed = fixture
 const editedIds: string[] = []
@@ -24,8 +36,7 @@ const loadAvailableTools = mock(async () => {})
 const navigate = mock((_tab: string) => {})
 
 mock.module('@/api/client', () => ({
-  get: async (path: string, params?: { include_items?: string }) =>
-    path === '/packs' ? { data: params?.include_items ? [] : [installed] } : installed,
+  get: async (path: string) => path === '/packs' ? { data: [installed] } : installed,
   post: async (path: string, payload: { name?: string }) => {
     importPaths.push(path)
     return {
@@ -130,6 +141,8 @@ test('installed packs preview every item type and become editable only after con
   expect(editedIds).toHaveLength(0)
   expect(navigate).not.toHaveBeenCalled()
 
+  // The detail remains open even if the pack is no longer in the loaded page.
+  act(() => useStore.getState().setPacks([]))
   act(() => button(browser, 'packBrowser.makeEditable').click())
   await act(async () => button(browser.querySelector('[role="dialog"]')!, 'packBrowser.makeEditable').click())
   expect(editedIds).toEqual(['/packs/installed'])

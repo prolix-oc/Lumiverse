@@ -1,4 +1,5 @@
 import { acquireIOSMediaImage, type IOSMediaLease } from './ios-media-cache'
+import { clearEmbeddedImageSizes } from './embeddedImageSizing'
 
 /**
  * Short-lived image decode coordinator for virtualized lists.
@@ -255,6 +256,7 @@ export function onImageDecoded(src: string, callback: () => void): () => void {
 /** Clear lightweight state and disregard any decode that finishes afterward. */
 export function clearImageCache(): void {
   cacheGeneration += 1
+  clearEmbeddedImageSizes()
   recentlyDecoded.clear()
   subscribers.clear()
   pending.clear()

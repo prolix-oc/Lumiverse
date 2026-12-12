@@ -255,6 +255,7 @@
   gap: 8px;
   padding: 8px 12px;
   background: var(--lumiverse-fill-subtle);
+  color: var(--lumiverse-text-dim);
   cursor: pointer;
   user-select: none;
 }

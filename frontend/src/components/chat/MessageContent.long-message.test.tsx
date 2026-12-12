@@ -221,9 +221,9 @@ describe('MessageContent display readiness', () => {
 })
 
 describe('MessageContent streaming height lock', () => {
-  async function render(isStreaming: boolean) {
+  async function render(isStreaming: boolean, content = 'Streaming text') {
     await act(async () => {
-      root?.render(<MessageContent content="Streaming text" isUser={false} userName="Reader" isStreaming={isStreaming} disableInterceptors />)
+      root?.render(<MessageContent content={content} isUser={false} userName="Reader" isStreaming={isStreaming} disableInterceptors />)
     })
   }
 
@@ -269,6 +269,38 @@ describe('MessageContent streaming height lock', () => {
       for (const observer of resizeObservers) observer.trigger()
       await frames.flush()
       expect(body.style.minHeight).toBe('300px')
+    } finally {
+      await act(async () => { root?.unmount(); root = null })
+      frames.restore()
+    }
+  })
+
+  test('rebases to a newly closed island without dropping the lock for the following prose', async () => {
+    const openWidget = '<section class="widget"><style>.widget { display: grid }</style><p>One</p><p>Two</p>'
+    await render(false)
+    const body = setRenderedBodyHeight(100)
+    const frames = controlFrames()
+    try {
+      await render(true, openWidget)
+      setRenderedBodyHeight(400)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('400px')
+
+      setRenderedBodyHeight(460)
+      for (const observer of resizeObservers) observer.trigger()
+      setRenderedBodyHeight(140)
+      const closedWidget = `${openWidget}</section>`
+      await render(true, `${closedWidget}\n\nMore prose`)
+      expect(host.querySelector('[data-lumiverse-html-island]')?.shadowRoot?.querySelector('.widget')).not.toBeNull()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('140px')
+
+      setRenderedBodyHeight(110)
+      await render(true, `${closedWidget}\n\nMore prose after closing the widget`)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('140px')
     } finally {
       await act(async () => { root?.unmount(); root = null })
       frames.restore()

@@ -464,6 +464,16 @@ const VOID_HTML_TAGS = new Set([
   'wbr',
 ])
 
+// Kept separate from island prose styles so .not-prose still reserves image space.
+// Match the zero-specificity rule in MessageContent.module.css.
+const ISLAND_IMAGE_RESERVATION_CSS = `
+  :where(img[data-lumiverse-embedded-image-size]) {
+    contain: size;
+    contain-intrinsic-size: var(--lumiverse-embedded-image-width) var(--lumiverse-embedded-image-height);
+    aspect-ratio: auto var(--lumiverse-embedded-image-ratio);
+  }
+`
+
 const ISLAND_BASE_CSS = `
   :host {
     display: flow-root;
@@ -1423,7 +1433,7 @@ export function IsolatedHtml({ html, isStreaming }: { html: string; isStreaming:
     if (!el) return
     const shadow = el.shadowRoot ?? el.attachShadow({ mode: 'open' })
     clearChatFindHighlights(shadow)
-    const next = createMessageHtmlTree(`<style data-lumi-island-base>${ISLAND_BASE_CSS}</style>${html}`)
+    const next = createMessageHtmlTree(`<style data-lumi-island-image-sizing>${ISLAND_IMAGE_RESERVATION_CSS}</style><style data-lumi-island-base>${ISLAND_BASE_CSS}</style>${html}`)
     for (const actionEl of next.querySelectorAll<HTMLElement>('[data-lumiverse-regex-action]')) {
       actionEl.style.cursor = 'pointer'
     }
@@ -2340,6 +2350,7 @@ export default function MessageContent({
   // transient DOM shrinkage (unclosed tags snapping shut, image placeholders
   // collapsing, etc.) cannot make the virtualized row height oscillate. The
   // lock is applied directly to the DOM to avoid React re-render thrash.
+  const rebaseStreamingHeightRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const contentBody = contentBodyRef.current
     if (!contentBody) return
@@ -2355,6 +2366,16 @@ export default function MessageContent({
     let maxHeight = contentBody.offsetHeight
     let pendingRaf = 0
     contentBody.style.minHeight = `${maxHeight}px`
+
+    rebaseStreamingHeightRef.current = () => {
+      if (pendingRaf) {
+        window.cancelAnimationFrame(pendingRaf)
+        pendingRaf = 0
+      }
+      contentBody.style.minHeight = ''
+      maxHeight = contentBody.offsetHeight
+      contentBody.style.minHeight = `${maxHeight}px`
+    }
 
     const updateMinHeight = () => {
       const h = contentBody.offsetHeight
@@ -2377,14 +2398,31 @@ export default function MessageContent({
     observer.observe(contentBody)
 
     return () => {
+      rebaseStreamingHeightRef.current = null
       observer.disconnect()
       if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
     }
   }, [isStreaming])
 
-  const renderedBlocks = useMemo(() => {
+  const { elements: renderedBlocks, islands: renderedIslands } = useMemo(() => {
     const elements: React.ReactNode[] = []
+    const islands: string[] = []
     let oocIndex = 0
+
+    const appendContentPieces = (content: string, blockIndex: number) => {
+      const pieces = formatContentPieces(content, isStreaming, skipFormattingHealing)
+      for (let p = 0; p < pieces.length; p++) {
+        const piece = pieces[p]
+        if (piece.type === 'island') {
+          islands.push(piece.content)
+          elements.push(<IsolatedHtml key={`${blockIndex}-island-${p}`} html={piece.content} isStreaming={isStreaming} />)
+        } else if (piece.type === 'youtubeEmbed') {
+          elements.push(<TrustedYouTubeEmbed key={`${blockIndex}-youtube-${p}`} embed={piece.embed} />)
+        } else {
+          elements.push(<ProseHtml key={`${blockIndex}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />)
+        }
+      }
+    }
 
     // For IRC mode, gather ALL OOC blocks into one grouped chat room
     // rendered at the position of the last OOC block
@@ -2412,17 +2450,7 @@ export default function MessageContent({
           }
           // Otherwise skip — OOC content is hidden until rendered in the grouped box
         } else {
-          const pieces = formatContentPieces(block.content, isStreaming, skipFormattingHealing)
-          for (let p = 0; p < pieces.length; p++) {
-            const piece = pieces[p]
-            elements.push(
-              piece.type === 'island'
-                ? <IsolatedHtml key={`${i}-island-${p}`} html={piece.content} isStreaming={isStreaming} />
-                : piece.type === 'youtubeEmbed'
-                  ? <TrustedYouTubeEmbed key={`${i}-youtube-${p}`} embed={piece.embed} />
-                : <ProseHtml key={`${i}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />
-            )
-          }
+          appendContentPieces(block.content, i)
         }
       }
     } else {
@@ -2435,23 +2463,25 @@ export default function MessageContent({
           )
           oocIndex++
         } else {
-          const pieces = formatContentPieces(block.content, isStreaming, skipFormattingHealing)
-          for (let p = 0; p < pieces.length; p++) {
-            const piece = pieces[p]
-            elements.push(
-              piece.type === 'island'
-                ? <IsolatedHtml key={`${i}-island-${p}`} html={piece.content} isStreaming={isStreaming} />
-                : piece.type === 'youtubeEmbed'
-                  ? <TrustedYouTubeEmbed key={`${i}-youtube-${p}`} embed={piece.embed} />
-                : <ProseHtml key={`${i}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />
-            )
-          }
+          appendContentPieces(block.content, i)
         }
       }
     }
 
-    return elements
+    return { elements, islands }
   }, [blocks, oocEnabled, lumiaOOCStyle, isStreaming, skipFormattingHealing, skipInlineCardWrapping])
+
+  const previousIslandsRef = useRef<string[]>([])
+  useLayoutEffect(() => {
+    const previous = previousIslandsRef.current
+    previousIslandsRef.current = renderedIslands
+    // A closed HTML block can now replace provisional prose and apply its own
+    // layout. Rebase to that actual height, but keep ordinary token updates
+    // and incomplete HTML from undoing the streaming lock.
+    if (isStreaming && renderedIslands.some((island, index) => island !== previous[index])) {
+      rebaseStreamingHeightRef.current?.()
+    }
+  }, [isStreaming, renderedIslands])
 
   useLayoutEffect(() => {
     measureLongMessageOverflow()
