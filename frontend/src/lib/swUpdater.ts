@@ -26,11 +26,17 @@ function setBundleUpdatePending(pending: boolean): void {
   }
 }
 
-/** Called once from main.tsx with the registration returned by vite-plugin-pwa. */
-export function rememberRegistration(reg: ServiceWorkerRegistration | undefined): void {
+export function rememberRegistration(
+  reg: ServiceWorkerRegistration | undefined,
+  { showUpdateOverlay }: { showUpdateOverlay: boolean },
+): void {
   if (!reg) return
   registration = reg
+  if (showUpdateOverlay) watchServiceWorkerReplacement(reg)
+  if (checkRequested) void checkForServiceWorkerUpdate()
+}
 
+function watchServiceWorkerReplacement(reg: ServiceWorkerRegistration): void {
   // Registration can resolve after updatefound, with a worker already installing.
   const watchInstalling = () => {
     const installing = reg.installing
@@ -60,7 +66,6 @@ export function rememberRegistration(reg: ServiceWorkerRegistration | undefined)
     reg.addEventListener('updatefound', watchInstalling)
   }
   watchInstalling()
-  if (checkRequested) void checkForServiceWorkerUpdate()
 }
 
 export function checkForServiceWorkerUpdate(): Promise<void> {

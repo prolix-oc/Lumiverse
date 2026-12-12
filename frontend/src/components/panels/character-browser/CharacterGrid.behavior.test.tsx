@@ -89,6 +89,7 @@ class TestResizeObserver {
   readonly observe = jest.fn((target: Element) => {
     this.observed.push(target)
   })
+  readonly unobserve = jest.fn()
   readonly disconnect = jest.fn()
 
   constructor(callback: ResizeObserverCallback) {
@@ -305,6 +306,7 @@ describe('CharacterGrid responsive geometry', () => {
     const mounted = await mountGrid(Array.from({ length: 8 }, (_, index) => character(index)))
     const scrollContainer = mounted.host.querySelector('.scrollContainer') as HTMLElement
     const geometryProbe = mounted.host.querySelector('.geometryProbe') as HTMLElement
+    const columnProbe = mounted.host.querySelector('[data-character-grid-column-probe]') as HTMLElement
     const observer = resizeObservers[0]
 
     await resize([entry(scrollContainer, 900)])
@@ -317,8 +319,9 @@ describe('CharacterGrid responsive geometry', () => {
     expect(currentOptions().count).toBe(3)
     expect(currentOptions().paddingStart).toBe(28)
     expect(currentOptions().estimateSize(0)).toBe(388)
-    expect(observer.observed).toContain(scrollContainer)
-    expect(observer.observed).toContain(geometryProbe)
+    expect(observer.observed).toEqual([scrollContainer, geometryProbe, columnProbe])
+    expect(geometryProbe.parentElement).toBe(scrollContainer)
+    expect(columnProbe.parentElement).toBe(scrollContainer)
   })
 
   test('keeps mobile cards at min 140px, gap 12px, and at most two columns', async () => {
@@ -390,6 +393,27 @@ describe('CharacterGrid prefetch and cleanup', () => {
 
     expect(observers).toHaveLength(1)
     expect(observers[0].disconnect).toHaveBeenCalledTimes(1)
+  })
+
+  test('observes the current probes when an empty grid is filled again', async () => {
+    const mounted = await mountGrid([])
+    expect(resizeObservers).toHaveLength(0)
+
+    await renderGrid(mounted, [character(0)])
+    expect(resizeObservers).toHaveLength(1)
+    const [firstObserver] = resizeObservers
+    const firstColumnProbe = mounted.host.querySelector('[data-character-grid-column-probe]')
+    expect(firstObserver.observed).toContain(firstColumnProbe)
+
+    await renderGrid(mounted, [])
+    expect(firstObserver.unobserve).toHaveBeenCalledWith(firstColumnProbe)
+    expect(firstObserver.disconnect).toHaveBeenCalledTimes(1)
+
+    await renderGrid(mounted, [character(1)])
+    expect(resizeObservers).toHaveLength(2)
+    const currentColumnProbe = mounted.host.querySelector('[data-character-grid-column-probe]')
+    expect(currentColumnProbe).not.toBe(firstColumnProbe)
+    expect(resizeObservers[1].observed).toContain(currentColumnProbe)
   })
 })
 

@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, useSyncExternalStore, startTransition, memo, type CSSProperties, type PointerEvent, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
+import { Fragment, useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState, useSyncExternalStore, startTransition, memo, type CSSProperties, type FragmentInstance, type PointerEvent, type ReactNode, type TouchEvent, type WheelEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { useVirtualizer, defaultRangeExtractor, type Range, type VirtualItem, type Virtualizer } from '@tanstack/react-virtual'
@@ -238,6 +238,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const { t } = useTranslation('chat')
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const virtualRowsRef = useRef<FragmentInstance>(null)
   useScrollGate(scrollRef)
   const isPinnedRef = useRef(true)
   const userUnpinnedRef = useRef(false)
@@ -1631,30 +1632,24 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   // Watch only the short chat-load window for content that changes outside the
   // message data flow. This catches async display-regex replacements, normal
   // DOM insertions, and open shadow roots used by HTML islands. The row
-  // ResizeObserver is deliberately scoped to currently mounted rows: TanStack
-  // owns long-term measurement, while this observer merely re-arms the initial
-  // bottom pin before the user has expressed a scroll preference.
+  // ResizeObserver follows currently mounted rows through the fragment ref.
+  // TanStack owns long-term measurement; this observer only re-arms the
+  // initial bottom pin before the user has expressed a scroll preference.
   useEffect(() => {
     if (!hasRows || isStreaming) return
 
     const list = scrollRef.current
-    if (!list) return
+    const rows = virtualRowsRef.current
+    if (!list || !rows) return
 
     let stopped = false
     let pendingRaf = 0
     let watchTimer = 0
-    const observedRows = new WeakSet<HTMLElement>()
     const observedShadows = new WeakSet<ShadowRoot>()
     const rowResizeObserver = new ResizeObserver(scheduleCheck)
     const domObserver = new MutationObserver(scheduleCheck)
 
-    const observeDynamicRoots = () => {
-      for (const row of list.querySelectorAll<HTMLElement>('[data-virtual-index]')) {
-        if (observedRows.has(row)) continue
-        observedRows.add(row)
-        rowResizeObserver.observe(row)
-      }
-
+    const observeIslandRoots = () => {
       for (const island of list.querySelectorAll<HTMLElement>('[data-lumiverse-html-island]')) {
         const shadow = island.shadowRoot
         if (!shadow || observedShadows.has(shadow)) continue
@@ -1670,19 +1665,21 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       pendingRaf = requestAnimationFrame(() => {
         pendingRaf = 0
         if (stopped) return
-        observeDynamicRoots()
+        observeIslandRoots()
         extendInitialBottomPin()
       })
     }
 
     domObserver.observe(list, { childList: true, subtree: true, characterData: true })
-    observeDynamicRoots()
+    rows.observeUsing(rowResizeObserver)
+    observeIslandRoots()
     scheduleCheck()
 
     const stop = () => {
       if (stopped) return
       stopped = true
       domObserver.disconnect()
+      rows.unobserveUsing(rowResizeObserver)
       rowResizeObserver.disconnect()
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
       if (watchTimer) window.clearTimeout(watchTimer)
@@ -2063,66 +2060,68 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
         ref={rowVirtualizer.containerRef}
         className={styles.virtualSpace}
       >
-        {virtualItems.map((virtualRow) => {
-          const item = virtualListItems[virtualRow.index]
-          if (!item) return null
+        <Fragment ref={virtualRowsRef}>
+          {virtualItems.map((virtualRow) => {
+            const item = virtualListItems[virtualRow.index]
+            if (!item) return null
 
-          let content: ReactNode = null
-          let messageId: string | undefined
-          let messageIndex: number | undefined
-          let measureKey: string | undefined
+            let content: ReactNode = null
+            let messageId: string | undefined
+            let messageIndex: number | undefined
+            let measureKey: string | undefined
 
-          switch (item.type) {
-            case 'loadingOlder':
-              content = <div className={styles.loadingOlder}>{t('messageList.loadingOlder')}</div>
-              break
-            case 'message':
-              messageId = item.message.id
-              messageIndex = item.messageIndex
-              measureKey = item.measureKey
-              content = (
-                <MessageCard
-                  message={item.message}
-                  chatId={chatId}
-                  depth={visibleMessages.length - 1 - item.messageIndex}
-                  findQuery={findQuery}
-                />
-              )
-              break
-            case 'progressBar':
-              content = <GroupChatProgressBar />
-              break
-            case 'error':
-              content = (
-                <div className={styles.errorBubble}>
-                  <span className={styles.errorLabel}>{t('messageList.generationFailed')}</span> {item.error}
-                </div>
-              )
-              break
-            case 'messageFooter':
-              content = <div data-spindle-mount="message_footer" />
-              break
-            case 'bottom':
-              content = <div ref={bottomRef} />
-              break
-          }
+            switch (item.type) {
+              case 'loadingOlder':
+                content = <div className={styles.loadingOlder}>{t('messageList.loadingOlder')}</div>
+                break
+              case 'message':
+                messageId = item.message.id
+                messageIndex = item.messageIndex
+                measureKey = item.measureKey
+                content = (
+                  <MessageCard
+                    message={item.message}
+                    chatId={chatId}
+                    depth={visibleMessages.length - 1 - item.messageIndex}
+                    findQuery={findQuery}
+                  />
+                )
+                break
+              case 'progressBar':
+                content = <GroupChatProgressBar />
+                break
+              case 'error':
+                content = (
+                  <div className={styles.errorBubble}>
+                    <span className={styles.errorLabel}>{t('messageList.generationFailed')}</span> {item.error}
+                  </div>
+                )
+                break
+              case 'messageFooter':
+                content = <div data-spindle-mount="message_footer" />
+                break
+              case 'bottom':
+                content = <div ref={bottomRef} />
+                break
+            }
 
-          return (
-            <VirtualRow
-              key={virtualRow.key}
-              virtualIndex={virtualRow.index}
-              estimatedHeight={virtualRow.size}
-              itemType={item.type}
-              messageIndex={messageIndex}
-              messageId={messageId}
-              measureKey={measureKey}
-              styleMode={styleMode}
-              measureElement={rowVirtualizer.measureElement}
-            >
-              {content}
-            </VirtualRow>
-          )
-        })}
+            return (
+              <VirtualRow
+                key={virtualRow.key}
+                virtualIndex={virtualRow.index}
+                estimatedHeight={virtualRow.size}
+                itemType={item.type}
+                messageIndex={messageIndex}
+                messageId={messageId}
+                measureKey={measureKey}
+                styleMode={styleMode}
+                measureElement={rowVirtualizer.measureElement}
+              >
+                {content}
+              </VirtualRow>
+            )
+          })}
+        </Fragment>
       </div>
       <span data-spindle-mount="chat_stream_after" data-spindle-scope={`chat:${chatId}:stream-after`} style={{ display: 'contents' }} />
     </div>

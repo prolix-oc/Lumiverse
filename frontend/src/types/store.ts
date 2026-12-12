@@ -2035,7 +2035,7 @@ export interface ConnectionSlice {
    * the session so the connection-lost overlay only appears AFTER an initial healthy connection.
    */
   wsHasEverConnected: boolean
-  /** Keeps the "Updating…" overlay visible while a replacement service worker installs. */
+  /** Keeps the "Updating…" overlay visible during a worker-driven reload. */
   wsUpdatePending: boolean
   setWsConnected: (connected: boolean) => void
   setWsAuthSynced: (synced: boolean) => void

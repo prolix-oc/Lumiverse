@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { launchTestBrowser } from '../../scripts/e2e-diagnostics/browser-runtime.mjs'
 import { startMessageListServer } from './message-list-server.mjs'
 
-async function galleryRoundTrip(sized) {
+async function galleryRoundTrip({ sized, refreshHistory = false }) {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const frame = () => new Promise(requestAnimationFrame)
   const list = document.querySelector('[data-component="MessageList"]')
@@ -36,6 +36,15 @@ async function galleryRoundTrip(sized) {
   const original = gallery()
   const start = list.scrollTop
   const height = original.offsetHeight
+  const space = original.parentElement
+  const spaceHeight = space.offsetHeight
+  const scrollHeight = list.scrollHeight
+  let peakSpaceChange = 0
+  let peakScrollHeightChange = 0
+  const sampleListHeight = () => {
+    peakSpaceChange = Math.max(peakSpaceChange, Math.abs(space.offsetHeight - spaceHeight))
+    peakScrollHeightChange = Math.max(peakScrollHeightChange, Math.abs(list.scrollHeight - scrollHeight))
+  }
   const marker = () => gallery()?.querySelector('[data-component="MessageContent"] p')
   const y = top(marker())
   const lines = images().map(image => Math.round(top(image)))
@@ -45,9 +54,18 @@ async function galleryRoundTrip(sized) {
   for (let i = 0; i < 40 && gallery(); i++) {
     scroll(-180)
     await frame()
+    sampleListHeight()
   }
   await wait(350)
+  sampleListHeight()
   if (gallery() || original.isConnected) throw new Error('Gallery did not leave overscan')
+  if (refreshHistory) {
+    // Refetching history or receiving an updated message can replace the
+    // attachment objects even when the images themselves haven't changed.
+    const state = store.getState()
+    const fresh = JSON.parse(JSON.stringify(state.messages))
+    state.reconcileMessagesTail({ data: fresh, total: fresh.length, offset: 0 })
+  }
   // A browser may reuse even a no-store image within the same document.
   // Simulate eviction by changing only the preview URL, not the attachment.
   const { imagesApi } = await import('/src/api/images.ts')
@@ -58,6 +76,7 @@ async function galleryRoundTrip(sized) {
   let peakHeightChange = 0
   let pendingInView = false
   const sample = () => {
+    sampleListHeight()
     const current = gallery()
     if (!current) return
     peakHeightChange = Math.max(peakHeightChange, Math.abs(current.offsetHeight - height))
@@ -83,7 +102,7 @@ async function galleryRoundTrip(sized) {
   await frame()
   sample()
   if (!gallery() || !marker() || images().length !== 5 || images().some(i => !i.naturalWidth)) throw new Error('Gallery did not reload')
-  return { sized, pendingInView, peakTextShift, peakHeightChange, drift: top(marker()) - y }
+  return { sized, refreshHistory, pendingInView, peakTextShift, peakHeightChange, peakSpaceChange, peakScrollHeightChange, drift: top(marker()) - y }
 }
 
 const server = await startMessageListServer()
@@ -91,7 +110,7 @@ try {
   for (const name of (process.env.RESIZE_BROWSERS || 'chromium,firefox,webkit').split(',')) {
     const runtime = await launchTestBrowser(name)
     try {
-      for (const sized of [true, false]) {
+      for (const scenario of [{ sized: true }, { sized: false }, { sized: false, refreshHistory: true }]) {
         const page = await runtime.browser.newPage({ viewport: { width: 1000, height: 1100 }, reducedMotion: 'no-preference' })
         const errors = []
         page.on('pageerror', e => errors.push(e.message))
@@ -100,11 +119,13 @@ try {
           const list = document.querySelector('[data-component="MessageList"]')
           return list && !list.querySelector('[data-display-pending]') && Number(getComputedStyle(list).opacity) === 1
         })
-        const result = await page.evaluate(galleryRoundTrip, sized)
+        const result = await page.evaluate(galleryRoundTrip, scenario)
         console.log(name, JSON.stringify(result))
         assert.deepEqual(errors, [])
         assert(result.pendingInView, 'Expected to return before the previews loaded')
         assert(result.peakHeightChange <= 1, 'Remounted gallery changed row height')
+        assert(result.peakSpaceChange <= 1, 'Scrolling the gallery out and back changed the virtual list height')
+        assert(result.peakScrollHeightChange <= 1, 'Scrolling the gallery out and back changed the scroller height')
         assert(result.peakTextShift <= 1, 'Prose jumped while previews were pending')
         assert(Math.abs(result.drift) <= 1, 'Lost reading position on return')
         await page.close()

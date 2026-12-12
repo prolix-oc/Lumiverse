@@ -22,12 +22,26 @@ interface MessageAttachmentsProps {
   messageId?: string
 }
 
-// A virtual row can be evicted while the message remains in history. Keep
-// dimensions, not pixels or DOM nodes, for exactly that attachment's lifetime.
-const learnedSizes = new WeakMap<MessageAttachment, { width: number; height: number }>()
+type ImageSize = { width: number; height: number }
 
-function getImageFrameStyle(att: MessageAttachment): CSSProperties | undefined {
-  const size = att.width && att.height ? att : learnedSizes.get(att)
+const learnedSizes = new WeakMap<MessageAttachment, ImageSize>()
+// History refreshes can replace attachment objects while their rows are offscreen.
+// Keep a bounded fallback for those cases; never retain the image or its DOM node.
+const MAX_LEARNED_IMAGE_SIZES = 2048
+const learnedSizesByKey = new Map<string, ImageSize>()
+
+function rememberImageSize(att: MessageAttachment, key: string | undefined, size: ImageSize) {
+  learnedSizes.set(att, size)
+  if (!key) return
+  learnedSizesByKey.set(key, size)
+  if (learnedSizesByKey.size > MAX_LEARNED_IMAGE_SIZES) {
+    const oldest = learnedSizesByKey.keys().next().value
+    if (oldest !== undefined) learnedSizesByKey.delete(oldest)
+  }
+}
+
+function getImageFrameStyle(att: MessageAttachment, key: string | undefined): CSSProperties | undefined {
+  const size = att.width && att.height ? att : learnedSizes.get(att) ?? (key ? learnedSizesByKey.get(key) : undefined)
   if (!size?.width || !size.height) return undefined
   const { width, height } = size
   const scale = Math.min(1, 240 / width, 240 / height)
@@ -189,14 +203,15 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
               onTouchEnd={canActOnImage ? longPress.onTouchEnd : undefined}
             />
           )
-          const frame = getImageFrameStyle(att)
+          const sizeKey = chatId && messageId ? JSON.stringify([chatId, messageId, att.image_id]) : undefined
+          const frame = getImageFrameStyle(att, sizeKey)
           const imageStyle: CSSProperties = frame || isUser
             ? { objectFit: 'contain' }
             : { objectFit: 'contain', width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '240px' }
           const onLoad = frame ? notifyImageLayout : (event: SyntheticEvent<HTMLImageElement>) => {
             const { naturalWidth: width, naturalHeight: height } = event.currentTarget
             if (width && height) {
-              learnedSizes.set(att, { width, height })
+              rememberImageSize(att, sizeKey, { width, height })
               // Use the same frame on first load and every subsequent mount.
               refreshFrames()
             }

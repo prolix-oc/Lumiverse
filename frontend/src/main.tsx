@@ -74,7 +74,11 @@ if (buildId || workers) {
     registerSW({
       immediate: true,
       onNeedReload: onWorkerUpdate,
-      onRegisteredSW(_swUrl, registration) { rememberRegistration(registration) },
+      onRegisteredSW(_swUrl, registration) {
+        // Versioned pages can load the new bundle before the worker finishes
+        // precaching it. Only the worker-driven fallback waits for installation.
+        rememberRegistration(registration, { showUpdateOverlay: !buildId })
+      },
     })
   }
 }
