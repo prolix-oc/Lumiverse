@@ -257,4 +257,6 @@ streamDeck.actions.registerAction(new OpenCharacterChat());
 streamDeck.actions.registerAction(new OpenLumiverseBrowser());
 streamDeck.actions.registerAction(new LumiverseBrowserSlot());
 streamDeck.actions.registerAction(new LumiverseBrowserControl());
+// Keep supporting Stream Deck 6.6–7.0, which do not send settings message IDs.
+streamDeck.settings.useLegacySettingsBehavior = true;
 streamDeck.connect();

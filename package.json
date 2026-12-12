@@ -46,6 +46,12 @@
     "@types/css-tree": "^3.2.0"
   },
   "overrides": {
+    "@lancedb/lancedb": {
+      "@huggingface/transformers": "4.3.2"
+    },
+    "archiver": {
+      "readdir-glob": "4.0.0"
+    },
     "lru-cache": "11.2.7",
     "kysely": "0.28.17",
     "protobufjs": "8.8.0",

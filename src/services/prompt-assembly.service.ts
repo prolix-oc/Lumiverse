@@ -4,6 +4,7 @@ import { omitDisabledPenalties } from "../llm/generation-parameters";
 import { openRouterHistoryReasoning } from "../llm/providers/openrouter-continuation";
 import { supportsGeminiXhigh } from "../shared/gemini-model";
 import { zaiRequiresThinking } from "../shared/zai-model";
+import { uuidv4 } from "../utils/uuid";
 import { withVariableValues } from "../utils/variable-checkpoint";
 import {
   getTextContent,
@@ -1582,7 +1583,7 @@ export async function evaluatePromptBlockTokenCountContent(
   const tokenCountEnv = cloneEnv(macroEnv);
   tokenCountEnv.commit = false;
   tokenCountEnv.extra.worldInfoAtMarker = "";
-  const tokenCountAssemblyId = presetOwner ? crypto.randomUUID() : undefined;
+  const tokenCountAssemblyId = presetOwner ? uuidv4() : undefined;
   return evaluatePromptBlockContent(
     content,
     tokenCountEnv,
@@ -2075,7 +2076,7 @@ export async function assemblePrompt(
   const presetOwner = ctx.worldInfoQuery
     ? null
     : resolvePresetSourceOwner(preset, ctx.userId);
-  const assemblyId = presetOwner ? crypto.randomUUID() : undefined;
+  const assemblyId = presetOwner ? uuidv4() : undefined;
 
   // Extract Loom structures from preset
   const blocks: PromptBlock[] = (preset?.prompt_order ?? []).map(

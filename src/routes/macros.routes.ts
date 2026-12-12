@@ -20,6 +20,7 @@ import {
   resolvePresetSourceOwner,
 } from "../spindle/macro-interceptor";
 import type { EvaluateOptions } from "../macros/MacroEvaluator";
+import { uuidv4 } from "../utils/uuid";
 import {
   normalizePromptBlockText,
   resolvePromptBlockPlacements,
@@ -406,7 +407,7 @@ async function prepareOwnedPreview(
     sourceHint: "prompt_source:preset_block",
     sourceOwner: owner,
     alwaysDispatchOwned: true,
-    assemblyId: crypto.randomUUID(),
+    assemblyId: uuidv4(),
   };
 }
 

@@ -6,10 +6,9 @@ const require = createRequire(import.meta.url);
 let hasTransformers = false;
 try { require.resolve("@huggingface/transformers"); hasTransformers = true; } catch { /* optional LanceDB dependency */ }
 
-test.skipIf(!hasTransformers)("LanceDB's older Transformers consumer can decode, resize and crop with the Sharp override", () => {
+test.skipIf(!hasTransformers)("LanceDB's Transformers dependency can decode, resize and crop with the Sharp override", () => {
   const result = Bun.spawnSync([process.execPath, "--no-env-file", "--eval", `
-    // Transformers 3.0.2 detects browsers by 'self', which Bun also exposes.
-    // Select its Node image implementation in this isolated compatibility test.
+    // Select the Node image implementation even when Bun exposes 'self'.
     delete globalThis.self;
     const { RawImage } = await import('@huggingface/transformers');
     const { default: sharp } = await import('sharp');
