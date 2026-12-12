@@ -1,4 +1,5 @@
 import type { RecentConnections } from '@/lib/connectionRecents'
+import type { AddProfileOptions } from '@/store/slices/connections-order-merge'
 import type { CharacterIndexItem } from './api'
 import type { ConnectionLibraries } from '@/lib/connectionLibrary'
 import type { Message, Character, Persona, Preset, ConnectionProfile, ProviderInfo, RecentChat, GroupedRecentChat, PaginatedResult, Pack, PackWithItems, LumiaItem, LoomItem, ImageGenConnectionProfile, ImageGenProviderInfo } from './api'
@@ -1038,7 +1039,7 @@ export interface ConnectionsSlice {
   setProfiles: (profiles: ConnectionProfile[]) => void
   setActiveProfile: (id: string | null, reason?: ActiveProfileSwitchReason) => void
 
-  addProfile: (profile: ConnectionProfile) => void
+  addProfile: (profile: ConnectionProfile, options?: AddProfileOptions) => void
   updateProfile: (id: string, updates: Partial<ConnectionProfile>) => void
   removeProfile: (id: string) => void
   applyProfileOrder: (orderedIds: string[]) => void
@@ -1820,7 +1821,7 @@ export interface ImageGenConnectionsSlice {
 
   setImageGenProfiles: (profiles: ImageGenConnectionProfile[], expectedVersion?: number) => void
   setActiveImageGenConnection: (id: string | null) => void
-  addImageGenProfile: (profile: ImageGenConnectionProfile) => void
+  addImageGenProfile: (profile: ImageGenConnectionProfile, options?: AddProfileOptions) => void
   updateImageGenProfile: (id: string, updates: Partial<ImageGenConnectionProfile>) => void
   removeImageGenProfile: (id: string) => void
   applyImageGenProfileOrder: (orderedIds: string[]) => void
@@ -1845,7 +1846,7 @@ export interface DecisionConnectionsSlice {
   decisionProviders: import('@/types/api').DecisionProviderInfo[]
 
   setDecisionProfiles: (profiles: import('@/types/api').DecisionConnectionProfile[]) => void
-  addDecisionProfile: (profile: import('@/types/api').DecisionConnectionProfile) => void
+  addDecisionProfile: (profile: import('@/types/api').DecisionConnectionProfile, options?: AddProfileOptions) => void
   updateDecisionProfile: (id: string, updates: Partial<import('@/types/api').DecisionConnectionProfile>) => void
   removeDecisionProfile: (id: string) => void
   applyDecisionProfileOrder: (orderedIds: string[]) => void
@@ -1857,7 +1858,7 @@ export interface SttConnectionsSlice {
   sttProviders: import('@/types/api').SttProviderInfo[]
 
   setSttProfiles: (profiles: import('@/types/api').SttConnectionProfile[]) => void
-  addSttProfile: (profile: import('@/types/api').SttConnectionProfile) => void
+  addSttProfile: (profile: import('@/types/api').SttConnectionProfile, options?: AddProfileOptions) => void
   updateSttProfile: (id: string, updates: Partial<import('@/types/api').SttConnectionProfile>) => void
   removeSttProfile: (id: string) => void
   applySttProfileOrder: (orderedIds: string[]) => void
@@ -1870,7 +1871,7 @@ export interface TtsConnectionsSlice {
   ttsProviders: import('@/types/api').TtsProviderInfo[]
 
   setTtsProfiles: (profiles: import('@/types/api').TtsConnectionProfile[]) => void
-  addTtsProfile: (profile: import('@/types/api').TtsConnectionProfile) => void
+  addTtsProfile: (profile: import('@/types/api').TtsConnectionProfile, options?: AddProfileOptions) => void
   updateTtsProfile: (id: string, updates: Partial<import('@/types/api').TtsConnectionProfile>) => void
   removeTtsProfile: (id: string) => void
   applyTtsProfileOrder: (orderedIds: string[]) => void

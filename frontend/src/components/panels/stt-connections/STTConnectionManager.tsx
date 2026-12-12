@@ -104,8 +104,8 @@ export default function STTConnectionManager() {
   const handleDuplicate = useCallback(async (id: string) => {
     try {
       const duplicated = await sttConnectionsApi.duplicate(id)
-      addProfile(duplicated)
       library.copyFolder(id, duplicated.id)
+      addProfile(duplicated, { afterId: id })
     } catch (err) {
       console.error('[STTConnectionManager] Failed to duplicate:', err)
     }

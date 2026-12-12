@@ -572,7 +572,7 @@ export async function duplicateConnection(userId: string, id: string): Promise<C
     );
 
   const profile = getConnection(userId, newId)!;
-  eventBus.emit(EventType.CONNECTION_PROFILE_LOADED, { id: newId, profile }, userId);
+  eventBus.emit(EventType.CONNECTION_PROFILE_LOADED, { id: newId, profile, duplicatedFromId: id }, userId);
   return profile;
 }
 

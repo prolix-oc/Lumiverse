@@ -107,8 +107,8 @@ export default function TTSConnectionManager() {
   const handleDuplicate = useCallback(async (id: string) => {
     try {
       const duplicated = await ttsConnectionsApi.duplicate(id)
-      addProfile(duplicated)
       library.copyFolder(id, duplicated.id)
+      addProfile(duplicated, { afterId: id })
     } catch (err) {
       console.error('[TTSConnectionManager] Failed to duplicate:', err)
     }

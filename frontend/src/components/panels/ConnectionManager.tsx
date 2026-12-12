@@ -149,8 +149,8 @@ export default function ConnectionManager() {
   const handleDuplicate = useCallback(async (id: string) => {
     try {
       const duplicated = await connectionsApi.duplicate(id)
-      addProfile(duplicated)
       library.copyFolder(id, duplicated.id)
+      addProfile(duplicated, { afterId: id })
     } catch (err) {
       console.error('[ConnectionManager] Failed to duplicate:', err)
     }

@@ -657,14 +657,14 @@ export function useWebSocket() {
     const regexRefresh = createRegexRefreshScheduler((shouldApply) => store.getState().loadRegexScripts(shouldApply))
 
     const unsubs = [
-      wsClient.on(EventType.DECISION_CONNECTION_CHANGED, (payload: { id: string; deleted?: boolean; profile?: DecisionConnectionProfile }) => {
+      wsClient.on(EventType.DECISION_CONNECTION_CHANGED, (payload: { id: string; deleted?: boolean; profile?: DecisionConnectionProfile; duplicatedFromId?: string }) => {
         const store = useStore.getState()
         if (payload.deleted) store.removeDecisionProfile(payload.id)
         else if (payload.profile) {
           if (payload.profile.is_default) {
             for (const profile of store.decisionProfiles) if (profile.id !== payload.id && profile.is_default) store.updateDecisionProfile(profile.id, { is_default: false })
           }
-          store.addDecisionProfile(payload.profile)
+          store.addDecisionProfile(payload.profile, payload.duplicatedFromId ? { afterId: payload.duplicatedFromId } : undefined)
         }
       }),
       subscribeDesktopDiscordPresenceRefresh(wsClient),
@@ -1962,14 +1962,14 @@ export function useWebSocket() {
       // or a preset operation. Reconcile them through the same store setters
       // used by the native manager, while avoiding duplicate rows when the
       // initiating tab already applied the REST response locally.
-      wsClient.on(EventType.CONNECTION_PROFILE_LOADED, (payload: { id?: string; profile?: ConnectionProfile }) => {
+      wsClient.on(EventType.CONNECTION_PROFILE_LOADED, (payload: { id?: string; profile?: ConnectionProfile; duplicatedFromId?: string }) => {
         const profile = payload?.profile
         if (!profile || typeof profile.id !== 'string' || !profile.id) return
         const state = store.getState()
         if (state.profiles.some((candidate) => candidate.id === profile.id)) {
           state.updateProfile(profile.id, profile)
         } else {
-          state.addProfile(profile)
+          state.addProfile(profile, payload.duplicatedFromId ? { afterId: payload.duplicatedFromId } : undefined)
         }
       }),
 

@@ -110,8 +110,8 @@ export default function DecisionConnectionManager() {
   const handleDuplicate = useCallback(async (id: string) => {
     try {
       const duplicated = await decisionConnectionsApi.duplicate(id)
-      addProfile(duplicated)
       library.copyFolder(id, duplicated.id)
+      addProfile(duplicated, { afterId: id })
     } catch (err) {
       console.error('[DecisionConnectionManager] Failed to duplicate:', err)
     }

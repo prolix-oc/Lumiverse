@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand'
 import type { AppStore, DecisionConnectionsSlice } from '@/types/store'
 import type { DecisionConnectionProfile } from '@/types/api'
-import { normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
+import { insertProfileWithOrder, normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
 
 export const createDecisionConnectionsSlice: StateCreator<AppStore, [], [], DecisionConnectionsSlice> = (set, get) => ({
   decisionProfiles: [],
@@ -12,20 +12,13 @@ export const createDecisionConnectionsSlice: StateCreator<AppStore, [], [], Deci
       decisionProfiles: reorderProfiles(profiles, normalizeConnectionsOrder(state.connectionsOrder).decision),
     })),
 
-  addDecisionProfile: (profile) => {
+  addDecisionProfile: (profile, options) => {
     let orderToPersist: AppStore['connectionsOrder'] | null = null
     set((state) => {
       const connectionsOrder = normalizeConnectionsOrder(state.connectionsOrder)
-      const order = connectionsOrder.decision
-      const existingIndex = state.decisionProfiles.findIndex((candidate) => candidate.id === profile.id)
-      const nextOrder = order.includes(profile.id) ? order : [profile.id, ...order]
-      const nextConnectionsOrder = { ...connectionsOrder, decision: nextOrder }
-      if (nextOrder !== order) orderToPersist = nextConnectionsOrder
-      return {
-        decisionProfiles: existingIndex === -1
-          ? [profile, ...state.decisionProfiles]
-          : state.decisionProfiles.map((candidate, index) => index === existingIndex ? profile : candidate),
-      }
+      const inserted = insertProfileWithOrder(state.decisionProfiles, connectionsOrder.decision, profile, options)
+      if (inserted.orderChanged) orderToPersist = { ...connectionsOrder, decision: inserted.order }
+      return { decisionProfiles: inserted.profiles }
     })
     if (orderToPersist) get().setSetting('connectionsOrder', orderToPersist, 'state-sync')
   },

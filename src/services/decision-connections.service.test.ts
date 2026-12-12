@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { Hono } from "hono";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { eventBus } from "../ws/bus";
+import { EventType } from "../ws/events";
 const keys = new Map<string, string>();
 const keyFor = (user: string, key: string) => `${user}:${key}`;
 mock.module("./secrets.service", () => ({
@@ -47,9 +49,22 @@ test("CRUD is user scoped, maintains one default, and preserves manually entered
 });
 test("duplicates keys privately, handles missing keys, and deletes keys with profiles", async () => {
   const original = await connection("alice", { is_default: true });
-  const copied = (await svc.duplicateConnection("alice", original.id))!;
+  const emitSpy = spyOn(eventBus, "emit");
+  let copied: Awaited<ReturnType<typeof svc.duplicateConnection>>;
+  let emitCalls: unknown[][];
+  try {
+    copied = (await svc.duplicateConnection("alice", original.id))!;
+    emitCalls = [...emitSpy.mock.calls];
+  } finally {
+    emitSpy.mockRestore();
+  }
   expect(copied.is_default).toBe(false);
   expect(copied.has_api_key).toBe(true);
+  expect(emitCalls).toContainEqual([
+    EventType.DECISION_CONNECTION_CHANGED,
+    expect.objectContaining({ id: copied.id, duplicatedFromId: original.id }),
+    "alice",
+  ]);
   keys.delete(keyFor("alice", svc.decisionConnectionSecretKey(original.id)));
   expect((await svc.duplicateConnection("alice", original.id))!.has_api_key).toBe(false);
   await svc.deleteConnection("alice", copied.id);
