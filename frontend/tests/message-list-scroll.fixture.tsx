@@ -42,6 +42,7 @@ useStore.setState({
 reconcileMessageTagRuntimeCapabilities([])
 
 let hideStatus = false
+let displayGate: PromiseWithResolvers<void> | undefined
 registerDisplayResolver('scroll-fixture', {
   ready: () => true,
   finalizeWithoutScripts: true,
@@ -51,6 +52,7 @@ registerDisplayResolver('scroll-fixture', {
   },
   resolveTemplates: async ({ templates }) => ({ resolved: templates }),
   applyScripts: async ({ content }) => {
+    if (displayGate) await displayGate.promise
     await new Promise(resolve => setTimeout(resolve, displayDelay))
     if (mode === 'reflow') {
       return { content: content.replace(/\[status:(hidden|shown)\]/g, (_, state) =>
@@ -69,6 +71,13 @@ messagesApi.before = async (_chatId, boundary, limit) => {
   return { data: older.slice(-limit), has_more: older.length > limit, limit }
 }
 Object.assign(window, {
+  setScrollFixtureDisplayHeld(held: boolean) {
+    if (held) displayGate ??= Promise.withResolvers<void>()
+    else {
+      displayGate?.resolve()
+      displayGate = undefined
+    }
+  },
   setFixtureStatusHidden(hidden: boolean) {
     hideStatus = hidden
     invalidateDisplayRegexCacheForMessage('message-119')

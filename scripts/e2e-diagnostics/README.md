@@ -36,6 +36,9 @@ bun run diagnose
 - `node frontend/tests/message-list-streaming-resize.browser.mjs` (from the repository root)
   Mounts the real React MessageList and MessageContent with controlled messages and a local display resolver. Checks regeneration during a pending display refresh, streamed growth, protection against transient shrinkage and height-lock release on completion. Runs minimal and bubble layouts at desktop/touch widths in Chromium, Firefox and WebKit, asserting that native window errors and page errors remain empty, including ResizeObserver diagnostics. No live backend, credentials or personal data. `RESIZE_BROWSERS=webkit` selects engines and `RESIZE_CARDS=minimal` selects layouts.
 
+- `node frontend/tests/message-list-scroll-placeholder.browser.mjs` (from the repository root)
+  Jumps into unvisited history while a local display resolver is held. Checks that pending rows paint static placeholders at their reserved height, hide provisional content and actions, and reveal from cache on revisit. Runs desktop bubble and touch-sized minimal layouts in Chromium, Firefox and WebKit. `RESIZE_BROWSERS=webkit` selects an engine.
+
 - `bun run check:st-preset-import`
   Exercises SillyTavern file import, exact and duplicate identifiers, editor save/reload, mouse and keyboard reorder, category detach/append, and portable/ST exports at desktop/mobile widths in Chromium, Firefox and WebKit. Uses the real Loom UI, validation and API client with controlled persistence and profile state. Requires frontend dependencies and matching browsers; no live account or personal data.
 

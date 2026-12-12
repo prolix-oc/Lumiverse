@@ -77,14 +77,32 @@
   overflow: hidden;
 }
 
-/* Hide the whole cold row, including headers/actions. Opacity also contains
-   authored visibility:visible descendants in HTML islands. Keep the reserved
-   height while async display work and its first measurement catch up. */
-.virtualRow[data-message-row-measuring],
-.virtualRow:has(:global([data-display-pending])) {
+/* Keep provisional content and actions hidden until the measured swap. The
+   context-menu mount is display:contents, so also mask its injected children.
+   Opacity prevents authored visibility:visible content from showing through. */
+.virtualRow:is([data-message-row-measuring], :has(:global([data-display-pending]))) {
   visibility: hidden;
-  opacity: 0;
   pointer-events: none;
+}
+
+.virtualRow:is([data-message-row-measuring], :has(:global([data-display-pending]))) > *,
+.virtualRow:is([data-message-row-measuring], :has(:global([data-display-pending]))) > [data-spindle-mount] > * {
+  opacity: 0;
+}
+
+/* A decorative placeholder fills the reserved box without affecting row
+   measurements or mounting any extra content. No animation or backdrop layer. */
+.virtualRow[data-item-type='message']:is([data-message-row-measuring], :has(:global([data-display-pending])))::before {
+  --message-row-placeholder-line: color-mix(in srgb, var(--lumiverse-text) 15%, transparent);
+  content: '';
+  position: absolute;
+  inset: 0 0 8px;
+  visibility: visible;
+  border-radius: var(--lcs-radius, var(--lumiverse-radius));
+  background:
+    linear-gradient(var(--message-row-placeholder-line) 0 0) 12px 12px / min(48%, 20rem) 8px no-repeat,
+    linear-gradient(var(--message-row-placeholder-line) 0 0) 12px 28px / min(32%, 14rem) 6px no-repeat,
+    color-mix(in srgb, var(--lumiverse-text) 6%, var(--lumiverse-surface));
 }
 
 .virtualRow:not([data-item-type='messageFooter']):not([data-item-type='bottom']) {
