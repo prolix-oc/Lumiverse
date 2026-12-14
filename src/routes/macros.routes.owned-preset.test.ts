@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import { initMacros } from "../macros";
 import * as charactersSvc from "../services/characters.service";
+import * as connectionsSvc from "../services/connections.service";
 import * as personasSvc from "../services/personas.service";
 import * as presetsSvc from "../services/presets.service";
 import { macroInterceptorChain, type MacroInterceptorCtx } from "../spindle/macro-interceptor";
@@ -52,6 +53,30 @@ describe("macrosRoutes owned preset preview routing", () => {
   afterEach(() => {
     while (cleanups.length > 0) cleanups.pop()!();
     closeDatabase();
+  });
+
+  test("standalone macro resolves use the explicitly selected connection", async () => {
+    await connectionsSvc.createConnection(USER_ID, {
+      name: "Default", provider: "openai", model: "default-model", is_default: true,
+    });
+    const selected = await connectionsSvc.createConnection(USER_ID, {
+      name: "Selected", provider: "openai", model: "selected-model",
+    });
+
+    const resolve = async (path: string, body: object) => {
+      const response = await app.request(`/macros/${path}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await resolve("resolve", { template: "{{model}}" })).toMatchObject({ text: "default-model" });
+    expect(await resolve("resolve", { template: "{{model}}", connection_id: selected.id }))
+      .toMatchObject({ text: "selected-model" });
+    expect(await resolve("resolve-batch", { templates: { model: "{{model}}" }, connection_id: selected.id }))
+      .toMatchObject({ resolved: { model: "selected-model" } });
   });
 
   test("POST /macros/resolve routes owned presets including empty templates and preserves whitespace", async () => {

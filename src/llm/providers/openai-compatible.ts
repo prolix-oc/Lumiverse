@@ -84,6 +84,13 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
   abstract readonly defaultUrl: string;
   abstract readonly capabilities: ProviderCapabilities;
 
+  protected readReasoningText(fields?: { reasoning?: unknown; reasoning_content?: unknown } | null): string | undefined {
+    const reasoning = fields?.reasoning;
+    if (typeof reasoning === "string" && reasoning.length > 0) return reasoning;
+    const reasoningContent = fields?.reasoning_content;
+    if (typeof reasoningContent === "string" && reasoningContent.length > 0) return reasoningContent;
+  }
+
   protected splitMirroredReasoning(
     content: unknown,
     reasoning: unknown,
@@ -188,7 +195,7 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     const normalized = this.splitMirroredReasoning(
       choice?.message?.content || refusal,
-      choice?.message?.reasoning || choice?.message?.reasoning_content,
+      this.readReasoningText(choice?.message),
     );
 
     // OpenRouter (and some routed providers) return normalized `reasoning_details`
@@ -239,7 +246,6 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     if (!res.ok) await throwProviderResponseError(this.displayName, STREAM_OPERATION, res);
 
-    let reasoningKey: "reasoning" | "reasoning_content" | null = null;
     const toolCallBuffer: { id: string; name: string; argsJson: string }[] = [];
     const reasoningDetails = new ReasoningDetailsAccumulator();
     let finishReason: string | undefined;
@@ -268,12 +274,8 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
         if (tc.function?.arguments) toolCallBuffer[idx].argsJson += tc.function.arguments;
       }
       reasoningDetails.push(delta?.reasoning_details);
-      if (!reasoningKey) {
-        if (delta?.reasoning !== undefined) reasoningKey = "reasoning";
-        else if (delta?.reasoning_content !== undefined) reasoningKey = "reasoning_content";
-      }
       const normalized = this.splitMirroredReasoning(
-        delta?.content || delta?.refusal, reasoningKey ? delta?.[reasoningKey] : undefined,
+        delta?.content || delta?.refusal, this.readReasoningText(delta),
       );
       const usage = parsed.usage ? {
         prompt_tokens: parsed.usage.prompt_tokens || 0,

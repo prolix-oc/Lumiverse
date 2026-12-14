@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { OpenAICompatibleProvider } from "./openai-compatible";
 import { DeepSeekProvider } from "./deepseek";
+import { PollinationsTextProvider } from "./pollinations-text";
 import type { LlmMessage } from "../types";
 
 class TestOpenAICompatibleProvider extends OpenAICompatibleProvider {
@@ -54,6 +55,34 @@ describe("OpenAICompatibleProvider reasoning mirroring", () => {
       reasoning: "planning",
     });
   });
+
+  test.each([new DeepSeekProvider(), new PollinationsTextProvider()])(
+    "$name reads reasoning across placeholder fields and aliases",
+    async (provider) => {
+      const stream = [
+        { delta: { reasoning: null, reasoning_content: "" } },
+        { delta: { reasoning: "", reasoning_content: "First", content: "First" } },
+        { delta: { reasoning_content: " " } },
+        { delta: { reasoning: "second", reasoning_content: "second" } },
+        { delta: { reasoning_content: "." } },
+        { delta: { content: "Answer" }, finish_reason: "stop" },
+      ].map((choice) => `data: ${JSON.stringify({ choices: [choice] })}\n\n`).join("") + "data: [DONE]\n\n";
+
+      const originalFetch = globalThis.fetch;
+      globalThis.fetch = (async () => new Response(stream, { headers: { "Content-Type": "text/event-stream" } })) as unknown as typeof fetch;
+      try {
+        const chunks = [];
+        for await (const chunk of provider.generateStream("", "https://example.com", {
+          model: "test", messages: [{ role: "user", content: "Hello" }],
+        })) chunks.push(chunk);
+        expect(chunks.map((chunk) => chunk.reasoning).join("")).toBe("First second.");
+        expect(chunks.map((chunk) => chunk.token).join("")).toBe("Answer");
+        expect(chunks.at(-1)?.finish_reason).toBe("stop");
+      } finally {
+        globalThis.fetch = originalFetch;
+      }
+    },
+  );
 });
 
 describe("OpenAICompatibleProvider streamed tool calls", () => {

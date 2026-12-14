@@ -1,7 +1,7 @@
 const ESCAPABLE_LITERAL_CHARS = new Set("\\^$.*+?()[]{}|/");
 
 /** Conservative extraction of a literal run every successful match ends with. */
-export function getRequiredTerminalLiteral(pattern: string): string | null {
+export function getRequiredTerminalLiteral(pattern: string, minLength = 4): string | null {
   let suffix = "";
   let depth = 0;
   let inCharacterClass = false;
@@ -64,7 +64,7 @@ export function getRequiredTerminalLiteral(pattern: string): string | null {
     suffix += char;
   }
 
-  return suffix.length >= 4 ? suffix : null;
+  return suffix.length >= minLength ? suffix : null;
 }
 
 function escapeRegexLiteral(value: string): string {
@@ -73,11 +73,23 @@ function escapeRegexLiteral(value: string): string {
 
 function lastLiteralIndex(input: string, literal: string, flags: string): number {
   if (!flags.includes("i")) return input.lastIndexOf(literal);
+  // Keep case folding identical to the original expression in all Unicode modes.
   const unicodeFlag = flags.includes("v") ? "v" : flags.includes("u") ? "u" : "";
   const guard = new RegExp(escapeRegexLiteral(literal), `gi${unicodeFlag}`);
   let lastIndex = -1;
   let match: RegExpExecArray | null;
   while ((match = guard.exec(input)) !== null) lastIndex = match.index;
+  if (lastIndex < 0 || lastIndex + literal.length === input.length) return lastIndex;
+
+  // A later occurrence can only overlap the last non-overlapping match.
+  // Resume after its first character, keeping the fast scan for the prefix.
+  const nextStart = (index: number) =>
+    index + (unicodeFlag && (input.codePointAt(index) ?? 0) > 0xffff ? 2 : 1);
+  guard.lastIndex = nextStart(lastIndex);
+  while ((match = guard.exec(input)) !== null) {
+    lastIndex = match.index;
+    guard.lastIndex = nextStart(lastIndex);
+  }
   return lastIndex;
 }
 

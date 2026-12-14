@@ -56,6 +56,14 @@ describe("regex terminal-literal search window", () => {
     expect(getRegexSearchEnd(input, "fooENDING", "g", "$'")).toBe(input.length)
   })
 
+  test.each(["giu", "giv"])("preserves overlapping Unicode suffixes with %s", (flags) => {
+    const pattern = "^𐐀?𐐀𐐀"
+    const input = "𐐨𐐀𐐨 trailing"
+    const regex = new RegExp(pattern, flags)
+    expect(getRegexSearchEnd(input, pattern, flags, "x")).toBe(6)
+    expect(replaceWithinRegexSearchWindow(input, regex, pattern, flags, "x", "x")).toBe("x trailing")
+  })
+
   test("resets sticky lastIndex around cached replacements", () => {
     const regex = /a/y
     const apply = () => replaceWithinRegexSearchWindow("a", regex, "a", "y", "x", "x")

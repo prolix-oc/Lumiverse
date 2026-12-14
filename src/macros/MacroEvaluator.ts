@@ -523,6 +523,8 @@ async function evaluateScopedMacroNode(
     return await evaluateNodes(node.body, env, registry, globalOffset, depth + 1, state);
   }
 
+  if (def.volatile && env._fingerprint) env._fingerprint.cacheable = false;
+
   // Resolve arguments
   let resolvedArgs: string[];
   if (def.delayArgResolution) {

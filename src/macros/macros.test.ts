@@ -463,6 +463,18 @@ describe("if / else", () => {
     expect(await ev("{{if::!.flag}}is falsy{{/if}}", env)).toBe("is falsy");
   });
 
+  test("conditions resolve and track chat shorthand in colon and negated forms", async () => {
+    const env = makeEnv({ chatVars: { hp: "5", knockedOut: "0" } });
+    const result = await evaluate(
+      "{{if::0<@hp}}alive{{/if}} {{if !@knockedOut}}awake{{/if}} {{if::!@missing}}here{{/if}}",
+      env,
+      registry,
+    );
+    expect(result.text).toBe("alive awake here");
+    expect([...result.touchedVars].sort()).toEqual(["chat:hp", "chat:knockedOut", "chat:missing"]);
+    expect(await ev("{{filter::a,b}}@knockedOut{{/filter}}", env)).toBe("");
+  });
+
   test("scoped if does not execute false branch side effects", async () => {
     const env = makeEnv({ localVars: { diceroll_setup: "true" }, chatVars: { runs: "0" } });
     await ev("{{if !.diceroll_setup}}{{addchatvar::runs::1}}{{/if}}", env);
@@ -517,6 +529,14 @@ describe("if / else", () => {
 });
 
 describe("Variables", () => {
+  test("varexists aliases hasVar for local and preset variables", async () => {
+    const env = makeEnv({ localVars: { empty: "" } });
+    env.extra.promptVariables = { configured: "yes" };
+    env.extra.promptVariableDefaults = { defaulted: 0 };
+    expect(await ev("{{varexists::empty}}|{{varexists::configured}}|{{varexists::defaulted}}|{{varexists::missing}}", env))
+      .toBe("true|true|true|false");
+  });
+
   test("setvar and getvar with ::", async () => {
     expect(await ev("{{setvar::key::hello}}{{getvar::key}}")).toBe("hello");
   });
@@ -880,6 +900,9 @@ describe("Random macros", () => {
       expect(await ev("{{random::1::100}}")).toBe("1");
       rng.mockReturnValue(0.999);
       expect(await ev("{{random::1::100}}")).toBe("100");
+      expect(await ev("{{random::0::0}}")).toBe("0");
+      expect(await ev("{{random::-2::0}}")).toBe("0");
+      expect(await ev("{{random::0}}")).toBe("1");
     } finally {
       rng.mockRestore();
     }
@@ -1200,6 +1223,14 @@ describe("Math macros", () => {
 // ===========================================================================
 
 describe("Logic macros", () => {
+  test("only complete numbers use numeric comparison", async () => {
+    expect(await ev("{{if::2026-12-13 == 2026-12-14}}same{{else}}different{{/if}}")).toBe("different");
+    expect(await ev("{{if::1.2.1 < 1.2.2}}older{{/if}}")).toBe("older");
+    expect(await ev("{{if::+.5e1 == 5.0}}same{{/if}}")).toBe("same");
+    expect(await ev("{{eq::1.2.1::1.2.2}}|{{ne::1.2.1::1.2.2}}|{{eq::-1e1::-10.0}}")).toBe("|true|true");
+    expect(await ev("{{gt::20ms::3ms}}|{{gte::2.5::2.50}}|{{lt::-1e2::-.5}}|{{lte::2days::3days}}")).toBe("|true|true|");
+  });
+
   test("switch match", async () => {
     expect(await ev("{{switch::b::a::Alpha::b::Beta::Default}}")).toBe("Beta");
   });
@@ -2688,6 +2719,14 @@ describe("foreachMessage macro", () => {
 // ===========================================================================
 
 describe("foreachVar family", () => {
+  test.each(["foreachVar", "foreachChatVar", "foreachGlobalVar"])("does not cache scoped %s", async (name) => {
+    const env = makeEnv();
+    const template = `{{${name}::hp_::p}}{{.p}}={{.p_value}}{{/${name}}}`;
+    expect(await evaluate(template, env, registry)).toMatchObject({ text: "", cacheable: false });
+    for (const variables of Object.values(env.variables)) variables.set("hp_Alice", "100");
+    expect(await evaluate(template, env, registry)).toMatchObject({ text: "Alice=100", cacheable: false });
+  });
+
   test("foreachChatVar iterates a namespaced table in key order", async () => {
     const env = makeEnv({ chatVars: { hp_Bob: "80", hp_Alice: "100", mood: "calm" } });
     expect(await ev("{{foreachChatVar::hp_::p}}{{.p}}={{.p_value}};{{/foreachChatVar}}", env)).toBe(

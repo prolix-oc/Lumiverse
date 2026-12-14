@@ -455,6 +455,8 @@ export class GoogleVertexProvider implements LlmProvider {
     const parameters = { ...(request.parameters || {}) };
     for (const key of [
       ...GOOGLE_SEARCH_HANDLED_PARAMS,
+      ...GOOGLE_MEDIA_HANDLED_PARAMS,
+      "generationConfig",
       "thinkingConfig",
       "responseMimeType",
       "responseSchema",

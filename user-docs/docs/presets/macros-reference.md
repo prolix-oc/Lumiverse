@@ -730,6 +730,8 @@ Only the matching `{{case}}` body, or the `{{default}}` body, is resolved.
 | `{{gte::a::b}}` | `"true"` if a >= b |
 | `{{lte::a::b}}` | `"true"` if a <= b |
 
+Comparisons use numeric values when both inputs are complete, finite decimal numbers, including scientific notation. For dates, version strings, and other text, `eq` and `ne` compare the full strings. Inline conditions such as `{{if::a < b}}` compare text lexicographically. The `gt`, `lt`, `gte`, and `lte` macros require numeric inputs.
+
 ### Predicate Helpers
 
 | Macro | Aliases | Returns |
@@ -831,6 +833,8 @@ Script IDs are auto-normalized: lowercase, spaces/hyphens become underscores, pu
 |-------|---------|---------|------|
 | `{{regexInstalled::scriptId}}` | `{{regex_installed}}`, `{{hasRegex}}`, `{{has_regex}}` | `"true"` / `"false"` — whether the script exists and is enabled | Script ID only |
 | `{{regexInstalled::scriptId::text}}` | — | Text with the regex applied (unchanged if script missing) | Script ID + text (or scoped body) |
+
+An explicit empty text argument, including a macro that resolves to empty text, still runs the regex. Omit the text argument and the scoped body to check whether the script is installed.
 
 **Examples:**
 
@@ -1033,7 +1037,7 @@ Variables come in seven types — **Text**, **Text Area**, **Number**, **Slider*
 |-------|---------|-------------|------|
 | `{{var::name}}` | `{{promptVar}}`, `{{presetVar}}` | Read the runtime prompt-variable value, then the user override, then the creator default | Variable name |
 | `{{var::name::ison::keyA,keyB,...}}` | — | **Multi-select only.** Returns `"true"` if every listed option key is currently selected (AND match), `"false"` otherwise. Empty key list is vacuously `"true"`. | Variable name, the literal `ison`, comma-separated option keys |
-| `{{hasVar::name}}` | `{{hasPromptVar}}`, `{{hasPresetVar}}` | Check whether a prompt variable is resolvable | Variable name |
+| `{{hasVar::name}}` | `{{hasPromptVar}}`, `{{hasPresetVar}}`, `{{varexists}}` | Check whether the named local or prompt variable is resolvable | Variable name |
 | `{{varDefault::name}}` | `{{promptVarDefault}}`, `{{presetVarDefault}}` | Read the creator-declared default only | Variable name |
 
 **Examples:**

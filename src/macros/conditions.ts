@@ -4,14 +4,22 @@
  * This is the single source of truth used by {{if}} and by the predicate-style
  * iteration macros ({{filter}}, {{some}}, {{every}}) so a predicate behaves
  * exactly like an {{if}} condition: the same comparison operators, the same
- * `!` negation, the same `.var`/$var shorthand fallback, and the same falsy
+ * `!` negation, the same `.var`/`$var`/`@var` shorthand fallback, and the same falsy
  * set (empty, "0", "false", "null", "undefined", "no", "off").
  */
 
-type VariableScopes = {
-  local: Map<string, string>;
-  global: Map<string, string>;
-};
+import type { MacroEnv } from "./types";
+
+type VariableScopes = MacroEnv["variables"];
+
+const SHORTHAND_SCOPES = { ".": "local", "$": "global", "@": "chat" } as const;
+
+export function parseComparisonNumber(value: string | undefined): number | undefined {
+  const text = value?.trim() ?? "";
+  if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(text)) return undefined;
+  const number = Number(text);
+  return Number.isFinite(number) ? number : undefined;
+}
 
 // Order matters — we scan for the *leftmost* operator and prefer the longest
 // match at that position so e.g. ">=" beats ">" when both could apply at index N.
@@ -57,9 +65,9 @@ export function isConditionTruthy(value: string): boolean {
     const lv = value.slice(0, found.index).trim();
     const rv = value.slice(found.index + found.op.length).trim();
 
-    const ln = parseFloat(lv);
-    const rn = parseFloat(rv);
-    const bothNumeric = !isNaN(ln) && !isNaN(rn);
+    const ln = parseComparisonNumber(lv);
+    const rn = parseComparisonNumber(rv);
+    const bothNumeric = ln !== undefined && rn !== undefined;
 
     switch (found.op) {
       case "==":
@@ -98,14 +106,16 @@ export function isConditionTruthy(value: string): boolean {
 }
 
 /**
- * Resolve .varName and $varName shorthands within a condition string. Used as a
+ * Resolve variable shorthands within a condition string. Used as a
  * fallback when the lexer couldn't detect the shorthand (e.g. preceded by `!`
  * or other non-space characters).
  */
 function resolveInlineShorthands(condition: string, variables: VariableScopes): string {
-  return condition
-    .replace(/(^|\s)\.([a-zA-Z][\w-]*)/g, (_, pre, name) => pre + (variables.local.get(name) ?? ""))
-    .replace(/(^|\s)\$([a-zA-Z][\w-]*)/g, (_, pre, name) => pre + (variables.global.get(name) ?? ""));
+  return condition.replace(
+    /(^|[\s=<>])([.$@])([a-zA-Z][\w-]*)/g,
+    (_, prefix: string, shorthand: keyof typeof SHORTHAND_SCOPES, name: string) =>
+      prefix + (variables[SHORTHAND_SCOPES[shorthand]].get(name) ?? ""),
+  );
 }
 
 /**

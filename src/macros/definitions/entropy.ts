@@ -34,7 +34,8 @@ export function registerRandomMacros(): void {
 
       if (allNumeric) {
         const min = parseInt(ctx.args[0], 10) || 0;
-        const max = parseInt(ctx.args[1], 10) || 1;
+        const parsedMax = parseInt(ctx.args[1], 10);
+        const max = Number.isNaN(parsedMax) ? 1 : parsedMax;
         if (max < min) return String(min);
         return String(Math.floor(Math.random() * (max - min + 1)) + min);
       }

@@ -50,7 +50,7 @@ export class PollinationsTextProvider extends OpenAICompatibleProvider {
     const choice = data.choices?.[0];
     const normalized = this.splitMirroredReasoning(
       choice?.message?.content,
-      choice?.message?.reasoning || choice?.message?.reasoning_content,
+      this.readReasoningText(choice?.message),
     );
 
     return {
@@ -88,7 +88,6 @@ export class PollinationsTextProvider extends OpenAICompatibleProvider {
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let reasoningKey: "reasoning" | "reasoning_content" | null = null;
     const maybeYield = createCooperativeYielder(64, request.signal);
 
     let streamDoneNaturally = false;
@@ -113,19 +112,7 @@ export class PollinationsTextProvider extends OpenAICompatibleProvider {
             const delta = parsed.choices?.[0]?.delta;
             const finishReason = parsed.choices?.[0]?.finish_reason;
 
-            let reasoning: string | undefined;
-            if (reasoningKey) {
-              reasoning = delta?.[reasoningKey];
-            } else if (delta?.reasoning !== undefined) {
-              reasoningKey = "reasoning";
-              reasoning = delta.reasoning;
-            } else if (delta?.reasoning_content !== undefined) {
-              reasoningKey = "reasoning_content";
-              reasoning = delta.reasoning_content;
-            }
-            const normalized = this.splitMirroredReasoning(delta?.content, reasoning);
-            const content = normalized.content;
-            reasoning = normalized.reasoning;
+            const { content, reasoning } = this.splitMirroredReasoning(delta?.content, this.readReasoningText(delta));
 
             if (reasoning || content) {
               yield { token: content || "", reasoning, finish_reason: finishReason || undefined };

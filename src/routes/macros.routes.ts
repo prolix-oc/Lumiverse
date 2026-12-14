@@ -343,7 +343,7 @@ async function buildEnvFromIds(userId: string, body: {
     (await personasSvc.resolvePersonaOrDefaultAsync(userId, body.persona_id)),
     null,
   );
-  const connection = connectionsSvc.resolveConnection(userId);
+  const connection = connectionsSvc.resolveConnection(userId, body.connection_id);
   const chat: Chat = {
     id: "",
     character_id: null,
