@@ -138,6 +138,8 @@ import { deriveCharacterOverlay } from "../utils/color-engine";
 import {
   assertValidSharedRpcEndpoint,
   normalizeOwnedSharedRpcEndpoint,
+  SHARED_RPC_ACCOUNT_REQUIRED,
+  SHARED_RPC_POOL_CAPABILITY,
 } from "./shared-rpc";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRuntimeChannel } from "./runtime-channel";
@@ -1224,6 +1226,12 @@ function createBackendProcessHandle(info: BackendProcessInfo): {
 function assertMutationAllowed(operation: string): void {
   if (macroInvocationScope.getStore()?.commit === false) {
     throw new Error(`${operation} is not allowed during non-committing macro resolution`);
+  }
+}
+
+function assertSharedRpcAvailable(): void {
+  if (!hostDescriptor?.capabilities[SHARED_RPC_POOL_CAPABILITY]) {
+    throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
   }
 }
 
@@ -4004,6 +4012,7 @@ const spindleApi: RuntimeSpindleAPI = {
 
   rpcPool: {
     sync(endpoint: string, value: unknown, policy?: SharedRpcEndpointPolicy): string {
+      assertSharedRpcAvailable();
       assertMutationAllowed("spindle.rpcPool.sync()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
       post({ type: "rpc_pool_sync", endpoint: normalized, value, policy });
@@ -4014,6 +4023,7 @@ const spindleApi: RuntimeSpindleAPI = {
       handler: (ctx: { endpoint: string; requesterExtensionId: string; effectivePermissions: readonly string[] }) => unknown | Promise<unknown>,
       policy?: SharedRpcEndpointPolicy,
     ): string {
+      assertSharedRpcAvailable();
       assertMutationAllowed("spindle.rpcPool.handle()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
       sharedRpcHandlers.set(normalized, handler);
@@ -4021,12 +4031,14 @@ const spindleApi: RuntimeSpindleAPI = {
       return normalized;
     },
     async read<T = unknown>(endpoint: string): Promise<T> {
+      assertSharedRpcAvailable();
       const normalized = assertValidSharedRpcEndpoint(endpoint);
       const requestId = uuidv4();
       const result = await request({ type: "rpc_pool_read", requestId, endpoint: normalized });
       return result as T;
     },
     unregister(endpoint: string): void {
+      assertSharedRpcAvailable();
       assertMutationAllowed("spindle.rpcPool.unregister()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
       sharedRpcHandlers.delete(normalized);
@@ -5088,14 +5100,9 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
         break;
       }
 
-      const scope = {
-        id: (msg as any).rpcPermissionScopeId,
-        effectivePermissions: Array.isArray((msg as any).effectivePermissions)
-          ? (msg as any).effectivePermissions
-          : [],
-      };
+      const scope = { id: msg.rpcPermissionScopeId, effectivePermissions: msg.effectivePermissions };
       sharedRpcPermissionScope.run(scope, () => {
-        Promise.resolve(handler({
+        Promise.resolve().then(() => handler({
           endpoint: msg.endpoint,
           requesterExtensionId: msg.requesterExtensionId,
           effectivePermissions: scope.effectivePermissions,

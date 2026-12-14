@@ -122,7 +122,9 @@ import {
   unregisterSharedRpcEndpoint,
   unregisterSharedRpcEndpointsByOwner,
   type SharedRpcEndpointPolicy,
+  type SharedRpcParticipant,
 } from "./shared-rpc-pool.service";
+import { SHARED_RPC_ACCOUNT_REQUIRED, SHARED_RPC_POOL_CAPABILITY } from "./shared-rpc";
 import { getTextContent, type LlmMessage } from "../llm/types";
 import {
   clearFrontendRuntimeCapabilities,
@@ -1053,6 +1055,7 @@ export class WorkerHost {
   private readonly presentationApi: WorkerHostPresentationApi;
   private readonly mcpApi: WorkerHostMcpApi;
   private readonly desktopCaptureApi: WorkerHostDesktopCaptureApi;
+  private readonly sharedRpcParticipant: SharedRpcParticipant | null;
   private sharedRpcPermissionScopes = new Map<string, Set<string>>();
 
   constructor(
@@ -1076,6 +1079,10 @@ export class WorkerHost {
       typeof metadata.installed_by_user_id === "string" && metadata.installed_by_user_id.trim()
         ? metadata.installed_by_user_id
         : null;
+    const ownerUserId = this.getScopedUserId();
+    this.sharedRpcParticipant = ownerUserId
+      ? { userId: ownerUserId, identifier: manifest.identifier }
+      : null;
     this.storageApi = new WorkerHostStorageApi({
       identifier: manifest.identifier,
       installScope: this.installScope,
@@ -1202,6 +1209,10 @@ export class WorkerHost {
   private getScopedUserId(): string | null {
     if (this.installScope !== "user") return null;
     return this.installedByUserId;
+  }
+
+  private acceptsUserInvocation(userId: string): boolean {
+    return this.installScope !== "user" || this.getScopedUserId() === userId;
   }
 
   private enforceScopedUser(userId: string | null | undefined): void {
@@ -1447,6 +1458,7 @@ export class WorkerHost {
           "desktop-capture-approval-status-v1": 1,
           [NATIVE_RUNNER_CAPABILITY]: 1,
           "owned-preset-evaluation-v1": 1,
+          ...(this.sharedRpcParticipant ? { [SHARED_RPC_POOL_CAPABILITY]: 1 as const } : {}),
         }),
         extensionInstallationId: this.extensionId,
       },
@@ -1609,7 +1621,7 @@ export class WorkerHost {
     messageContentProcessorChain.unregisterByExtension(this.extensionId);
     macroInterceptorChain.unregisterByExtension(this.extensionId);
     worldInfoInterceptorChain.unregisterByExtension(this.extensionId);
-    unregisterSharedRpcEndpointsByOwner(this.manifest.identifier);
+    if (this.sharedRpcParticipant) unregisterSharedRpcEndpointsByOwner(this.sharedRpcParticipant);
     providerRegistry.detachWorker(this.extensionId);
 
     // Reject pending requests
@@ -1652,6 +1664,7 @@ export class WorkerHost {
   }
 
   sendFrontendMessage(payload: unknown, userId: string, frontendSessionId?: string): void {
+    if (!this.acceptsUserInvocation(userId)) return;
     this.postToWorker({ type: "frontend_message", payload, userId, frontendSessionId });
   }
 
@@ -1864,18 +1877,10 @@ export class WorkerHost {
     requesterExtensionId: string,
     effectivePermissions: readonly string[],
   ): Promise<unknown> {
+    if (!this.runtime || this.runtimeStopping) return Promise.reject(new Error("Extension worker stopped"));
     const requestId = uuidv4();
     const rpcPermissionScopeId = uuidv4();
     this.sharedRpcPermissionScopes.set(rpcPermissionScopeId, new Set(effectivePermissions));
-
-    this.postToWorker({
-      type: "rpc_pool_request",
-      requestId,
-      endpoint,
-      requesterExtensionId,
-      rpcPermissionScopeId,
-      effectivePermissions: [...effectivePermissions],
-    });
 
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -1899,33 +1904,47 @@ export class WorkerHost {
           reject(reason);
         },
       });
+      this.postToWorker({
+        type: "rpc_pool_request",
+        requestId,
+        endpoint,
+        requesterExtensionId,
+        rpcPermissionScopeId,
+        effectivePermissions: [...effectivePermissions],
+      });
     });
   }
 
   private handleRpcPoolSync(endpoint: string, value: unknown, policy?: SharedRpcEndpointPolicy): void {
-    syncSharedRpcEndpoint(this.manifest.identifier, endpoint, value, policy);
+    if (!this.sharedRpcParticipant) return;
+    syncSharedRpcEndpoint(this.sharedRpcParticipant, endpoint, value, policy);
   }
 
   private handleRpcPoolRegisterHandler(endpoint: string, policy?: SharedRpcEndpointPolicy): void {
-    registerSharedRpcRequestEndpoint(
-      this.manifest.identifier,
+    if (!this.sharedRpcParticipant) return;
+    const normalized = registerSharedRpcRequestEndpoint(
+      this.sharedRpcParticipant,
       endpoint,
       async (requesterExtensionId, effectivePermissions) =>
-        await this.requestSharedRpcValue(endpoint, requesterExtensionId, effectivePermissions),
+        await this.requestSharedRpcValue(normalized, requesterExtensionId, effectivePermissions),
       policy,
     );
   }
 
   private handleRpcPoolUnregister(endpoint: string): void {
-    unregisterSharedRpcEndpoint(this.manifest.identifier, endpoint);
+    if (!this.sharedRpcParticipant) return;
+    unregisterSharedRpcEndpoint(this.sharedRpcParticipant, endpoint);
   }
 
   private async handleRpcPoolRead(requestId: string, endpoint: string): Promise<void> {
     try {
+      if (!this.sharedRpcParticipant) throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
       const result = await readSharedRpcEndpoint(
         endpoint,
-        this.manifest.identifier,
-        managerSvc.getGrantedPermissions,
+        this.sharedRpcParticipant,
+        (identifier) => identifier === this.manifest.identifier
+          ? this.getGrantedPermissions()
+          : managerSvc.getGrantedPermissions(identifier),
       );
       this.postToWorker({ type: "response", requestId, result });
     } catch (err: any) {
@@ -2080,10 +2099,10 @@ export class WorkerHost {
         this.desktopCaptureApi.handle(msg);
         break;
       case "rpc_pool_sync":
-        this.handleRpcPoolSync(msg.endpoint, msg.value, (msg as any).policy);
+        this.handleRpcPoolSync(msg.endpoint, msg.value, msg.policy);
         break;
       case "rpc_pool_register_handler":
-        this.handleRpcPoolRegisterHandler(msg.endpoint, (msg as any).policy);
+        this.handleRpcPoolRegisterHandler(msg.endpoint, msg.policy);
         break;
       case "rpc_pool_unregister":
         this.handleRpcPoolUnregister(msg.endpoint);
@@ -5245,6 +5264,7 @@ export class WorkerHost {
   // ─── Toast (free tier) ───────────────────────────────────────────────
 
   invokeCommand(commandId: string, context: SpindleCommandContextDTO, userId: string, frontendSessionId?: string): void {
+    if (!this.acceptsUserInvocation(userId)) return;
     this.interactionApi.invokeCommand(commandId, context, userId, frontendSessionId);
   }
 

@@ -1,10 +1,10 @@
 # Shared RPC Pool
 
-Expose lightweight cross-extension state behind stable endpoint names.
+Expose lightweight state to other extensions installed for the same account.
 
-No permission is required. This is a free-tier API.
+Shared RPC is a free-tier API available to user-scoped backend installations. The host binds every publish, read, and unregister operation to the installation owner's account. Identical endpoint names in different accounts have independent values and handlers.
 
-Use `spindle.rpcPool` when one extension needs to publish the latest value for some state and other extensions need to read it without sharing direct in-memory references across the process isolation boundary.
+Operator-scoped and system-scoped workers have no Shared RPC account. In those workers, `sync()`, `handle()`, and `unregister()` throw, and `read()` rejects. If your extension supports both user and operator installations, check `spindle.host.capabilities["account-scoped-rpc-pool-v1"]` before using the pool. Install each participating extension for the same user account.
 
 ## Endpoint Rules
 
@@ -13,7 +13,7 @@ Use `spindle.rpcPool` when one extension needs to publish the latest value for s
 - the host always normalizes owner endpoints so they stay under the current extension's prefix
 - reader-side `read()` requires a fully-qualified endpoint
 - invalid endpoint names reject cleanly
-- reads against missing or unregistered endpoints reject cleanly
+- reads against endpoints absent from the caller's account reject as unregistered
 
 Channel segments after the extension ID may contain lowercase letters, numbers, `_`, and `-`.
 
@@ -108,7 +108,7 @@ spindle.rpcPool.handle('images.caption', async () => {
 Policy rules:
 
 - omit the policy to require full owner-permission inheritance
-- `requires: []` makes the endpoint readable without delegating gated permissions
+- `requires: []` lets other extensions in the same account read the endpoint without delegating gated permissions
 - `requires: ['images']` requires both owner and requester to have `images`
 - on-demand handlers run with only the declared permissions, so unrelated owner permissions do not bleed into the request
 
@@ -153,7 +153,7 @@ If the handler throws, the reader receives a rejected promise with that error me
 
 ### `spindle.rpcPool.read(endpoint)`
 
-Read a value from another extension.
+Read a value from another extension installed for the same account.
 
 ```ts
 const result = await spindle.rpcPool.read<{ ok: boolean }>('publisher_ext.status.current')
@@ -166,7 +166,7 @@ const result = await spindle.rpcPool.read<{ ok: boolean }>('publisher_ext.status
 This rejects when:
 
 - the endpoint name is invalid
-- the target endpoint has not been registered
+- the target endpoint is absent from the caller's account
 - the target handler throws
 - the target handler times out
 
@@ -183,7 +183,7 @@ Owner-side input follows the same normalization rules as `sync()` and `handle()`
 ## Lifecycle Notes
 
 - shared RPC endpoints live in the host, not inside your worker's memory
-- all endpoints owned by an extension are removed automatically when that extension unloads
+- unloading an extension removes that worker's endpoints from its account
 - this is an in-memory sharing mechanism, not persistent storage
 
 If you need durable state, keep the source of truth in `spindle.storage`, `spindle.userStorage`, or another persisted system and use `spindle.rpcPool` as the current-process sharing layer.
@@ -202,10 +202,9 @@ async function refreshStatus() {
 ### Combine Persistence With Fast Reads
 
 ```ts
-async function publishConfig(userId: string) {
+async function publishConfig() {
   const config = await spindle.userStorage.getJson('config.json', {
     fallback: { enabled: false },
-    userId,
   })
 
   spindle.rpcPool.sync('config.latest', config)

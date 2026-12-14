@@ -35,6 +35,9 @@ for (const scope of ['user', 'operator'] as const) {
       expect(emit).toHaveBeenCalledWith(EventType.SPINDLE_FRONTEND_MSG, expect.objectContaining({ data: 'legacy' }), target);
       host.sendFrontendMessage('incoming', 'owner', id);
       expect(posted.at(-1)).toEqual({ type: 'frontend_message', payload: 'incoming', userId: 'owner', frontendSessionId: id });
+      const delivered = posted.length;
+      host.sendFrontendMessage('another-account', 'other', id);
+      expect(posted).toHaveLength(delivered + (scope === 'operator' ? 1 : 0));
     } finally { removers.forEach(remove => remove()); emit.mockRestore(); }
   });
 }
