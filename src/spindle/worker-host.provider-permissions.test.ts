@@ -343,9 +343,9 @@ describe("worker-host Decision permission enforcement", () => {
     seedExtension("ext.decisions", "user", "alice", [{ permission: "decisions", scope: "user:alice" }]);
     const host = new WorkerHost("decision-host", manifest("ext.decisions"), extensionInfo("ext.decisions", "user", "alice"));
     const posted = attachRuntime(host) as Array<{ requestId?: string; result?: unknown; error?: string }>;
-    const scopes = (host as unknown as { sharedRpcPermissionScopes: Map<string, Set<string>> }).sharedRpcPermissionScopes;
-    scopes.set("limited", new Set());
-    scopes.set("delegated", new Set(["decisions"]));
+    const scopes = (host as unknown as { sharedRpcPermissionScopes: Map<string, { userId: string; permissions: Set<string> }> }).sharedRpcPermissionScopes;
+    scopes.set("limited", { userId: "alice", permissions: new Set() });
+    scopes.set("delegated", { userId: "alice", permissions: new Set(["decisions"]) });
     handle(host, { type: "decisions_providers", requestId: "allowed" });
     handle(host, { type: "decisions_providers", requestId: "limited", rpcPermissionScopeId: "limited" });
     handle(host, { type: "decisions_providers", requestId: "expired", rpcPermissionScopeId: "missing" });
@@ -353,7 +353,7 @@ describe("worker-host Decision permission enforcement", () => {
     await Promise.resolve();
     expect(posted.find((m) => m.requestId === "allowed")?.result).toEqual(listProviders());
     expect(posted.find((m) => m.requestId === "limited")?.error).toContain("decisions");
-    expect(posted.find((m) => m.requestId === "expired")?.error).toContain("decisions");
+    expect(posted.find((m) => m.requestId === "expired")?.error).toBe("Shared RPC handler has ended");
     expect(posted.find((m) => m.requestId === "delegated")?.result).toEqual(listProviders());
     getDb().run("DELETE FROM extension_grants");
     handle(host, { type: "decisions_providers", requestId: "revoked", rpcPermissionScopeId: "delegated" });

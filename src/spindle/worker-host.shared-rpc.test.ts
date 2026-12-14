@@ -30,9 +30,37 @@ const readerSource = `
   });
 `;
 
+const operatorSource = `
+  const initialStatus = await spindle.rpcPool.read("rpc_publisher.status.current");
+  spindle.rpcPool.sync("status.current", initialStatus, { requires: [] });
+  spindle.rpcPool.handle("status.live", () => spindle.rpcPool.read("rpc_operator.status.current"), { requires: [] });
+  spindle.on("CHAT_SWITCHED", (payload) => {
+    spindle.rpcPool.sync("status.chat", payload.chatId, { requires: [] });
+  });
+  spindle.onFrontendMessage(async (input, userId) => {
+    try {
+      if (input.publish) {
+        await spindle.userStorage.write("state.txt", input.publish, userId);
+        spindle.rpcPool.sync("status.current", input.publish, { requires: [] });
+        spindle.rpcPool.handle("status.live", async () => {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          return { registered: input.publish, current: await spindle.rpcPool.read("rpc_operator.status.current") };
+        }, { requires: [] });
+        spindle.rpcPool.handle("status.storage", () => spindle.userStorage.read("state.txt", input.userId), { requires: [] });
+      }
+      if (input.remove) spindle.rpcPool.unregister(input.remove);
+      await Promise.resolve();
+      const result = await spindle.rpcPool.read(input.endpoint);
+      spindle.sendToFrontend({ result }, input.userId);
+    } catch (error) {
+      spindle.sendToFrontend({ error: error.message }, input.userId);
+    }
+  });
+`;
+
 async function prepareHost(
   identifier: string,
-  userId: string,
+  userId: string | null,
   scope: "user" | "operator",
   source: string,
 ): Promise<WorkerHost> {
@@ -52,16 +80,16 @@ async function prepareHost(
   return new WorkerHost(info.id, manifest, info);
 }
 
-async function readThroughFrontend(host: WorkerHost, userId: string, endpoint: string): Promise<unknown> {
+async function readThroughFrontend(host: WorkerHost, userId: string, input: unknown): Promise<unknown> {
   const received = Promise.withResolvers<unknown>();
   const stop = eventBus.on(EventType.SPINDLE_FRONTEND_MSG, event => {
     if (event.userId === userId && event.payload.extensionId === host.extensionId) {
       received.resolve(event.payload.data);
     }
   });
-  const timeout = setTimeout(() => received.reject(new Error(`Timed out reading ${endpoint}`)), 2_000);
+  const timeout = setTimeout(() => received.reject(new Error(`Timed out reading ${JSON.stringify(input)}`)), 2_000);
   try {
-    host.sendFrontendMessage(endpoint, userId);
+    host.sendFrontendMessage(input, userId);
     return await received.promise;
   } finally {
     clearTimeout(timeout);
@@ -79,8 +107,11 @@ for (const mode of ["worker", "process"] as const) {
     process.env.LUMIVERSE_SPINDLE_RUNTIME_MODE = mode;
     try {
       const db = initDatabase(":memory:");
-      db.exec(`CREATE TABLE extensions (id TEXT, identifier TEXT, install_scope TEXT, installed_by_user_id TEXT);
+      db.exec(`CREATE TABLE "user" (id TEXT, email TEXT, createdAt INTEGER);
+        CREATE TABLE settings (key TEXT, user_id TEXT, value TEXT, updated_at INTEGER);
+        CREATE TABLE extensions (id TEXT, identifier TEXT, install_scope TEXT, installed_by_user_id TEXT);
         CREATE TABLE extension_grants (extension_id TEXT, permission TEXT, scope TEXT)`);
+      db.run(`INSERT INTO "user" VALUES (?, 'system@lumiverse.local', 0), (?, 'alice@example.com', 1), (?, 'bob@example.com', 2)`, ["system", alice, bob]);
       for (const identifier of ["rpc_publisher", "rpc_reader"]) {
         db.run("INSERT INTO extensions VALUES (?, ?, 'user', ?)", [identifier, identifier, alice]);
         db.run("INSERT INTO extension_grants VALUES (?, 'images', ?)", [identifier, `user:${alice}`]);
@@ -91,9 +122,11 @@ for (const mode of ["worker", "process"] as const) {
         ${readerSource}
       `);
       const other = await prepareHost("rpc_other", bob, "user", readerSource);
-      const operator = await prepareHost("rpc_operator", alice, "operator", readerSource);
-      hosts.push(publisher, reader, other, operator);
+      const operator = await prepareHost("rpc_operator", null, "operator", operatorSource);
+      hosts.push(publisher, reader, other);
       await Promise.all(hosts.map(host => host.start()));
+      hosts.push(operator);
+      await operator.start();
 
       expect(await readThroughFrontend(reader, alice, "rpc_publisher.status.current"))
         .toEqual({ result: "owner snapshot" });
@@ -109,14 +142,48 @@ for (const mode of ["worker", "process"] as const) {
         .toMatchObject({ error: expect.stringContaining("is not registered") });
       expect(await readThroughFrontend(other, bob, "rpc_publisher.status.live"))
         .toMatchObject({ error: expect.stringContaining("is not registered") });
-      expect(await readThroughFrontend(operator, alice, "rpc_publisher.status.current"))
-        .toMatchObject({ error: expect.stringContaining("requires a user-scoped") });
-
-      // Verify the host enforces the same rule independently of the runtime's capability check.
-      const operatorHost = operator as unknown as { handleMessage(message: unknown): void };
-      operatorHost.handleMessage({ type: "rpc_pool_sync", endpoint: "rpc_operator.status.current", value: "snapshot" });
-      expect(await readThroughFrontend(reader, alice, "rpc_operator.status.current"))
+      const current = "rpc_operator.status.current";
+      const live = "rpc_operator.status.live";
+      const chat = "rpc_operator.status.chat";
+      expect(await readThroughFrontend(reader, alice, current)).toEqual({ result: "owner snapshot" });
+      expect(await readThroughFrontend(reader, alice, live)).toEqual({ result: "owner snapshot" });
+      expect(await readThroughFrontend(other, bob, live)).toMatchObject({ error: expect.stringContaining("is not registered") });
+      expect(await readThroughFrontend(operator, alice, { endpoint: "rpc_publisher.status.current" }))
+        .toEqual({ result: "owner snapshot" });
+      expect(await readThroughFrontend(operator, bob, { endpoint: "rpc_publisher.status.current", userId: alice }))
         .toMatchObject({ error: expect.stringContaining("is not registered") });
+
+      const published = await Promise.all([
+        readThroughFrontend(operator, alice, { endpoint: current, publish: "Alice" }),
+        readThroughFrontend(operator, bob, { endpoint: current, publish: "Bob", userId: alice }),
+      ]);
+      expect(published).toEqual([{ result: "Alice" }, { result: "Bob" }]);
+      const liveValues = await Promise.all([readThroughFrontend(reader, alice, live), readThroughFrontend(other, bob, live)]);
+      expect(liveValues).toEqual([
+        { result: { registered: "Alice", current: "Alice" } },
+        { result: { registered: "Bob", current: "Bob" } },
+      ]);
+      const storage = "rpc_operator.status.storage";
+      expect(await readThroughFrontend(reader, alice, storage)).toEqual({ result: "Alice" });
+      expect(await readThroughFrontend(other, bob, storage)).toEqual({ result: "Bob" });
+
+      operator.queueEventReplay("CHAT_SWITCHED", { chatId: "Bob's chat" }, bob);
+      expect(await readThroughFrontend(operator, bob, { endpoint: chat })).toEqual({ result: "Bob's chat" });
+      expect(await readThroughFrontend(reader, alice, chat)).toMatchObject({ error: expect.stringContaining("is not registered") });
+      expect(await readThroughFrontend(operator, bob, { endpoint: current, remove: live })).toEqual({ result: "Bob" });
+      expect(await readThroughFrontend(other, bob, live)).toMatchObject({ error: expect.stringContaining("is not registered") });
+      expect(await readThroughFrontend(reader, alice, live))
+        .toEqual({ result: { registered: "Alice", current: "Alice" } });
+
+      // The host will only publish with a scope it issued to this runtime.
+      const operatorHost = operator as unknown as { handleMessage(message: unknown): void };
+      operatorHost.handleMessage({ type: "rpc_pool_sync", endpoint: current, value: "unscoped" });
+      expect(await readThroughFrontend(reader, alice, current)).toEqual({ result: "Alice" });
+      expect(await readThroughFrontend(other, bob, current)).toEqual({ result: "Bob" });
+
+      await operator.stop();
+      expect(await readThroughFrontend(reader, alice, current)).toMatchObject({ error: expect.stringContaining("is not registered") });
+      expect(await readThroughFrontend(other, bob, current)).toMatchObject({ error: expect.stringContaining("is not registered") });
 
       await publisher.stop();
       expect(await readThroughFrontend(reader, alice, "rpc_publisher.status.current"))

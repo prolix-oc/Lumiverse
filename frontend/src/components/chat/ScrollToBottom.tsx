@@ -1,9 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowDown } from 'lucide-react'
+import { CHAT_SCROLL_TO_BOTTOM_EVENT } from '@/lib/chatScroll'
 import styles from './ScrollToBottom.module.css'
-
-const CHAT_SCROLL_TO_BOTTOM_EVENT = 'lumiverse:chat-scroll-bottom'
 
 interface ScrollToBottomProps {
   displayReady: boolean

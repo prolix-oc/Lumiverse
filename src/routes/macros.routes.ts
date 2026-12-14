@@ -275,6 +275,7 @@ async function buildEnvFromIds(userId: string, body: {
           return c ? getEffectiveCharacterName(c) : undefined;
         });
         const env = buildEnv({
+          userId,
           character,
           focusedCharacter,
           persona,
@@ -324,6 +325,7 @@ async function buildEnvFromIds(userId: string, body: {
         updated_at: 0,
       };
       const env = buildEnv({
+        userId,
         character,
         persona,
         chat,
@@ -353,6 +355,7 @@ async function buildEnvFromIds(userId: string, body: {
     updated_at: 0,
   };
   return buildEnv({
+    userId,
     character: makeAssistantCharacter(),
     persona,
     chat,

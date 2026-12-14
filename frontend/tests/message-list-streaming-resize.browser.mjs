@@ -2,6 +2,67 @@ import assert from 'node:assert/strict'
 import { launchTestBrowser } from '../../scripts/e2e-diagnostics/browser-runtime.mjs'
 import { startMessageListServer } from './message-list-server.mjs'
 
+async function exerciseTailReplacement(page, list) {
+  const tail = page.locator('[data-virtual-index][data-message-id="message-119"]')
+  const waitForBottom = () => page.waitForFunction(() => {
+    const list = document.querySelector('[data-component="MessageList"]')
+    return Math.abs(list.scrollHeight - list.scrollTop - list.clientHeight) <= 2
+  }, null, { timeout: 10000 })
+  await waitForBottom()
+  await page.evaluate(() => {
+    // A small inset change can leave the physical scroll position within
+    // the virtualizer's tolerance while still visibly short of the bottom.
+    document.querySelector('[data-component="MessageList"]').style.paddingBottom = '64px'
+    const store = window.scrollFixtureStore
+    const message = store.getState().messages.at(-1)
+    const content = message.content.replace('Message', 'Alternate')
+    store.getState().updateMessage(message.id, { content, swipes: [message.content, content], swipe_id: 1 })
+  })
+  await page.waitForFunction(() => document.querySelector('[data-virtual-index][data-message-id="message-119"]')?.textContent.includes('Alternate 119'))
+  await waitForBottom()
+
+  await page.evaluate(() => {
+    window.setScrollFixtureDisplayHeld(true)
+    const state = window.scrollFixtureStore.getState()
+    state.beginStreaming('message-119', 'swipe')
+    window.scrollFixtureStore.setState({ streamingContent: 'Visible short stream' })
+  })
+  await page.waitForFunction(() => {
+    const body = document.querySelector('[data-virtual-index][data-message-id="message-119"] [data-message-streaming]')
+    return body?.textContent.includes('Visible short stream')
+  })
+  await list.evaluate(element => { element.style.paddingBottom = '108px' })
+  await tail.evaluate(() => {
+    const state = window.scrollFixtureStore.getState()
+    const message = state.messages.at(-1)
+    const content = Array.from({ length: 48 }, (_, index) => `Finalized paragraph ${index}`).join('\n\n')
+    state.endStreaming({ ...message, content, swipes: [content.replaceAll('Finalized', 'Earlier'), content] })
+  })
+  await page.waitForFunction(() => {
+    const body = document.querySelector('[data-virtual-index][data-message-id="message-119"] [data-component="MessageContent"]')
+    return body && !body.hasAttribute('data-message-streaming')
+  })
+  assert(await tail.evaluate(row => row.textContent.includes('Visible short stream')
+    && !row.querySelector('[data-display-pending]') && getComputedStyle(row).visibility === 'visible'),
+  'the stream remains visible while the saved reply is processing')
+  await waitForBottom()
+  await page.evaluate(() => window.setScrollFixtureDisplayHeld(false))
+  await page.waitForFunction(() => document.querySelector('[data-virtual-index][data-message-id="message-119"]')?.textContent.includes('Finalized paragraph 47'))
+  await waitForBottom()
+  await list.evaluate(element => { element.style.paddingBottom = '' })
+
+  // The swipe control deliberately returns to the tail even when the reader
+  // has scrolled up inside a long reply. Avoid the browser scrolling the
+  // offscreen button into view before the click.
+  await list.evaluate(element => {
+    element.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true }))
+    element.scrollTop -= 400
+  })
+  await tail.getByRole('button', { name: 'Previous swipe' }).evaluate(button => button.click())
+  await page.waitForFunction(() => document.querySelector('[data-virtual-index][data-message-id="message-119"]')?.textContent.includes('Earlier paragraph 47'))
+  await waitForBottom()
+}
+
 const server = await startMessageListServer()
 try {
   for (const name of (process.env.RESIZE_BROWSERS || 'chromium,firefox,webkit').split(',')) {
@@ -26,10 +87,11 @@ try {
               const list = document.querySelector('[data-component="MessageList"]')
               return list && list.scrollHeight > list.clientHeight && !list.querySelector('[data-display-pending]') && Number(getComputedStyle(list).opacity) === 1
             }, null, { timeout: 60000 })
+            await exerciseTailReplacement(page, list)
             await page.evaluate(() => {
               const store = window.scrollFixtureStore
               const content = Array.from({ length: 160 }, (_, index) => `Review paragraph ${index}. Text for the scrolling test.`).join('\n\n')
-              store.setState({ messages: store.getState().messages.map(message => message.id === 'message-119' ? { ...message, content, swipes: [content] } : message) })
+              store.setState({ messages: store.getState().messages.map(message => message.id === 'message-119' ? { ...message, content, swipes: [content], swipe_id: 0 } : message) })
             })
             await page.waitForFunction(() => {
               const row = document.querySelector('[data-virtual-index][data-message-id="message-119"]')
@@ -108,7 +170,7 @@ try {
             }, provisionalHeight)
             assert.deepEqual(await page.evaluate(() => window.streamingResizeErrors), [])
             assert.deepEqual(pageErrors, [])
-            console.log(`${name} ${width}px ${cards}: regeneration, growth, shrink protection, island compaction and stream completion passed without browser errors`)
+            console.log(`${name} ${width}px ${cards}: swipe and regeneration settling, stream continuity, and resize behavior passed without browser errors`)
           } finally { await page.close() }
         }
       }

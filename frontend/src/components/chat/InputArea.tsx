@@ -82,6 +82,7 @@ import { holdHostCapture } from '@/lib/sttHostCapture'
 import { isWhistleAvailable } from '@/lib/whistle/config'
 import { whistleClient } from '@/lib/whistle/client'
 import { composeChatSafeZones } from '@/lib/chatSurfaceLayout'
+import { followChatTail } from '@/lib/chatScroll'
 import { createComposerTouchFocusHandlers } from '@/lib/iosKeyboardScroll'
 import { measureComposerHeight, observeComposerMotion } from '@/lib/composerMotion'
 import { renderedPxToLayoutPx } from '@/lib/uiScale'
@@ -2148,6 +2149,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
   const doRegenerate = useCallback(async (feedback?: string | null) => {
     if (isGeneratingInChat) return
     const nonce = ++generationNonceRef.current
+    followChatTail(chatId)
 
     // 1. Delete the last assistant message (if after the latest user turn)
     const lastMsg = messages[messages.length - 1]

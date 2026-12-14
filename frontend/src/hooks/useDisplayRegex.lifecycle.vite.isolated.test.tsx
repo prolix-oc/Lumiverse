@@ -15,6 +15,7 @@ interface PipelineOutcome {
 interface Identity {
   chatId: string
   messageId: string
+  swipeIndex?: number
 }
 
 interface HarnessProps {
@@ -170,6 +171,7 @@ function Harness({ content, depth = 0, identity, isStreaming, onCommit }: Harnes
       ? {
           chatId: identity.chatId,
           messageId: identity.messageId,
+          swipeIndex: identity.swipeIndex,
           role: 'assistant',
         }
       : undefined,
@@ -719,6 +721,61 @@ describe('useDisplayRegex resolver lifecycle', () => {
       expect(readRendered(host)).toBe('Updated plain message')
       expect(host.querySelector('output')?.dataset.pending).toBe('false')
       expect(applyDisplayRegexTiered).not.toHaveBeenCalled()
+    } finally {
+      await destroyHarness(host, root)
+    }
+  })
+
+  test('keeps the visible stream while native preprocessing finishes the saved reply', async () => {
+    const { host, root } = await createHarness()
+    const identity = { chatId: 'chat-final-passthrough', messageId: 'message-final-passthrough' }
+    const content = 'Visible streaming reply'
+    const final = 'Saved reply with the final tokens'
+    isDisplayChatOwnedMock.mockImplementation(() => false)
+    heldRemotePreprocess.add(final)
+    try {
+      await renderWhilePreprocessPending(root, { content, identity, isStreaming: true })
+      expect(readRendered(host)).toBe(content)
+
+      await renderWhilePreprocessPending(root, { content: final, identity, isStreaming: false })
+      for (let i = 0; i < 20 && !pendingRemotePreprocess.has(final); i++) await flushReact()
+      expect(readRendered(host)).toBe(content)
+      expect(host.querySelector('output')?.dataset.pending).toBe('false')
+
+      await act(async () => {
+        pendingRemotePreprocess.get(final)!(remotePreprocessResponse([final]))
+      })
+      expect(readRendered(host)).toBe(final)
+    } finally {
+      await destroyHarness(host, root)
+    }
+  })
+
+  test.each(['unchanged', 'updated'] as const)('keeps a short stream through finalization with %s preset context', async (presetContext) => {
+    const { host, root } = await createHarness()
+    const identity = { chatId: 'chat-final-first-pass', messageId: 'message-final-first-pass', swipeIndex: 0 }
+    const content = 'chunk stream still resolving'
+    const final = 'chunk saved reply'
+    const alternate = 'chunk alternate swipe'
+    try {
+      await render(root, { content, identity, isStreaming: true })
+      if (presetContext === 'updated') {
+        storeState.messages = [{ ...sourceMessage(), id: identity.messageId, chat_id: identity.chatId, content: final }]
+      }
+      await renderWhilePreprocessPending(root, { content: final, identity, isStreaming: false })
+      expect(readRendered(host)).toBe(content)
+      expect(host.querySelector('output')?.dataset.pending).toBe('false')
+      await settle(content, 'Late streaming pass')
+      await waitForPending(final)
+
+      await renderWhilePreprocessPending(root, { content: alternate, identity: { ...identity, swipeIndex: 1 }, isStreaming: false })
+      expect(readRendered(host)).toBe(alternate)
+      expect(host.querySelector('output')?.dataset.pending).toBe('true')
+      await settle(final, 'Stale finalized reply')
+      await waitForPending(alternate)
+      expect(readRendered(host)).toBe(alternate)
+      await settle(alternate, 'Formatted alternate reply')
+      expect(readRendered(host)).toBe('Formatted alternate reply')
     } finally {
       await destroyHarness(host, root)
     }

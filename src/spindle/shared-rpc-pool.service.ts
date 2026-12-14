@@ -18,7 +18,7 @@ type NormalizedSharedRpcEndpointPolicy = {
   requiredPermissions: readonly string[];
 };
 
-/** Each worker host uses its own identity, derived from its installation. */
+/** Each worker host has a distinct identity in every account it serves. */
 export type SharedRpcParticipant = Readonly<{ userId: string; identifier: string }>;
 
 type SharedRpcEndpoint =

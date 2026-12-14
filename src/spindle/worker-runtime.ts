@@ -140,6 +140,7 @@ import {
   normalizeOwnedSharedRpcEndpoint,
   SHARED_RPC_ACCOUNT_REQUIRED,
   SHARED_RPC_POOL_CAPABILITY,
+  type SharedRpcAccountEnvelope,
 } from "./shared-rpc";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createRuntimeChannel } from "./runtime-channel";
@@ -1098,10 +1099,10 @@ const frontendProcessLifecycleHandlers = new Set<(event: FrontendProcessLifecycl
 const frontendProcessMessageHandlers = new Set<(event: { processId: string; payload: unknown; userId: string }) => void>();
 const backendProcessLifecycleHandlers = new Set<(event: BackendProcessLifecycleEvent) => void>();
 const backendProcessMessageHandlers = new Set<(event: { processId: string; payload: unknown; userId: string }) => void>();
-const sharedRpcHandlers = new Map<
-  string,
-  (ctx: { endpoint: string; requesterExtensionId: string; effectivePermissions: readonly string[] }) => unknown | Promise<unknown>
->();
+type SharedRpcHandler = (ctx: { endpoint: string; requesterExtensionId: string; effectivePermissions: readonly string[] }) => unknown | Promise<unknown>;
+const sharedRpcHandlers = new Map<string, Map<string, SharedRpcHandler>>();
+const sharedRpcAccountScope = new AsyncLocalStorage<{ id: string | null; read: boolean }>();
+let defaultSharedRpcAccountScopeId: string | null | undefined;
 const grantedPermissions = new Set<string>();
 const extensionMacroHandlers = new Map<string, (ctx: unknown) => unknown | Promise<unknown>>();
 const macroInvocationScope = new AsyncLocalStorage<MacroInvocationState>();
@@ -1117,6 +1118,11 @@ function post(msg: RuntimeWorkerToHost): void {
   const scope = sharedRpcPermissionScope.getStore();
   if (scope) {
     (msg as any).rpcPermissionScopeId = scope.id;
+  }
+  const account = sharedRpcAccountScope.getStore();
+  if (msg.type === "rpc_pool_read" || msg.type === "rpc_pool_sync" || msg.type === "rpc_pool_register_handler"
+    || msg.type === "rpc_pool_unregister" || (msg.type === "frontend_message" && (account?.read || scope))) {
+    (msg as RuntimeWorkerToHost & SharedRpcAccountEnvelope).rpcAccountScopeId = sharedRpcAccountScopeId();
   }
   channel.send(msg);
 }
@@ -1229,10 +1235,17 @@ function assertMutationAllowed(operation: string): void {
   }
 }
 
-function assertSharedRpcAvailable(): void {
-  if (!hostDescriptor?.capabilities[SHARED_RPC_POOL_CAPABILITY]) {
+function sharedRpcAccountScopeId(): string | null | undefined {
+  const account = sharedRpcAccountScope.getStore();
+  return account ? account.id : defaultSharedRpcAccountScopeId;
+}
+
+function requireSharedRpcAccountScope(): string {
+  const scopeId = sharedRpcAccountScopeId();
+  if (!scopeId || !hostDescriptor?.capabilities[SHARED_RPC_POOL_CAPABILITY]) {
     throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
   }
+  return scopeId;
 }
 
 /** Build a real AbortError-shaped DOMException so `err.name === "AbortError"` works. */
@@ -4012,7 +4025,7 @@ const spindleApi: RuntimeSpindleAPI = {
 
   rpcPool: {
     sync(endpoint: string, value: unknown, policy?: SharedRpcEndpointPolicy): string {
-      assertSharedRpcAvailable();
+      requireSharedRpcAccountScope();
       assertMutationAllowed("spindle.rpcPool.sync()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
       post({ type: "rpc_pool_sync", endpoint: normalized, value, policy });
@@ -4020,28 +4033,35 @@ const spindleApi: RuntimeSpindleAPI = {
     },
     handle(
       endpoint: string,
-      handler: (ctx: { endpoint: string; requesterExtensionId: string; effectivePermissions: readonly string[] }) => unknown | Promise<unknown>,
+      handler: SharedRpcHandler,
       policy?: SharedRpcEndpointPolicy,
     ): string {
-      assertSharedRpcAvailable();
+      const scopeId = requireSharedRpcAccountScope();
       assertMutationAllowed("spindle.rpcPool.handle()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
-      sharedRpcHandlers.set(normalized, handler);
+      let handlers = sharedRpcHandlers.get(scopeId);
+      if (!handlers) {
+        handlers = new Map();
+        sharedRpcHandlers.set(scopeId, handlers);
+      }
+      handlers.set(normalized, handler);
       post({ type: "rpc_pool_register_handler", endpoint: normalized, policy });
       return normalized;
     },
     async read<T = unknown>(endpoint: string): Promise<T> {
-      assertSharedRpcAvailable();
+      requireSharedRpcAccountScope();
       const normalized = assertValidSharedRpcEndpoint(endpoint);
+      const account = sharedRpcAccountScope.getStore();
+      if (account) account.read = true;
       const requestId = uuidv4();
       const result = await request({ type: "rpc_pool_read", requestId, endpoint: normalized });
       return result as T;
     },
     unregister(endpoint: string): void {
-      assertSharedRpcAvailable();
+      const scopeId = requireSharedRpcAccountScope();
       assertMutationAllowed("spindle.rpcPool.unregister()");
       const normalized = normalizeOwnedRpcPoolEndpoint(endpoint);
-      sharedRpcHandlers.delete(normalized);
+      sharedRpcHandlers.get(scopeId)?.delete(normalized);
       post({ type: "rpc_pool_unregister", endpoint: normalized });
     },
   },
@@ -4649,11 +4669,12 @@ const spindleApi: RuntimeSpindleAPI = {
 
 // ─── Message handler (host → worker) ─────────────────────────────────────
 
-async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
+async function handleHostMessage(msg: RuntimeHostToWorker & SharedRpcAccountEnvelope): Promise<void> {
 
   switch (msg.type) {
     case 'connection_organization_snapshot': organizationRuntime.receive(msg); break;
     case "init": {
+      defaultSharedRpcAccountScopeId = msg.rpcAccountScopeId;
       manifest = msg.manifest;
       storagePath = msg.storagePath;
       hostDescriptor = msg.host;
@@ -5105,7 +5126,8 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
     }
 
     case "rpc_pool_request": {
-      const handler = sharedRpcHandlers.get(msg.endpoint);
+      const scopeId = sharedRpcAccountScopeId();
+      const handler = scopeId ? sharedRpcHandlers.get(scopeId)?.get(msg.endpoint) : undefined;
       if (!handler) {
         post({
           type: "rpc_pool_handler_result",
@@ -5369,4 +5391,11 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
   }
 }
 
-const channel = createRuntimeChannel((message) => { void handleHostMessage(message as RuntimeHostToWorker); });
+const channel = createRuntimeChannel((message) => {
+  const msg = message as RuntimeHostToWorker & SharedRpcAccountEnvelope;
+  if (msg.rpcAccountScopeId === undefined) {
+    void handleHostMessage(msg);
+  } else {
+    void sharedRpcAccountScope.run({ id: msg.rpcAccountScopeId, read: false }, () => handleHostMessage(msg));
+  }
+});

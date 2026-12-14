@@ -237,9 +237,9 @@ describe("shared RPC pool", () => {
 
   test("rejects an accountless participant and keeps replacement registrations on old worker cleanup", async () => {
     const accountless = { ...publisher, userId: "" };
-    expect(() => syncSharedRpcEndpoint(accountless, "status.current", "global")).toThrow("requires a user-scoped");
+    expect(() => syncSharedRpcEndpoint(accountless, "status.current", "global")).toThrow("requires an account context");
     await expect(readSharedRpcEndpoint("weather_ext.status.current", accountless, noGrants))
-      .rejects.toThrow("requires a user-scoped");
+      .rejects.toThrow("requires an account context");
 
     const endpoint = syncSharedRpcEndpoint(publisher, "status.current", "original");
     const replacement = { ...publisher };

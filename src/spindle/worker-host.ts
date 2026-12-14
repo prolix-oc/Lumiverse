@@ -124,7 +124,7 @@ import {
   type SharedRpcEndpointPolicy,
   type SharedRpcParticipant,
 } from "./shared-rpc-pool.service";
-import { SHARED_RPC_ACCOUNT_REQUIRED, SHARED_RPC_POOL_CAPABILITY } from "./shared-rpc";
+import { SHARED_RPC_ACCOUNT_REQUIRED, SHARED_RPC_POOL_CAPABILITY, type SharedRpcAccountEnvelope } from "./shared-rpc";
 import { getTextContent, type LlmMessage } from "../llm/types";
 import {
   clearFrontendRuntimeCapabilities,
@@ -1055,8 +1055,11 @@ export class WorkerHost {
   private readonly presentationApi: WorkerHostPresentationApi;
   private readonly mcpApi: WorkerHostMcpApi;
   private readonly desktopCaptureApi: WorkerHostDesktopCaptureApi;
-  private readonly sharedRpcParticipant: SharedRpcParticipant | null;
-  private sharedRpcPermissionScopes = new Map<string, Set<string>>();
+  private readonly sharedRpcEnabled: boolean;
+  private readonly sharedRpcDefaultUserId: string | null;
+  private readonly sharedRpcScopeIdsByUser = new Map<string, string>();
+  private readonly sharedRpcParticipants = new Map<string, SharedRpcParticipant>();
+  private readonly sharedRpcPermissionScopes = new Map<string, { userId: string; permissions: Set<string> }>();
 
   constructor(
     public readonly extensionId: string,
@@ -1079,14 +1082,14 @@ export class WorkerHost {
       typeof metadata.installed_by_user_id === "string" && metadata.installed_by_user_id.trim()
         ? metadata.installed_by_user_id
         : null;
-    const ownerUserId = this.getScopedUserId();
-    this.sharedRpcParticipant = ownerUserId
-      ? { userId: ownerUserId, identifier: manifest.identifier }
-      : null;
+    this.sharedRpcEnabled = metadata.install_scope == null || metadata.install_scope === "operator"
+      || (metadata.install_scope === "user" && this.installedByUserId !== null);
+    this.sharedRpcDefaultUserId = managerSvc.getSharedRpcDefaultUserId(metadata.install_scope, this.installedByUserId);
     this.storageApi = new WorkerHostStorageApi({
       identifier: manifest.identifier,
       installScope: this.installScope,
       installedByUserId: this.installedByUserId,
+      getSharedRpcUserId: () => this.getDelegatedSharedRpcScope()?.userId,
       hasPermission: (permission) => this.hasPermission(permission),
       postResponse: (message) => this.postToWorker(message),
     });
@@ -1143,7 +1146,8 @@ export class WorkerHost {
       installScope: this.installScope,
       installedByUserId: this.installedByUserId,
       storageRootPath: () => this.getStorageRootPath(),
-      post: (message) => this.postToWorker(message),
+      post: (message) => this.postToWorker(message,
+        message.type === "frontend_process_message" ? message.userId : undefined),
     });
     this.nativeRunners = new WorkerHostNativeRunners({
       installationId: extensionId,
@@ -1169,7 +1173,10 @@ export class WorkerHost {
       isRuntimeActive: () => this.runtime !== null,
       resolveEffectiveUserId: (userId) => this.resolveEffectiveUserId(userId),
       enforceScopedUser: (userId) => this.enforceScopedUser(userId),
-      post: (message) => this.postToWorker(message as RuntimeHostToWorker),
+      post: (message) => {
+        const msg = message as RuntimeHostToWorker;
+        this.postToWorker(msg, msg.type === "command_invoked" ? msg.userId : undefined);
+      },
     });
     this.presentationApi = new WorkerHostPresentationApi({
       extensionId,
@@ -1216,6 +1223,10 @@ export class WorkerHost {
   }
 
   private enforceScopedUser(userId: string | null | undefined): void {
+    const delegatedUserId = this.getDelegatedSharedRpcScope()?.userId;
+    if (delegatedUserId && userId !== delegatedUserId) {
+      throw new Error("Shared RPC cannot access a different account");
+    }
     if (this.installScope !== "user") return;
     if (!this.installedByUserId) {
       throw new Error("Extension owner is not set");
@@ -1232,7 +1243,7 @@ export class WorkerHost {
 
     const scoped = this.sharedRpcPermissionScopes.get(scopeId);
     if (!scoped) return [];
-    return granted.filter((permission) => scoped.has(permission));
+    return granted.filter((permission) => scoped.permissions.has(permission));
   }
 
   private hasPermission(permission: RuntimeSpindlePermission): boolean {
@@ -1240,7 +1251,7 @@ export class WorkerHost {
     if (!scopeId) return managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
 
     const scoped = this.sharedRpcPermissionScopes.get(scopeId);
-    return Boolean(scoped?.has(permission)) && managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
+    return Boolean(scoped?.permissions.has(permission)) && managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
   }
 
   private hasInstallationPermission(permission: RuntimeSpindlePermission): boolean {
@@ -1458,11 +1469,11 @@ export class WorkerHost {
           "desktop-capture-approval-status-v1": 1,
           [NATIVE_RUNNER_CAPABILITY]: 1,
           "owned-preset-evaluation-v1": 1,
-          ...(this.sharedRpcParticipant ? { [SHARED_RPC_POOL_CAPABILITY]: 1 as const } : {}),
+          ...(this.sharedRpcEnabled ? { [SHARED_RPC_POOL_CAPABILITY]: 1 as const } : {}),
         }),
         extensionInstallationId: this.extensionId,
       },
-    });
+    }, this.sharedRpcDefaultUserId);
 
     await readyPromise;
     await this.emitRuntimeStats("startup", performance.now() - startTime);
@@ -1621,7 +1632,9 @@ export class WorkerHost {
     messageContentProcessorChain.unregisterByExtension(this.extensionId);
     macroInterceptorChain.unregisterByExtension(this.extensionId);
     worldInfoInterceptorChain.unregisterByExtension(this.extensionId);
-    if (this.sharedRpcParticipant) unregisterSharedRpcEndpointsByOwner(this.sharedRpcParticipant);
+    for (const participant of this.sharedRpcParticipants.values()) unregisterSharedRpcEndpointsByOwner(participant);
+    this.sharedRpcParticipants.clear();
+    this.sharedRpcScopeIdsByUser.clear();
     providerRegistry.detachWorker(this.extensionId);
 
     // Reject pending requests
@@ -1654,10 +1667,16 @@ export class WorkerHost {
     this.cleanup();
   }
 
-  private postToWorker(msg: RuntimeHostToWorker): void {
+  private postToWorker(msg: RuntimeHostToWorker, rpcUserId?: string | null): void {
     if (!this.runtime) return;
     try {
-      this.runtime.postMessage(msg);
+      // Worker IPC carries an opaque host-issued scope, independently of payload fields.
+      const rpcAccountScopeId = rpcUserId && (this.installScope !== "user" || msg.type === "init")
+        ? this.sharedRpcScopeIdForUser(rpcUserId) : undefined;
+      const message: RuntimeHostToWorker & SharedRpcAccountEnvelope = rpcAccountScopeId === undefined
+        ? msg
+        : { ...msg, rpcAccountScopeId };
+      this.runtime.postMessage(message);
     } catch (error) {
       this.handleRuntimeTransportFailure(error);
     }
@@ -1665,7 +1684,7 @@ export class WorkerHost {
 
   sendFrontendMessage(payload: unknown, userId: string, frontendSessionId?: string): void {
     if (!this.acceptsUserInvocation(userId)) return;
-    this.postToWorker({ type: "frontend_message", payload, userId, frontendSessionId });
+    this.postToWorker({ type: "frontend_message", payload, userId, frontendSessionId }, userId);
   }
 
   private sendFrontendProcessEvent(
@@ -1793,6 +1812,7 @@ export class WorkerHost {
     contextMessages?: LlmMessage[]
   ): Promise<string> {
     if (!userId) return Promise.reject(new Error("Extension tool invocation requires authenticated user context"));
+    if (!this.acceptsUserInvocation(userId)) return Promise.reject(new Error("Extension cannot access this user context"));
     const permissionError = () => new Error(`${PERMISSION_DENIED_PREFIX} tools — Tools permission not granted`);
     if (!this.hasInstallationPermission("tools")) return Promise.reject(permissionError());
     const requestId = uuidv4();
@@ -1841,7 +1861,7 @@ export class WorkerHost {
         userId,
         ...(councilMember ? { councilMember } : {}),
         ...(contextMessagesDTO ? { contextMessages: contextMessagesDTO } : {}),
-      });
+      }, userId);
     });
   }
 
@@ -1875,7 +1895,32 @@ export class WorkerHost {
     });
   }
 
+  private sharedRpcScopeIdForUser(userId: string): string | null {
+    if (!this.sharedRpcEnabled || !this.acceptsUserInvocation(userId)) return null;
+    const existing = this.sharedRpcScopeIdsByUser.get(userId);
+    if (existing) return existing;
+    const id = uuidv4();
+    this.sharedRpcScopeIdsByUser.set(userId, id);
+    this.sharedRpcParticipants.set(id, { userId, identifier: this.manifest.identifier });
+    return id;
+  }
+
+  private getDelegatedSharedRpcScope() {
+    const id = sharedRpcPermissionScope.getStore();
+    return id ? this.sharedRpcPermissionScopes.get(id) : undefined;
+  }
+
+  private resolveSharedRpcParticipant(scopeId: unknown): SharedRpcParticipant | undefined {
+    if (typeof scopeId !== "string") return undefined;
+    const participant = this.sharedRpcParticipants.get(scopeId);
+    if (sharedRpcPermissionScope.getStore() && participant?.userId !== this.getDelegatedSharedRpcScope()?.userId) {
+      return undefined;
+    }
+    return participant;
+  }
+
   private requestSharedRpcValue(
+    userId: string,
     endpoint: string,
     requesterExtensionId: string,
     effectivePermissions: readonly string[],
@@ -1883,7 +1928,7 @@ export class WorkerHost {
     if (!this.runtime || this.runtimeStopping) return Promise.reject(new Error("Extension worker stopped"));
     const requestId = uuidv4();
     const rpcPermissionScopeId = uuidv4();
-    this.sharedRpcPermissionScopes.set(rpcPermissionScopeId, new Set(effectivePermissions));
+    this.sharedRpcPermissionScopes.set(rpcPermissionScopeId, { userId, permissions: new Set(effectivePermissions) });
 
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -1914,37 +1959,27 @@ export class WorkerHost {
         requesterExtensionId,
         rpcPermissionScopeId,
         effectivePermissions: [...effectivePermissions],
-      });
+      }, userId);
     });
   }
 
-  private handleRpcPoolSync(endpoint: string, value: unknown, policy?: SharedRpcEndpointPolicy): void {
-    if (!this.sharedRpcParticipant) return;
-    syncSharedRpcEndpoint(this.sharedRpcParticipant, endpoint, value, policy);
-  }
-
-  private handleRpcPoolRegisterHandler(endpoint: string, policy?: SharedRpcEndpointPolicy): void {
-    if (!this.sharedRpcParticipant) return;
+  private handleRpcPoolRegisterHandler(participant: SharedRpcParticipant, endpoint: string, policy?: SharedRpcEndpointPolicy): void {
     const normalized = registerSharedRpcRequestEndpoint(
-      this.sharedRpcParticipant,
+      participant,
       endpoint,
       async (requesterExtensionId, effectivePermissions) =>
-        await this.requestSharedRpcValue(normalized, requesterExtensionId, effectivePermissions),
+        await this.requestSharedRpcValue(participant.userId, normalized, requesterExtensionId, effectivePermissions),
       policy,
     );
   }
 
-  private handleRpcPoolUnregister(endpoint: string): void {
-    if (!this.sharedRpcParticipant) return;
-    unregisterSharedRpcEndpoint(this.sharedRpcParticipant, endpoint);
-  }
-
-  private async handleRpcPoolRead(requestId: string, endpoint: string): Promise<void> {
+  private async handleRpcPoolRead(requestId: string, endpoint: string, scopeId: unknown): Promise<void> {
     try {
-      if (!this.sharedRpcParticipant) throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
+      const participant = this.resolveSharedRpcParticipant(scopeId);
+      if (!participant) throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
       const result = await readSharedRpcEndpoint(
         endpoint,
-        this.sharedRpcParticipant,
+        participant,
         (identifier) => identifier === this.manifest.identifier
           ? this.getGrantedPermissions()
           : managerSvc.getGrantedPermissions(identifier),
@@ -1973,14 +2008,20 @@ export class WorkerHost {
     });
   }
 
-  private handleMessage(msg: RuntimeWorkerToHost): void {
+  private handleMessage(msg: RuntimeWorkerToHost & SharedRpcAccountEnvelope): void {
     const scopeId = typeof (msg as any).rpcPermissionScopeId === "string"
       ? (msg as any).rpcPermissionScopeId
       : undefined;
+    if (scopeId && !this.sharedRpcPermissionScopes.has(scopeId)) {
+      if ("requestId" in msg && typeof msg.requestId === "string") {
+        this.postToWorker({ type: "response", requestId: msg.requestId, error: "Shared RPC handler has ended" });
+      }
+      return;
+    }
     sharedRpcPermissionScope.run(scopeId, () => this.handleMessageInScope(msg));
   }
 
-  private handleMessageInScope(msg: RuntimeWorkerToHost): void {
+  private handleMessageInScope(msg: RuntimeWorkerToHost & SharedRpcAccountEnvelope): void {
     if (this.filesApi.dispatch(msg as unknown as { type: string; [key: string]: unknown })) {
       return;
     }
@@ -2101,17 +2142,23 @@ export class WorkerHost {
       case "desktop_capture_release":
         this.desktopCaptureApi.handle(msg);
         break;
-      case "rpc_pool_sync":
-        this.handleRpcPoolSync(msg.endpoint, msg.value, msg.policy);
+      case "rpc_pool_sync": {
+        const participant = this.resolveSharedRpcParticipant(msg.rpcAccountScopeId);
+        if (participant) syncSharedRpcEndpoint(participant, msg.endpoint, msg.value, msg.policy);
         break;
-      case "rpc_pool_register_handler":
-        this.handleRpcPoolRegisterHandler(msg.endpoint, msg.policy);
+      }
+      case "rpc_pool_register_handler": {
+        const participant = this.resolveSharedRpcParticipant(msg.rpcAccountScopeId);
+        if (participant) this.handleRpcPoolRegisterHandler(participant, msg.endpoint, msg.policy);
         break;
-      case "rpc_pool_unregister":
-        this.handleRpcPoolUnregister(msg.endpoint);
+      }
+      case "rpc_pool_unregister": {
+        const participant = this.resolveSharedRpcParticipant(msg.rpcAccountScopeId);
+        if (participant) unregisterSharedRpcEndpoint(participant, msg.endpoint);
         break;
+      }
       case "rpc_pool_read":
-        void this.handleRpcPoolRead(msg.requestId, msg.endpoint);
+        void this.handleRpcPoolRead(msg.requestId, msg.endpoint, msg.rpcAccountScopeId);
         break;
       case "rpc_pool_handler_result":
         if (msg.error) {
@@ -2244,17 +2291,19 @@ export class WorkerHost {
         }
         break;
       case "frontend_message": {
+        const rpcParticipant = this.resolveSharedRpcParticipant(msg.rpcAccountScopeId);
+        if (msg.rpcAccountScopeId !== undefined && !rpcParticipant) break;
+        const rpcUserId = this.getDelegatedSharedRpcScope()?.userId ?? rpcParticipant?.userId;
         // User-scoped extensions can only ever target their installer; the
         // worker-supplied userId is ignored to prevent cross-user delivery.
         // Operator-scoped extensions may pass an explicit userId to route the
-        // message to a single connected user — when omitted we fall back to
-        // the legacy broadcast behaviour for backwards compatibility.
+        // message when replying outside a Shared RPC callback.
         const targetUserId =
-          this.installScope === "user"
+          rpcUserId ?? (this.installScope === "user"
             ? this.installedByUserId ?? undefined
             : typeof msg.userId === "string" && msg.userId.length > 0
               ? msg.userId
-              : undefined;
+              : undefined);
         const frontendSessionId = 'frontendSessionId' in msg ? msg.frontendSessionId : undefined;
         if (frontendSessionId) {
           const delivered = targetUserId && sendToFrontendSession(targetUserId, frontendSessionId, {
@@ -2262,7 +2311,7 @@ export class WorkerHost {
             payload: { extensionId: this.extensionId, identifier: this.manifest.identifier, data: msg.payload },
           });
           if (!delivered && targetUserId) this.postToWorker({ type: 'event', event: EventType.FRONTEND_SESSION_CLOSED,
-            userId: targetUserId, payload: { frontendSessionId } });
+            userId: targetUserId, payload: { frontendSessionId } }, rpcUserId);
           break;
         }
         eventBus.emit(
@@ -3069,7 +3118,7 @@ export class WorkerHost {
         event,
         payload: msg.payload,
         userId: msg.userId,
-      });
+      }, msg.userId);
     });
     this.eventUnsubscribers.set(event, unsub);
 
@@ -3085,7 +3134,7 @@ export class WorkerHost {
           event,
           payload: replay.payload,
           userId: replay.userId,
-        });
+        }, replay.userId);
       }
     }
   }
@@ -3102,7 +3151,7 @@ export class WorkerHost {
     if (this.eventUnsubscribers.has(event)) {
       const scopedUserId = this.getScopedUserId();
       if (scopedUserId && userId !== scopedUserId) return;
-      this.postToWorker({ type: "event", event, payload, userId });
+      this.postToWorker({ type: "event", event, payload, userId }, userId);
       return;
     }
     const list = this.pendingEventReplays.get(event) ?? [];
@@ -3151,10 +3200,9 @@ export class WorkerHost {
         if (scopedUserId && (typeof chatId !== "string" || !chatId)) {
           return "";
         }
-        if (typeof chatId === "string" && chatId) {
-          const ownerUserId = this.getChatOwnerId(chatId);
-          this.enforceScopedUser(ownerUserId);
-        }
+        const ownerUserId = typeof chatId === "string" && chatId ? this.getChatOwnerId(chatId) : null;
+        if (typeof chatId === "string" && chatId) this.enforceScopedUser(ownerUserId);
+        const callerUserId = typeof ctx.env.extra?.userId === "string" ? ctx.env.extra.userId : ownerUserId;
 
         // Push model: if the extension has pushed a cached value via
         // updateMacroValue(), return it immediately — no RPC roundtrip.
@@ -3234,7 +3282,7 @@ export class WorkerHost {
                   env: safeEnv,
                 },
               },
-            });
+            }, callerUserId);
           } catch (err) {
             clearTimeout(timeout);
             this.pendingRequests.delete(requestId);
@@ -3372,7 +3420,7 @@ export class WorkerHost {
             registrationId,
             messages: messagesWithSourceFlags,
             context: interceptorContext,
-          });
+          }, interceptorContext.userId);
         }).finally(() => {
           signal?.removeEventListener('abort', abort);
           if (this.activeInterceptorContexts.get(registrationId) === interceptorContext) {
@@ -3815,6 +3863,8 @@ export class WorkerHost {
    * operator-scoped extensions must supply an explicit userId.
    */
   private resolveEffectiveUserId(requestUserId?: string): string {
+    const delegatedUserId = this.getDelegatedSharedRpcScope()?.userId;
+    if (delegatedUserId) return delegatedUserId;
     const scopedUserId = this.getScopedUserId();
     if (scopedUserId) {
       // User-scoped extension: always use the owner's userId
@@ -4923,7 +4973,7 @@ export class WorkerHost {
       priority: priority ?? 100,
       timeoutMs: budgetMs,
       required,
-      handler: async (context, signal) => {
+      handler: async (context, signal, userId) => {
         if (this.contextHandlerUnregister !== unregister || !this.hasInstallationPermission("context_handler")) return context;
         const requestId = uuidv4();
         signal?.throwIfAborted();
@@ -4955,7 +5005,7 @@ export class WorkerHost {
             },
           });
           if (signal?.aborted) { abort(); return; }
-          this.postToWorker({ type: 'context_handler_request', requestId, context });
+          this.postToWorker({ type: 'context_handler_request', requestId, context }, userId);
         });
       },
     });
@@ -5008,7 +5058,7 @@ export class WorkerHost {
             },
             onRevoke: { permission: "chat_mutation", settle: finish },
           });
-          this.postToWorker({ type: "message_content_processor_request", requestId, ctx });
+          this.postToWorker({ type: "message_content_processor_request", requestId, ctx }, ctx.userId);
         });
       },
     });
@@ -5069,7 +5119,7 @@ export class WorkerHost {
             type: "macro_interceptor_request",
             requestId,
             ctx,
-          });
+          }, ctx.userId);
         });
       },
     });
@@ -5118,7 +5168,7 @@ export class WorkerHost {
             },
             onRevoke: { permission: "generation", settle: finish },
           });
-          this.postToWorker({ type: "world_info_interceptor_request", requestId, ctx });
+          this.postToWorker({ type: "world_info_interceptor_request", requestId, ctx }, ctx.userId);
         });
       },
     });
@@ -5675,6 +5725,7 @@ export class WorkerHost {
             const connection = connectionsSvc.resolveConnection(resolvedUserId);
 
             env = buildEnv({
+              userId: resolvedUserId,
               character,
               persona,
               chat,
@@ -5694,6 +5745,7 @@ export class WorkerHost {
           const connection = connectionsSvc.resolveConnection(resolvedUserId);
 
           env = buildEnv({
+            userId: resolvedUserId,
             character,
             persona,
             chat: { id: "", character_id: character.id, name: "", metadata: {}, created_at: 0, updated_at: 0 } as any,
@@ -5716,6 +5768,7 @@ export class WorkerHost {
         );
         const connection = connectionsSvc.resolveConnection(resolvedUserId);
         env = buildEnv({
+          userId: resolvedUserId,
           character: makeAssistantCharacter(),
           persona,
           chat: {

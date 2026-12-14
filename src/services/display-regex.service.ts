@@ -123,6 +123,7 @@ function buildEnvFromContext(userId: string, ctx: DisplayRegexContext): MacroEnv
         updated_at: 0,
       };
       const env = buildEnv({
+        userId,
         character,
         persona,
         chat,
@@ -150,6 +151,7 @@ function buildEnvFromContext(userId: string, ctx: DisplayRegexContext): MacroEnv
     updated_at: 0,
   };
   return buildEnv({
+    userId,
     character: makeAssistantCharacter(),
     persona,
     chat,

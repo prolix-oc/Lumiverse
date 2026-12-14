@@ -1032,28 +1032,22 @@ export function useDisplayRegexState(
 
   const messageId = preprocessOpts?.messageId ?? null
   const carry = useRef<ResolvedContentState | null>(null)
-  const settledDisplay = useRef<{
+  const committedDisplay = useRef<{
     chatId: typeof scopedChatId; messageId: typeof messageId; identity: string
-    rawContent: string; value: string; scripts: RegexScript[]
+    swipeIndex: typeof presetSwipeIndex
+    rawContent: string; value: string; scripts: RegexScript[]; streamPhase: 'streaming' | 'finalizing' | null
   } | null>(null)
   const identity = `${presetContextKey}|${presetSwipeIndex ?? ''}|${preprocessOpts?.role ?? ''}|${isUser}|${resolverKey}`
-  const previousIdentity = useRef(identity)
-  if (previousIdentity.current !== identity) {
-    previousIdentity.current = identity
-    carry.current = null
-  }
   const seenState = useRef(resolvedContentState)
-  const lifecycle = useRef({ chatId: scopedChatId, messageId, isStreaming, finishing: false })
+  const lifecycle = useRef({ chatId: scopedChatId, messageId, identity, isStreaming })
   if (
     lifecycle.current.chatId !== scopedChatId || lifecycle.current.messageId !== messageId
+    || lifecycle.current.identity !== identity
     || (!lifecycle.current.isStreaming && isStreaming)
   ) {
     carry.current = null
-    lifecycle.current.finishing = false
-  } else if (lifecycle.current.isStreaming && !isStreaming) {
-    lifecycle.current.finishing = true
   }
-  Object.assign(lifecycle.current, { chatId: scopedChatId, messageId, isStreaming })
+  lifecycle.current = { chatId: scopedChatId, messageId, identity, isStreaming }
 
   // The scheduler accepts completed append-only revisions. Display those
   // immediately instead of demanding a cache hit for the newest token.
@@ -1064,37 +1058,35 @@ export function useDisplayRegexState(
   const live = normalizedContent ?? (passthrough || (skipEmptyFinalization && preprocessSettled) ? content : cachedResolvedContent)
     ?? (resolvedContentState?.key === contentCacheKey && resolvedContentState.version === version
       ? resolvedContentState.value : undefined)
-  const pending = !presetScripts.ready || !preprocessSettled || templatesPending
-  const resolutionPending = pending || (contentCacheKey !== null && live === undefined)
-  // Retain only a committed presentation, including its matching action
-  // definitions. A speculative render is not a safe fallback. An invalidated
-  // source must reserve geometry instead of resurrecting an older body.
-  const previous = settledDisplay.current
-  const compatible = previous && previous.chatId === scopedChatId && previous.messageId === messageId
-    && previous.identity === identity && (previous.rawContent === rawContent
-      || (!!presetContext && rawContent.startsWith(previous.rawContent)))
+  const resolutionPending = !presetScripts.ready || !preprocessSettled || templatesPending
+    || (contentCacheKey !== null && live === undefined)
+  if (isStreaming && live !== undefined && (!presetContext || !resolutionPending)) {
+    carry.current = { key: contentCacheKey ?? '', version, content, value: live }
+  }
+
+  // Keep the presentation that actually committed while the saved reply goes
+  // through preprocessing and regex. Even a short stream may already be
+  // visible before its first regex pass returns. Depth refreshes can also
+  // keep the committed display of the same saved source.
+  const previous = committedDisplay.current
+  const sameSwipe = previous
+    && previous.chatId === scopedChatId && previous.messageId === messageId && previous.swipeIndex === presetSwipeIndex
+  const sameSource = previous && (previous.rawContent === rawContent
+    || (!!presetContext && rawContent.startsWith(previous.rawContent)))
+  const retained = !isStreaming && resolutionPending && sameSwipe && (previous.streamPhase === 'streaming'
+    || (sameSource && (previous.streamPhase === 'finalizing' || previous.identity === identity)))
+    ? previous : null
+  const streamPhase = isStreaming ? 'streaming' : retained?.streamPhase ? 'finalizing' : null
+  // An in-flight append-only prefix may still finish during the handoff.
+  const streamCarry = (isStreaming && live === undefined)
+    || (streamPhase === 'finalizing' && carry.current?.version === version) ? carry.current : null
+  const value = streamCarry?.value ?? retained?.value ?? live ?? content
+  const scripts = !streamCarry && retained ? retained.scripts : regexScripts
+  const pending = resolutionPending && !retained && !streamCarry
   useLayoutEffect(() => {
-    if (isStreaming || (resolutionPending && !compatible)) settledDisplay.current = null
-    else if (!resolutionPending) {
-      settledDisplay.current = { chatId: scopedChatId, messageId, identity, rawContent, value: live ?? content, scripts: regexScripts }
-    }
-  }, [isStreaming, resolutionPending, compatible, rawContent, live, content, regexScripts, messageId, scopedChatId, identity])
-  // Appending messages changes the depth of every mounted row and restarts
-  // preprocessing. Its provisional raw output can differ from both the prior
-  // preprocessed text and the final HTML, so the streaming carry cannot cover
-  // this gap. Retain a completed display of the same source through ALL stages
-  // of the refresh; cold mounts still reserve their height and stay hidden.
-  if (!isStreaming && resolutionPending && compatible) {
-    return { content: previous.value, pending: false, scripts: previous.scripts }
-  }
-  if (live !== undefined) {
-    if (!presetContext || !resolutionPending) carry.current = { key: contentCacheKey ?? '', version, content, value: live }
-    // Finalization may still need a second pass after preprocessing settles.
-    if (!isStreaming && preprocessSettled) lifecycle.current.finishing = false
-    return { content: live, pending, scripts: regexScripts }
-  }
-  if (carry.current && (isStreaming || lifecycle.current.finishing)) {
-    return { content: carry.current.value, pending: false, scripts: regexScripts }
-  }
-  return { content, pending: pending || contentCacheKey !== null, scripts: regexScripts }
+    committedDisplay.current = isStreaming || !pending
+      ? { chatId: scopedChatId, messageId, identity, swipeIndex: presetSwipeIndex, rawContent, value, scripts, streamPhase }
+      : null
+  }, [isStreaming, pending, rawContent, value, scripts, messageId, scopedChatId, identity, presetSwipeIndex, streamPhase])
+  return { content: value, pending, scripts }
 }

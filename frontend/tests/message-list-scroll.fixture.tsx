@@ -70,6 +70,14 @@ messagesApi.before = async (_chatId, boundary, limit) => {
   const older = messages.filter(message => message.index_in_chat < boundary.index)
   return { data: older.slice(-limit), has_more: older.length > limit, limit }
 }
+messagesApi.swipe = async (_chatId, messageId, direction) => {
+  const state = useStore.getState()
+  const message = state.messages.find(entry => entry.id === messageId)!
+  const swipe_id = message.swipe_id + (direction === 'right' ? 1 : -1)
+  const next = { ...message, swipe_id, content: message.swipes[swipe_id]! }
+  state.updateMessage(messageId, next)
+  return next
+}
 Object.assign(window, {
   setScrollFixtureDisplayHeld(held: boolean) {
     if (held) displayGate ??= Promise.withResolvers<void>()

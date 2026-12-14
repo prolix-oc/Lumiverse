@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { messagesApi } from '@/api/chats'
 import { generateApi, type GenerateRequest } from '@/api/generate'
 import { useStore } from '@/store'
+import { followChatTail } from '@/lib/chatScroll'
 import i18n from '@/i18n'
 import type { Message } from '@/types/api'
 
@@ -62,6 +63,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
   const doRegenerate = useCallback(async (feedback?: string | null) => {
     if (isStreaming) return
     const nonce = ++regenerateNonceRef.current
+    if (isLastAssistantMessage) followChatTail(chatId)
     beginStreaming(message.id, 'swipe')
     try {
       const presetId = getActivePresetForGeneration() || undefined
@@ -89,6 +91,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
   }, [
     te,
     isStreaming,
+    isLastAssistantMessage,
     chatId,
     message.id,
     activeProfileId,
@@ -127,6 +130,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
       }
 
       try {
+        if (isLastAssistantMessage) followChatTail(chatId)
         await messagesApi.swipe(chatId, message.id, direction)
       } catch (err) {
         console.error('[useSwipeAction] Failed to swipe:', err)
@@ -165,6 +169,7 @@ export async function executeSwipe(message: Message, chatId: string, direction: 
       const latest = useStore.getState()
       if (background && (latest.activeChatId !== chatId || latest.isStreaming || latest.messages.at(-1)?.id !== message.id)) return
       const target = background ? latest.messages.at(-1)! : message
+      if (!background) followChatTail(chatId)
       beginStreaming(message.id, 'swipe', background ? target.swipes.length : undefined)
       const epoch = useStore.getState().getGenerationEpoch()
       const superseded = () => background && (useStore.getState().activeChatId !== chatId || useStore.getState().getGenerationEpoch() !== epoch)
@@ -206,6 +211,7 @@ export async function executeSwipe(message: Message, chatId: string, direction: 
   }
 
   try {
+    if (isLastAssistant) followChatTail(chatId)
     await messagesApi.swipe(chatId, message.id, direction)
   } catch (err) {
     console.error('[executeSwipe] Failed to swipe:', err)

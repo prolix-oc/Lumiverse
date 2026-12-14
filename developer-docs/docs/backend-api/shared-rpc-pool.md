@@ -1,10 +1,13 @@
 # Shared RPC Pool
 
-Expose lightweight state to other extensions installed for the same account.
+Expose lightweight state to other extensions running for the same account.
 
-Shared RPC is a free-tier API available to user-scoped backend installations. The host binds every publish, read, and unregister operation to the installation owner's account. Identical endpoint names in different accounts have independent values and handlers.
+Shared RPC is a free-tier API for user-scoped and operator-scoped backend installations. Spindle assigns the account automatically for every publish, read, and unregister operation. Identical endpoint names in different accounts have independent values and handlers.
 
-Operator-scoped and system-scoped workers have no Shared RPC account. In those workers, `sync()`, `handle()`, and `unregister()` throw, and `read()` rejects. If your extension supports both user and operator installations, check `spindle.host.capabilities["account-scoped-rpc-pool-v1"]` before using the pool. Install each participating extension for the same user account.
+- User-scoped extensions use their installation owner's account.
+- Operator-scoped extensions use the calling account when Spindle dispatches a user-scoped callback, such as `onFrontendMessage`, a command, or a user event. Async work started in that callback keeps the same account. Frontend messages sent after an RPC read in that callback are routed to that account.
+- Operator startup and background work without a caller use the instance owner's account. Register or publish inside an account's callback to make an endpoint available for that account.
+- If there is no account context, `sync()`, `handle()`, and `unregister()` throw, and `read()` rejects. System-scoped workers have no Shared RPC account.
 
 ## Endpoint Rules
 
@@ -153,7 +156,7 @@ If the handler throws, the reader receives a rejected promise with that error me
 
 ### `spindle.rpcPool.read(endpoint)`
 
-Read a value from another extension installed for the same account.
+Read a value published by another extension in the same account.
 
 ```ts
 const result = await spindle.rpcPool.read<{ ok: boolean }>('publisher_ext.status.current')
@@ -183,7 +186,7 @@ Owner-side input follows the same normalization rules as `sync()` and `handle()`
 ## Lifecycle Notes
 
 - shared RPC endpoints live in the host, not inside your worker's memory
-- unloading an extension removes that worker's endpoints from its account
+- unloading an extension removes that worker's endpoints from every account it served
 - this is an in-memory sharing mechanism, not persistent storage
 
 If you need durable state, keep the source of truth in `spindle.storage`, `spindle.userStorage`, or another persisted system and use `spindle.rpcPool` as the current-process sharing layer.

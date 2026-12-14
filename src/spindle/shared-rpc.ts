@@ -1,7 +1,10 @@
 import { validateIdentifier } from "lumiverse-spindle-types";
 
 export const SHARED_RPC_POOL_CAPABILITY = "account-scoped-rpc-pool-v1";
-export const SHARED_RPC_ACCOUNT_REQUIRED = "Shared RPC requires a user-scoped extension installation with an account owner";
+export const SHARED_RPC_ACCOUNT_REQUIRED = "Shared RPC requires an account context";
+
+/** A host-issued account scope that the runtime carries across async callbacks. */
+export type SharedRpcAccountEnvelope = { rpcAccountScopeId?: string | null };
 
 const CHANNEL_SEGMENT_PATTERN = /^[a-z0-9][a-z0-9_-]*$/;
 

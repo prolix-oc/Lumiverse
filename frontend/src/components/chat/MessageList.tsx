@@ -9,6 +9,7 @@ import {
 } from '@/lib/chatDisplaySettle'
 import { useScrollGate } from '@/hooks/useScrollGate'
 import { useChunkedMessages } from '@/hooks/useChunkedMessages'
+import { CHAT_SCROLL_TO_BOTTOM_EVENT } from '@/lib/chatScroll'
 import {
   subscribeTagInterceptorRegistry,
   getTagInterceptorRegistryVersion,
@@ -58,7 +59,6 @@ interface MessageListProps {
 }
 
 const TOP_LOAD_THRESHOLD = 96
-const CHAT_SCROLL_TO_BOTTOM_EVENT = 'lumiverse:chat-scroll-bottom'
 // TanStack recommends a forgiving end threshold for chat so that minor
 // overscroll, mobile momentum settling, and soft-keyboard shrink/growth don't
 // immediately unpin the viewport from new output.
@@ -307,6 +307,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const readingAnchorRef = useRef<ReturnType<typeof createMessageReadingAnchor> | null>(null)
   const previousSwipeIdByMessageIdRef = useRef<Map<string, number>>(new Map())
   const swipeVariantReflowUntilByMessageIdRef = useRef<Map<string, number>>(new Map())
+  const previousStreamingTailRef = useRef<string | null>(null)
   const findHighlightTimerRef = useRef<number | null>(null)
   const focusedFindRequestRef = useRef<number | string | null>(null)
   const keyboardRepinSuppressedUntilRef = useRef(0)
@@ -549,6 +550,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const streamingError = useStore((s) => s.streamingError)
   const regeneratingMessageId = useStore((s) => s.regeneratingMessageId)
   const streamingGenerationType = useStore((s) => s.streamingGenerationType)
+  const streamingPreserveSwipe = useStore((s) => s.streamingPreserveSwipe)
   const displayMode = useStore((s) => s.chatDisplayMode)
   const longMessageCollapseEnabled = useStore((s) => s.longMessageCollapseEnabled)
   const longMessageCollapseUserMessages = useStore((s) => s.longMessageCollapseUserMessages)
@@ -651,30 +653,6 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
     return items
   }, [chatId, displayMode, expandedLongMessageKeySet, isCoarsePointer, isGroupChat, isNudgeLoopActive, loadingOlder, longMessageCollapseDepth, longMessageCollapseEnabled, longMessageCollapseUserMessages, longMessageCollapseHeight, longMessageCollapsePreset, lumiaOOCStyle, streamingError, visibleMessages])
-
-  // ResizeObserver reports a swipe replacement after commit. Remember that
-  // semantic change across the short async measurement window so the resize
-  // predicate can distinguish it from an image/widget reflow in the same row.
-  useLayoutEffect(() => {
-    const previous = previousSwipeIdByMessageIdRef.current
-    const next = new Map<string, number>()
-    const now = performance.now()
-
-    for (const message of visibleMessages) {
-      next.set(message.id, message.swipe_id)
-      if (previous.has(message.id) && previous.get(message.id) !== message.swipe_id) {
-        if (readingAnchorRef.current?.row?.dataset.messageId === message.id) {
-          readingAnchorRef.current.pause(SWIPE_VARIANT_REFLOW_SETTLE_MS)
-        }
-        swipeVariantReflowUntilByMessageIdRef.current.set(
-          message.id,
-          now + SWIPE_VARIANT_REFLOW_SETTLE_MS,
-        )
-      }
-    }
-
-    previousSwipeIdByMessageIdRef.current = next
-  }, [visibleMessages])
 
   useEffect(() => {
     setInitialRangeWarm(false)
@@ -1009,7 +987,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       const physicalDistanceFromEnd = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
       const isAtEnd = hasLastVirtualItem
         && instance.isAtEnd(SCROLL_END_THRESHOLD)
-        && physicalDistanceFromEnd <= SCROLL_END_THRESHOLD
+        && physicalDistanceFromEnd <= 1
 
       if (!isAtEnd && instance.getTotalSize() > el.clientHeight) {
         markPinned()
@@ -1173,6 +1151,39 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
     scheduleInitialScrollToEnd(rowVirtualizer)
   }, [chatId, hasRows, rowVirtualizer, scheduleInitialScrollToEnd, virtualListItems.length])
+
+  useLayoutEffect(() => {
+    const previous = previousSwipeIdByMessageIdRef.current
+    const next = new Map<string, number>()
+    const tail = visibleMessages.at(-1)
+    const now = performance.now()
+    let tailSwipeChanged = false
+
+    // A variant swap keeps its row key, so append-follow cannot detect it.
+    // Remember which rows changed when their async measurements come back.
+    for (const message of visibleMessages) {
+      next.set(message.id, message.swipe_id)
+      if (previous.has(message.id) && previous.get(message.id) !== message.swipe_id) {
+        if (readingAnchorRef.current?.row?.dataset.messageId === message.id) {
+          readingAnchorRef.current.pause(SWIPE_VARIANT_REFLOW_SETTLE_MS)
+        }
+        swipeVariantReflowUntilByMessageIdRef.current.set(message.id, now + SWIPE_VARIANT_REFLOW_SETTLE_MS)
+        if (message === tail) tailSwipeChanged = true
+      }
+    }
+    previousSwipeIdByMessageIdRef.current = next
+
+    const streamingTail = isStreaming && !streamingPreserveSwipe && tail?.chat_id === chatId
+      && tail.id === streamingTargetMessageId ? `${chatId}:${tail.id}` : null
+    const streamingTailChanged = previousStreamingTailRef.current !== streamingTail
+    previousStreamingTailRef.current = streamingTail
+    if ((tailSwipeChanged || streamingTailChanged) && !userUnpinnedRef.current
+      && !hasInListEditableFocus() && !collapsibleResizeActive) {
+      markPinned()
+      extendInitialBottomPin()
+    }
+  }, [chatId, collapsibleResizeActive, extendInitialBottomPin, hasInListEditableFocus, isStreaming, markPinned,
+    streamingPreserveSwipe, streamingTargetMessageId, visibleMessages])
 
   // A find result may point into history that has not been paged into the
   // virtual list yet. Pull complete batches immediately preceding the current
@@ -1564,7 +1575,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   if (isStreamingRef.current && !isStreaming) {
     const el = scrollRef.current
     const distFromBottom = el ? el.scrollHeight - el.scrollTop - el.clientHeight : 0
-    if (el && distFromBottom > SCROLLED_UP_EPSILON && !readingAnchorRef.current?.row) {
+    if (el && !isPinnedRef.current && distFromBottom > SCROLLED_UP_EPSILON && !readingAnchorRef.current?.row) {
       streamEndSettleUntilRef.current = performance.now() + STREAM_END_SETTLE_MS
       readingAnchorRef.current?.pause(STREAM_END_SETTLE_MS + 1)
       captureReflowAnchor()
@@ -1908,10 +1919,20 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   ])
 
   useEffect(() => {
-    const handleScrollToBottom = () => scrollToHistoryBottom('smooth')
+    const handleScrollToBottom = (event: Event) => {
+      if (!(event instanceof CustomEvent) || !event.detail?.chatId) {
+        scrollToHistoryBottom('smooth')
+        return
+      }
+      if (event.detail.chatId !== chatId || hasInListEditableFocus()) return
+      interruptForcedScroll()
+      recordScrollPosition()
+      markPinned()
+      extendInitialBottomPin()
+    }
     window.addEventListener(CHAT_SCROLL_TO_BOTTOM_EVENT, handleScrollToBottom)
     return () => window.removeEventListener(CHAT_SCROLL_TO_BOTTOM_EVENT, handleScrollToBottom)
-  }, [scrollToHistoryBottom])
+  }, [chatId, extendInitialBottomPin, hasInListEditableFocus, interruptForcedScroll, markPinned, recordScrollPosition, scrollToHistoryBottom])
 
   useLayoutEffect(() => {
     const el = scrollRef.current

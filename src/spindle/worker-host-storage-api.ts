@@ -67,6 +67,7 @@ export type WorkerHostStorageApiOptions = {
   identifier: string;
   installScope: "operator" | "user";
   installedByUserId: string | null;
+  getSharedRpcUserId?: () => string | undefined;
   hasPermission: (permission: "ephemeral_storage") => boolean;
   postResponse: (message: { type: "response"; requestId: string; result?: unknown; error?: string }) => void;
 };
@@ -288,6 +289,8 @@ export class WorkerHostStorageApi {
   }
 
   private resolveUserId(requestUserId?: string): string {
+    const sharedRpcUserId = this.options.getSharedRpcUserId?.();
+    if (sharedRpcUserId) return sharedRpcUserId;
     if (this.options.installScope === "user") {
       if (!this.options.installedByUserId) throw new Error("Extension owner is not set");
       return this.options.installedByUserId;

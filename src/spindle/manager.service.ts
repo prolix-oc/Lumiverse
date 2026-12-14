@@ -26,6 +26,7 @@ import {
 } from "fs";
 import { join, resolve, dirname, sep } from "path";
 import { getUserExtensionPath } from "../auth/provision";
+import { getFirstUserId } from "../auth/seed";
 import { spawnAsync, type SpawnAsyncResult } from "./spawn-async";
 import { normalizeSpindleHttpsUrl } from "./url-safety";
 import { bunCmd } from "../utils/bun-cmd";
@@ -39,6 +40,14 @@ import { NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
 import { validateNativeRunnerDeclarations } from "./native-runner-entry";
 
 export type InstallScope = "operator" | "user";
+
+/** Background RPC from a legacy operator install belongs to the instance owner. */
+export function getSharedRpcDefaultUserId(installScope: unknown, installedByUserId: string | null): string | null {
+  if (installScope === "user") return installedByUserId;
+  if (installScope === "operator" || installScope == null) return getFirstUserId();
+  return null;
+}
+
 type WidgetFrontendManifest = SpindleManifest & {
   entry_frontend_widget?: string;
 };

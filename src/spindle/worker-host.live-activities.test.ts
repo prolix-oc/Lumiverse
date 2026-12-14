@@ -54,7 +54,7 @@ test("Live Activity RPCs use live notification grants, including delegated scope
   expect((await worker.request("denied", "start")).error).toContain("push_notification");
   worker.grant();
   expect((await worker.request("allowed")).result.enrolledDevices).toBe(1);
-  (worker.instance as any).sharedRpcPermissionScopes.set("limited", new Set());
+  (worker.instance as any).sharedRpcPermissionScopes.set("limited", { userId: "owner", permissions: new Set() });
   expect((await worker.request("limited", "status", undefined, "limited")).error).toContain("push_notification");
   getDb().query("DELETE FROM extension_grants WHERE extension_id = ?").run("permissions");
   expect((await worker.request("revoked", "end")).error).toContain("push_notification");
