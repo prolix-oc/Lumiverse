@@ -250,7 +250,7 @@ export async function getBlob(path: string, params?: Record<string, any>, option
   }
 }
 
-function parseContentDispositionFilename(header: string | null): string | null {
+export function parseContentDispositionFilename(header: string | null): string | null {
   if (!header) return null
   const encoded = header.match(/filename\*=UTF-8''([^;]+)/i)?.[1]
   if (encoded) {

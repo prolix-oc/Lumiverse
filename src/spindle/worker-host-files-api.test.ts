@@ -60,8 +60,8 @@ function client(extensionId = "extension-a", userId = "alice", operator = false)
   };
   return { api, start, call: (message: Record<string, unknown>) => start(message).result };
 }
-async function staged(c: ReturnType<typeof client>, bytes: Uint8Array, fileName = "data.bin"): Promise<SpindleFileRef> {
-  const ref = await c.call({ type: "files_create", input: { fileName, size: bytes.length } });
+async function staged(c: ReturnType<typeof client>, bytes: Uint8Array, fileName = "data.bin", mimeType?: string): Promise<SpindleFileRef> {
+  const ref = await c.call({ type: "files_create", input: { fileName, size: bytes.length, mimeType } });
   for (let offset = 0; offset < bytes.length; offset += FILE_CHUNK_BYTES) {
     await c.call({ type: "files_write_chunk", fileId: ref.fileId, offset, data: bytes.slice(offset, offset + FILE_CHUNK_BYTES) });
   }
@@ -259,8 +259,10 @@ test("browser download streams attachments only to their signed-in owner", async
   const app = new Hono();
   app.use("*", async (ctx, next) => { ctx.set("userId", ctx.req.header("test-user") ?? ""); await next(); });
   app.route("/api/v1/spindle-files", spindleFilesRoutes);
-  expect((await app.request(url, { headers: { "test-user": "bob" } })).status).toBe(404);
-  expect((await app.request(url.replace("extension-a", "extension-b"), { headers: { "test-user": "alice" } })).status).toBe(404);
+  for (const method of ["HEAD", "GET"]) {
+    expect((await app.request(url, { method, headers: { "test-user": "bob" } })).status).toBe(404);
+    expect((await app.request(url.replace("extension-a", "extension-b"), { method, headers: { "test-user": "alice" } })).status).toBe(404);
+  }
   const head = await app.request(url, { method: "HEAD", headers: { "test-user": "alice" } });
   expect(head.headers.get("content-length")).toBe("3");
   expect(getStagedFile(ref.fileId)!.pins).toBe(0);
@@ -273,6 +275,36 @@ test("browser download streams attachments only to their signed-in owner", async
   expect((await app.request(url, { headers: { "test-user": "alice" } })).status).toBe(404);
   expect(new Uint8Array(await response.arrayBuffer())).toEqual(new Uint8Array([0, 128, 255]));
   expect(getStagedFile(ref.fileId)).toBeUndefined();
+});
+
+test.each([
+  ["hello.txt", "text/plain", "text/plain"],
+  ["voice sample.wav", "audio/wav", "audio/wav"],
+  ['export "é".zip', "application/zip", "application/zip"],
+  ["notes.txt", "text/plain; charset=utf-8", "text/plain;charset=utf-8"],
+  ["index.html", "TeXt/HtMl; charset=utf-8", "application/octet-stream"],
+  ["data.bin", "invalid/🙂", "application/octet-stream"],
+])("download headers describe the staged file %s", async (fileName, mimeType, expectedType) => {
+  const c = client();
+  const bytes = new Uint8Array([0, 128, 255]);
+  const ref = await staged(c, bytes, fileName, mimeType);
+  const url = await c.call({ type: "files_download_url", fileId: ref.fileId });
+  const app = new Hono();
+  app.use("*", async (ctx, next) => { ctx.set("userId", "alice"); await next(); });
+  app.route("/api/v1/spindle-files", spindleFilesRoutes);
+
+  for (const method of ["HEAD", "GET"]) {
+    const response = await app.request(url, { method });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe(expectedType);
+    expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(response.headers.get("content-security-policy")).toContain("sandbox");
+    const disposition = response.headers.get("content-disposition")!;
+    expect(disposition).toStartWith("attachment;");
+    expect(decodeURIComponent(disposition.split("filename*=UTF-8''")[1]!)).toBe(fileName);
+    if (method === "HEAD") expect(response.body).toBeNull();
+    else expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
+  }
 });
 
 test("cancelling a browser download releases the file for deletion", async () => {
