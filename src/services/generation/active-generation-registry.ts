@@ -153,7 +153,13 @@ export function sweepInactiveGenerations(now = Date.now()): void {
 }
 
 let generationSweepTimer: ReturnType<typeof setInterval> | null = setInterval(
-  sweepInactiveGenerations,
+  () => {
+    try {
+      sweepInactiveGenerations();
+    } catch (err) {
+      console.warn("[generate] Idle generation sweep failed:", err);
+    }
+  },
   GENERATION_IDLE_SWEEP_INTERVAL_MS,
 );
 

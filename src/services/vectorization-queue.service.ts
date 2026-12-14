@@ -548,7 +548,13 @@ let _worldBookSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startVectorizationQueueMaintenance(): void {
   if (!_queryCacheCleanupTimer) {
-    _queryCacheCleanupTimer = setInterval(cleanupQueryCache, 3600_000);
+    _queryCacheCleanupTimer = setInterval(() => {
+      try {
+        cleanupQueryCache();
+      } catch (err) {
+        console.error("[vectorization] query cache cleanup failed:", err);
+      }
+    }, 3600_000);
   }
   if (!_worldBookSweepTimer) {
     _worldBookSweepTimer = setInterval(sweepWorldBookVectorizationQueue, WORLD_BOOK_SWEEP_INTERVAL_MS);
