@@ -2136,11 +2136,13 @@ export async function getEnabledExtensions(): Promise<ExtensionInfo[]> {
   return Promise.all(rows.map(rowToExtensionInfo));
 }
 
-export function getEnabledExtensionIdentifiers(): string[] {
+export function getEnabledExtensionIdentifiersForUser(userId: string): string[] {
   const db = getDb();
   const rows = db
-    .query("SELECT identifier FROM extensions WHERE enabled = 1")
-    .all() as { identifier: string }[];
+    .query(`SELECT identifier FROM extensions
+            WHERE enabled = 1 AND (install_scope = 'operator' OR installed_by_user_id = ?)
+            ORDER BY identifier`)
+    .all(userId) as { identifier: string }[];
   return rows.map((r) => r.identifier);
 }
 

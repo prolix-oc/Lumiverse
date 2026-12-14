@@ -94,13 +94,13 @@ This is primarily useful when your macro has separate display-only and state-mut
 | `volatile` | `boolean` | Optional. Set `true` when the macro returns different output across calls with the same args (time, randomness, idle duration, etc.) so the display-regex cache doesn't store the result as static. |
 
 !!! note "Reading variables inside a handler"
-    If your handler reads `ctx.env.variables.local` (or `.global`/`.chat`), use `.get(key)` and `.has(key)`. Iteration (`.entries()`, `.keys()`, `for...of`) isn't recorded in the per-resolution dependency fingerprint, so the cached output may be stale longer than expected when those vars change.
+    Pull-model handlers receive `ctx.env.variables.local`, `.global`, and `.chat` as `Map<string, string>` snapshots. Read them with `.get(key)` and `.has(key)`. Pull handlers are evaluated again when the host resolves the template because their snapshot reads happen inside the worker. Changes to the maps affect only the invocation's copies.
 
 !!! note "When to set `volatile: true`"
     Set the flag when the handler's output isn't a pure function of its args and tracked env reads.
     **Needs the flag:** time based output (`Date.now()`, `new Date()`), random output (`Math.random()`), stateful side effects (read then write to a var, mutable internal counters), or external calls (HTTP, files, anything outside the env).
     **Doesn't need the flag (auto invalidates):** variable reads via `.get(key)` / `.has(key)` (the fingerprint records the dependency and the cache invalidates when that var changes), static fields on `env` (character, persona, scenario), and computed-from-tracked-inputs handlers (math, conditionals, string ops) where args evaluate through the same fingerprint mechanism so dependencies propagate.
-    Rule of thumb: if the handler only touches `ctx.args` and `env.variables.<scope>.get(...)`, leave the flag off. If it reaches for `Date`, `Math.random`, or mutates state, set it.
+    Set the flag for macros that reach for `Date`, `Math.random`, or mutate state.
 
 !!! note "Resolution limits"
     Macro resolution is guarded by a work budget rather than a fixed shallow nesting-depth cap. Deep finite macro chains can resolve beyond 1000 levels, but recursive/explosive expansion is halted with diagnostics. List-style generators and iteration helpers still cap generated/iterated item counts at 1000.

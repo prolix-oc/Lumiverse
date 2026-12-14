@@ -46,6 +46,19 @@ afterEach(() => {
 })
 
 describe('message injection lifecycle', () => {
+  test('uninject leaves host nodes and wrappers owned by other helpers attached', () => {
+    const first = helper()
+    const second = helper()
+    const row = mount('message-1')
+    const wrapper = second.inject(row, '<span>Tracker</span>')
+    first.uninject(row)
+    first.uninject(wrapper)
+    expect(wrapper.parentNode).toBe(row)
+    expect(row.parentNode).toBe(document.body)
+    second.uninject(wrapper)
+    expect(wrapper.parentNode).toBeNull()
+  })
+
   test('releases the helper root and detached message ancestry when navigating Home', () => {
     messages(['message-1'])
     const dom = helper()

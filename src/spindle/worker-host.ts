@@ -1714,6 +1714,9 @@ export class WorkerHost {
 
   private revokePermission(permission: string): void {
     switch (permission) {
+      case "cors_proxy":
+        this.corsPermissionRevision++;
+        break;
       case "interceptor":
         if (this.interceptorRegistrationId !== null) this.handleUnregisterInterceptor(this.interceptorRegistrationId);
         break;
@@ -3159,6 +3162,8 @@ export class WorkerHost {
         if (cached !== undefined) return cached;
 
         // Pull model (legacy): RPC to the worker and await response
+        // Variable reads happen against a snapshot in the worker, outside the host fingerprint.
+        if (ctx.env._fingerprint) ctx.env._fingerprint.cacheable = false;
         const requestId = uuidv4();
         return await new Promise<string>((resolvePromise) => {
           // Set up a one-time listener for the response
@@ -4785,21 +4790,20 @@ export class WorkerHost {
 
   // ─── CORS proxy ──────────────────────────────────────────────────────
 
+  private corsPermissionRevision = 0;
+
   private async handleCorsRequest(
     requestId: string,
     url: string,
     options: any
   ): Promise<void> {
     options = options || {};
-    if (!this.hasPermission("cors_proxy")) {
-      this.postToWorker({
-        type: "response",
-        requestId,
-        error: `${PERMISSION_DENIED_PREFIX} cors_proxy — CORS proxy permission not granted`,
-      });
-      return;
-    }
-
+    const permissionRevision = this.corsPermissionRevision;
+    const checkPermission = () => {
+      if (this.corsPermissionRevision !== permissionRevision || !this.hasPermission("cors_proxy")) {
+        throw new Error(`${PERMISSION_DENIED_PREFIX} cors_proxy — CORS proxy permission not granted`);
+      }
+    };
     const isBinary = options?.responseType === "arraybuffer";
     const binaryMediaType: "audio" | "font" | "image" =
       options?.mediaType === "audio" ? "audio"
@@ -4807,6 +4811,7 @@ export class WorkerHost {
       : "image";
 
     try {
+      checkPermission();
       const response = await safeFetch(url, {
         method: options.method || "GET",
         headers: options.headers,
@@ -4858,6 +4863,7 @@ export class WorkerHost {
           throw new Error(`CORS proxy transparent proxy rejected: downloaded content does not match a known ${binaryMediaType} format`);
         }
 
+        checkPermission();
         this.postToWorker({
           type: "response",
           requestId,
@@ -4871,6 +4877,7 @@ export class WorkerHost {
         });
       } else {
         const text = await readResponseBodyCapped(response, CORS_PROXY_MAX_BODY_BYTES);
+        checkPermission();
         this.postToWorker({
           type: "response",
           requestId,

@@ -48,6 +48,19 @@ test("Google Drive authorization and refresh persist tokens before replying", as
   expect(Number(await getSecret(userId, "google_drive_access_token_expiry"))).toBeGreaterThan(Date.now());
   expect(await (await app.request("/access-token")).json()).toEqual({ access_token: "fresh-access" });
   expect(fetch).toHaveBeenCalledTimes(2);
+  expect((fetch.mock.calls[1][1]?.body as URLSearchParams).has("client_secret")).toBe(false);
+});
+
+test("Google Drive sends a configured client secret on token refresh", async () => {
+  await putSecret(userId, "google_drive_client_secret", "secret-fixture");
+  await putSecret(userId, "google_drive_refresh_token", "initial-refresh");
+  const fetch = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ access_token: "fresh-access", expires_in: 3600 }));
+
+  expect(await (await app.request("/access-token")).json()).toEqual({ access_token: "fresh-access" });
+  const form = fetch.mock.calls[0][1]?.body as URLSearchParams;
+  expect(Object.fromEntries(form)).toEqual({
+    client_id: "client-fixture", client_secret: "secret-fixture", refresh_token: "initial-refresh", grant_type: "refresh_token",
+  });
 });
 
 test("a failed Google Drive token write rolls back the related token writes", async () => {

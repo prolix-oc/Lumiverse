@@ -349,6 +349,7 @@ app.get("/access-token", async (c) => {
   }
 
   // Refresh
+  const clientSecret = await getClientSecret(userId);
   const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -356,6 +357,7 @@ app.get("/access-token", async (c) => {
       client_id: clientId,
       refresh_token: refreshToken,
       grant_type: "refresh_token",
+      ...(clientSecret ? { client_secret: clientSecret } : {}),
     }),
   });
 

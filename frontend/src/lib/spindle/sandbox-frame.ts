@@ -1,23 +1,53 @@
-import type { SpindleSandboxFrameHandle, SpindleSandboxFrameOptions } from 'lumiverse-spindle-types'
+import type { RequestInitDTO, SpindleSandboxFrameHandle, SpindleSandboxFrameOptions } from 'lumiverse-spindle-types'
 import { uuidv7 } from '@/lib/uuid'
 import { dispatchMessageContentLayout } from '@/lib/message-content-layout'
 import { stampExtensionRoot } from './extension-root-stamp'
 
+export interface SandboxCorsResponse {
+  status: number
+  statusText: string
+  headers: Record<string, string>
+  body: Uint8Array
+  encoding?: 'base64'
+}
+
+export interface SandboxCorsProxy {
+  isGranted(): boolean
+  request(url: string, options?: RequestInitDTO): Promise<SandboxCorsResponse>
+}
+
 interface SandboxFrameRecord {
+  extensionId: string
   iframe: HTMLIFrameElement
   token: string
   handlers: Set<(payload: unknown) => void>
   minHeight: number
   maxHeight: number
   destroyed: boolean
-  corsProxy?: (url: string, options?: any) => Promise<any>
+  corsProxy?: SandboxCorsProxy
   allowEval: boolean
 }
 
 const SANDBOX_MESSAGE_KEY = '__lumiverseSpindleSandbox'
+export const SANDBOX_CORS_PERMISSION_DENIED = 'PERMISSION_DENIED: cors_proxy — CORS proxy permission not granted'
 const sandboxFrames = new Map<string, SandboxFrameRecord>()
 
 let bridgeInstalled = false
+
+function sendCorsPermission(record: SandboxFrameRecord): void {
+  record.iframe.contentWindow?.postMessage({
+    [SANDBOX_MESSAGE_KEY]: SANDBOX_MESSAGE_KEY,
+    token: record.token,
+    kind: 'cors-proxy-permission',
+    granted: record.corsProxy?.isGranted() === true,
+  }, '*')
+}
+
+export function refreshSandboxCorsPermission(extensionId: string): void {
+  for (const record of sandboxFrames.values()) {
+    if (record.extensionId === extensionId && record.corsProxy) sendCorsPermission(record)
+  }
+}
 
 function ensureBridgeInstalled(): void {
   if (bridgeInstalled || typeof window === 'undefined') return
@@ -61,11 +91,19 @@ function handleSandboxMessage(event: MessageEvent): void {
     return
   }
 
-  if (wire.kind === 'cors-proxy-request' && record.corsProxy) {
+  if (wire.kind === 'cors-proxy-ready') {
+    sendCorsPermission(record)
+    return
+  }
+
+  if (wire.kind === 'cors-proxy-request') {
     const requestId = String(wire.requestId ?? '')
     const url = String(wire.url ?? '')
-    const options = wire.options
-    Promise.resolve(record.corsProxy(url, options)).then(
+    const options = wire.options as RequestInitDTO | undefined
+    Promise.resolve().then(() => {
+      if (!record.corsProxy?.isGranted()) throw new Error(SANDBOX_CORS_PERMISSION_DENIED)
+      return record.corsProxy.request(url, options)
+    }).then(
       (result) => {
         if (record.destroyed) return
         record.iframe.contentWindow?.postMessage(
@@ -108,7 +146,7 @@ function handleSandboxMessage(event: MessageEvent): void {
 export function createSandboxFrame(
   extensionId: string,
   options: SpindleSandboxFrameOptions,
-  corsProxy?: (url: string, options?: any) => Promise<any>
+  corsProxy?: SandboxCorsProxy,
 ): SpindleSandboxFrameHandle {
   ensureBridgeInstalled()
 
@@ -136,6 +174,7 @@ export function createSandboxFrame(
   iframe.style.maxHeight = 'none'
 
   const record: SandboxFrameRecord = {
+    extensionId,
     iframe,
     token,
     handlers: new Set(),
@@ -166,6 +205,7 @@ export function createSandboxFrame(
         minHeight,
         maxHeight,
         corsProxy: !!record.corsProxy,
+        corsProxyGranted: record.corsProxy?.isGranted() === true,
         allowEval: record.allowEval,
       })
     },
@@ -201,6 +241,7 @@ function buildSandboxDocument(options: {
   minHeight: number
   maxHeight: number
   corsProxy?: boolean
+  corsProxyGranted?: boolean
   allowEval?: boolean
 }): string {
   const injection = buildHeadInjection(options)
@@ -220,6 +261,7 @@ function buildHeadInjection(options: {
   minHeight: number
   maxHeight: number
   corsProxy?: boolean
+  corsProxyGranted?: boolean
   allowEval?: boolean
 }): string {
   const tokenLit = JSON.stringify(options.token)
@@ -236,10 +278,10 @@ function buildHeadInjection(options: {
 
   if (options.corsProxy) {
     sandboxApiParts.push(
-      'corsProxy:function(url,options){return corsProxyRequest(url,options);}',
-      'fetchAudio:function(url,options){return fetchMediaBlob("audio",url,options);}',
-      'createAudio:function(url,options){return createAudioHandle(url,options);}',
-      'fetchFont:function(url,options){return fetchMediaBlob("font",url,options);}'
+      'get corsProxy(){return CORS_GRANTED?corsProxyRequest:undefined;}',
+      'get fetchAudio(){return CORS_GRANTED?fetchAudio:undefined;}',
+      'get createAudio(){return CORS_GRANTED?createAudioHandle:undefined;}',
+      'get fetchFont(){return CORS_GRANTED?fetchFont:undefined;}'
     )
   }
 
@@ -255,23 +297,55 @@ function buildHeadInjection(options: {
     `var AUTO_RESIZE=${autoResizeLit};`,
     `var MIN_HEIGHT=${minHeightLit};`,
     `var MAX_HEIGHT=${maxHeightLit};`,
+    `var CORS_GRANTED=${options.corsProxyGranted === true};`,
     'var hostMessageHandlers=[];',
     'var resizeObserver=null;',
     'var mutationObserver=null;',
     'var lastHeight=-1;',
     'function clampHeight(value){if(!Number.isFinite(value))return MIN_HEIGHT;return Math.max(MIN_HEIGHT,Math.min(MAX_HEIGHT,Math.ceil(value)));}',
     'function postWire(extra){try{window.parent.postMessage(Object.assign({__lumiverseSpindleSandbox:KEY,token:TOKEN},extra),"*");}catch{}}',
-    'function corsProxyRequest(url,options){return new Promise(function(resolve,reject){var requestId=Math.random().toString(36).slice(2)+Date.now().toString(36);function onResponse(event){var data=event.data;if(!data||typeof data!=="object")return;if(data.__lumiverseSpindleSandbox!==KEY||data.token!==TOKEN||data.kind!=="cors-proxy-response")return;if(data.requestId!==requestId)return;window.removeEventListener("message",onResponse);if(data.error){reject(new Error(data.error));}else{resolve(data.result);}}window.addEventListener("message",onResponse);postWire({kind:"cors-proxy-request",requestId:requestId,url:url,options:options});});}',
+    `function corsProxyRequest(url, options) {
+      if (!CORS_GRANTED) return Promise.reject(new Error(${JSON.stringify(SANDBOX_CORS_PERMISSION_DENIED)}));
+      return new Promise(function(resolve, reject) {
+        var requestId = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        function onResponse(event) {
+          var data = event.data;
+          if (event.source !== window.parent || !data || typeof data !== "object") return;
+          if (data.__lumiverseSpindleSandbox !== KEY || data.token !== TOKEN || data.kind !== "cors-proxy-response") return;
+          if (data.requestId !== requestId) return;
+          window.removeEventListener("message", onResponse);
+          if (data.error) reject(new Error(data.error));
+          else resolve(data.result);
+        }
+        window.addEventListener("message", onResponse);
+        postWire({kind: "cors-proxy-request", requestId: requestId, url: url, options: options});
+      });
+    }`,
     'function proxyBytes(result){var body=result&&result.body;if(body instanceof Uint8Array)return body;if(body instanceof ArrayBuffer)return new Uint8Array(body);if(body&&body.buffer instanceof ArrayBuffer)return new Uint8Array(body.buffer,body.byteOffset||0,body.byteLength);if(typeof body==="string"){var binary=atob(body);var bytes=new Uint8Array(binary.length);for(var i=0;i<binary.length;i++)bytes[i]=binary.charCodeAt(i);return bytes;}throw new Error("CORS proxy did not return a binary body");}',
     'function proxyHeader(result,name){var headers=result&&result.headers;if(!headers||typeof headers!=="object")return "";var target=String(name).toLowerCase();for(var key in headers){if(String(key).toLowerCase()===target)return String(headers[key]||"");}return "";}',
     'function fetchMediaBlob(kind,url,options){return corsProxyRequest(url,Object.assign({},options||{},{responseType:"arraybuffer",mediaType:kind})).then(function(result){var bytes=proxyBytes(result);var contentType=proxyHeader(result,"content-type").split(";")[0].trim()||(kind==="audio"?"audio/mpeg":kind==="font"?"font/woff2":"application/octet-stream");var blobUrl=URL.createObjectURL(new Blob([bytes],{type:contentType}));return Object.freeze({url:blobUrl,contentType:contentType,sizeBytes:bytes.byteLength,revoke:function(){URL.revokeObjectURL(blobUrl);}});});}',
+    'function fetchAudio(url,options){return fetchMediaBlob("audio",url,options);}',
+    'function fetchFont(url,options){return fetchMediaBlob("font",url,options);}',
     'function createAudioHandle(url,options){options=options||{};return fetchMediaBlob("audio",url,options.request).then(function(resource){var audio=new Audio(resource.url);if(options.controls!==undefined)audio.controls=!!options.controls;if(options.loop!==undefined)audio.loop=!!options.loop;if(options.muted!==undefined)audio.muted=!!options.muted;if(options.preload)audio.preload=String(options.preload);if(typeof options.volume==="number")audio.volume=Math.max(0,Math.min(1,options.volume));return Object.freeze({url:resource.url,contentType:resource.contentType,sizeBytes:resource.sizeBytes,element:audio,play:function(){return audio.play();},pause:function(){audio.pause();},revoke:resource.revoke,destroy:function(){audio.pause();audio.removeAttribute("src");try{audio.load();}catch{}audio.remove();resource.revoke();}});});}',
     'function measureHeight(){var body=document.body;var doc=document.documentElement;if(!body)return MIN_HEIGHT;return Math.max(body.scrollHeight,body.offsetHeight,doc?doc.scrollHeight:0,doc?doc.offsetHeight:0,MIN_HEIGHT);}',
     'function requestResize(height){var next=clampHeight(typeof height==="number"?height:measureHeight());if(next===lastHeight)return;lastHeight=next;postWire({height:next});}',
-    'function onHostMessage(event){var data=event.data;if(!data||typeof data!=="object")return;if(data.__lumiverseSpindleSandbox!==KEY||data.token!==TOKEN||data.kind!=="host-message")return;for(var i=0;i<hostMessageHandlers.length;i++){try{hostMessageHandlers[i](data.payload);}catch{}}}',
+    `function onHostMessage(event) {
+      var data = event.data;
+      if (event.source !== window.parent || !data || typeof data !== "object") return;
+      if (data.__lumiverseSpindleSandbox !== KEY || data.token !== TOKEN) return;
+      if (data.kind === "cors-proxy-permission") {
+        CORS_GRANTED = data.granted === true;
+        return;
+      }
+      if (data.kind !== "host-message") return;
+      for (var i = 0; i < hostMessageHandlers.length; i++) {
+        try { hostMessageHandlers[i](data.payload); } catch {}
+      }
+    }`,
     'function observeSize(){if(!AUTO_RESIZE||!document.body)return;requestResize();window.addEventListener("load",requestResize);window.addEventListener("resize",requestResize);if(typeof ResizeObserver!=="undefined"){try{resizeObserver=new ResizeObserver(function(){requestResize();});resizeObserver.observe(document.documentElement);resizeObserver.observe(document.body);}catch{}}if(typeof MutationObserver!=="undefined"){try{mutationObserver=new MutationObserver(function(){requestResize();});mutationObserver.observe(document.documentElement,{attributes:true,childList:true,characterData:true,subtree:true});}catch{}}}',
     'window.addEventListener("message",onHostMessage);',
     `window.spindleSandbox=Object.freeze({${sandboxApiParts.join(',')}});`,
+    options.corsProxy ? 'postWire({kind:"cors-proxy-ready"});' : '',
     'if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",observeSize,{once:true});else observeSize();',
     '})();</script>',
   ].join('')

@@ -3,6 +3,7 @@ import type { ComfyUICapabilities } from "../types"
 import type { ImageProviderCapabilities, ImageParameterSchemaMap } from "../param-schema"
 import type { ImageGenRequest, ImageGenResponse } from "../types"
 import { discoverCapabilities } from "../comfyui-discovery"
+import { extractComfyUIFieldOptions } from "../comfyui-workflow-field-options"
 import { fetchProviderJson, ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors"
 import { executeComfyWorkflow, executeComfyWorkflowStream } from "./comfy-runner"
 
@@ -146,8 +147,7 @@ export class ComfyUIImageProvider implements ImageProvider {
     const data = await fetchProviderJson<any>(this.displayName, "model listing", `${baseUrl}/object_info/CheckpointLoaderSimple`, {
       signal: AbortSignal.timeout(10000),
     })
-    const checkpoints: string[] =
-      data?.CheckpointLoaderSimple?.input?.required?.ckpt_name?.[0] || []
+    const checkpoints = extractComfyUIFieldOptions(data?.CheckpointLoaderSimple?.input?.required?.ckpt_name)
 
     return checkpoints.map((name) => ({
       id: name,

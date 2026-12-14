@@ -7,7 +7,9 @@ import { applyLiteralDisplayNormalization } from '@/lib/regex/literal-normalizat
 import { getRegexScriptCacheKey } from '@/lib/regex/script-cache-key'
 import { useDisplayTask } from './useDisplayTask'
 import { resolveMacrosBatch } from '@/api/macros'
-import { isDisplayChatOwned, getDisplayResolverForChat } from '@/lib/spindle/display-resolver-registry'
+import {
+  getDisplayResolverForChat, getDisplayResolverKey, isDisplayChatOwned, subscribeDisplayFormatting,
+} from '@/lib/spindle/display-resolver-registry'
 import type { DisplayMacroContext } from '@/lib/resolveDisplayMacros'
 import type { Message } from '@/types/api'
 import type { MessagePresetContext, RegexScript } from '@/types/regex'
@@ -303,8 +305,8 @@ export function fetchDisplayPreprocess(chatId: string, body: DisplayPreprocessBo
   if (isDisplayChatOwned(chatId)) {
     const resolver = getDisplayResolverForChat(chatId)
     if (resolver) {
-      return resolver
-        .resolveBody({
+      return Promise.resolve()
+        .then(() => resolver.resolveBody({
           content: body.rawContent,
           context: {
             chatId,
@@ -316,7 +318,7 @@ export function fetchDisplayPreprocess(chatId: string, body: DisplayPreprocessBo
             ...(typeof body.messageIndex === 'number' ? { messageIndex: body.messageIndex } : {}),
             ...(body.dynamicMacros ? { dynamicMacros: body.dynamicMacros } : {}),
           },
-        })
+        }))
         .then((local) => {
           if (local) {
             return {
@@ -352,10 +354,16 @@ interface DisplayPreprocessedState {
   settled: boolean
 }
 
+function useDisplayResolverKey(chatId: string | null): string {
+  const getSnapshot = useCallback(() => getDisplayResolverKey(chatId), [chatId])
+  return useSyncExternalStore(subscribeDisplayFormatting, getSnapshot, getSnapshot)
+}
+
 function useDisplayPreprocessedState(
   content: string,
   chatId: string | null,
   opts: DisplayPreprocessOpts | undefined,
+  resolverKey: string,
   isStreaming = false,
   allowOptimisticRawAppend = false,
 ): DisplayPreprocessedState {
@@ -365,7 +373,8 @@ function useDisplayPreprocessedState(
   const cvSnapshot = useSyncExternalStore(subscribeDisplayRegexCache, getSnapshot, getSnapshot)
   const contextKey = useMemo(() => JSON.stringify([
     chatId, messageId, opts?.swipeIndex, opts?.presetContext, opts?.role, opts?.depth, opts?.messageIndex, opts?.dynamicMacros,
-  ]), [chatId, messageId, opts?.swipeIndex, opts?.presetContext, opts?.role, opts?.depth, opts?.messageIndex, opts?.dynamicMacros])
+    resolverKey,
+  ]), [chatId, messageId, opts?.swipeIndex, opts?.presetContext, opts?.role, opts?.depth, opts?.messageIndex, opts?.dynamicMacros, resolverKey])
   const key = chatId && messageId ? `${contextKey}|${content.length}|${fnv1a(content)}` : null
   const version = `${contextKey}|${cvSnapshot}`
   const schedule = useDisplayTask(version, content, isStreaming)
@@ -373,9 +382,10 @@ function useDisplayPreprocessedState(
   const [state, setState] = useState<Snapshot | null>(null)
   const seenState = useRef(state)
   const carry = useRef<Snapshot | null>(null)
-  const lifecycle = useRef({ chatId, messageId, isStreaming, finishing: false, presetContext: opts?.presetContext })
+  const lifecycle = useRef({ chatId, messageId, isStreaming, finishing: false, presetContext: opts?.presetContext, resolverKey })
   if (
     lifecycle.current.chatId !== chatId || lifecycle.current.messageId !== messageId || lifecycle.current.presetContext !== opts?.presetContext
+    || lifecycle.current.resolverKey !== resolverKey
     || (!lifecycle.current.isStreaming && isStreaming)
   ) {
     carry.current = null
@@ -383,7 +393,7 @@ function useDisplayPreprocessedState(
   } else if (lifecycle.current.isStreaming && !isStreaming) {
     lifecycle.current.finishing = true
   }
-  Object.assign(lifecycle.current, { chatId, messageId, isStreaming, presetContext: opts?.presetContext })
+  Object.assign(lifecycle.current, { chatId, messageId, isStreaming, presetContext: opts?.presetContext, resolverKey })
 
   // Only adopt a completion once; an older completed prefix must never rewind
   // a longer suffix already proven to pass through preprocessing unchanged.
@@ -469,7 +479,8 @@ export function useDisplayPreprocessed(
   chatId: string | null,
   opts: DisplayPreprocessOpts | undefined,
 ): string {
-  return useDisplayPreprocessedState(content, chatId, opts).value
+  const resolverKey = useDisplayResolverKey(chatId)
+  return useDisplayPreprocessedState(content, chatId, opts, resolverKey).value
 }
 
 // id→index lookup shared across every mounted message card, built once per
@@ -681,6 +692,7 @@ export function useDisplayRegexState(
   const activeGroupCharacterId = useStore((s) => s.activeGroupCharacterId)
   const activeChatId = useStore((s) => s.activeChatId)
   const scopedChatId = preprocessOpts?.chatId ?? activeChatId
+  const resolverKey = useDisplayResolverKey(scopedChatId)
   const activePersonaId = useStore((s) => s.activePersonaId)
   const messageIndex = useStore((s) => {
     if (!preprocessOpts?.messageId) return -1
@@ -762,6 +774,7 @@ export function useDisplayRegexState(
     rawContent,
     scopedChatId,
     displayPreprocessOpts,
+    resolverKey,
     isStreaming,
     (isStreaming || !!presetContext) && !displayOwned,
   )
@@ -821,10 +834,11 @@ export function useDisplayRegexState(
       scopedChatId,
       macroCharacterId,
       activePersonaId,
+      resolverKey,
       ...(presetContext ? { presetContextKey, presetSwipeIndex, messageId: preprocessOpts?.messageId } : {}),
       scripts: getRegexScriptCacheKey(scriptsNeedingResolution),
     })
-  }, [scriptsNeedingResolution, scopedChatId, macroCharacterId, activePersonaId, presetContext, presetContextKey, presetSwipeIndex, preprocessOpts?.messageId])
+  }, [scriptsNeedingResolution, scopedChatId, macroCharacterId, activePersonaId, resolverKey, presetContext, presetContextKey, presetSwipeIndex, preprocessOpts?.messageId])
 
   const cachedTemplates = templateCacheKey ? displayRegexResolutionCache.get(templateCacheKey)?.value : undefined
   const [resolvedTemplatesState, setResolvedTemplatesState] = useState<ResolvedTemplatesState | null>(() => (
@@ -957,12 +971,12 @@ export function useDisplayRegexState(
   const contextKey = useMemo(() => JSON.stringify({
     scopedChatId, messageId: preprocessOpts?.messageId, role: preprocessOpts?.role,
     macroCharacterId, activePersonaId, isUser, depth, macroCtx, messageIndex,
-    resolvedTemplateKey, dynamicMacros, previousContent, displayOwned,
+    resolvedTemplateKey, dynamicMacros, previousContent, displayOwned, resolverKey,
     ...(presetContext ? { presetContextKey, presetSwipeIndex } : {}),
     scripts: getRegexScriptCacheKey(displayScripts),
   }), [scopedChatId, preprocessOpts?.messageId, preprocessOpts?.role, macroCharacterId,
     activePersonaId, isUser, depth, macroCtx, messageIndex, resolvedTemplateKey,
-    dynamicMacros, previousContent, displayOwned, displayScripts, presetContext, presetContextKey, presetSwipeIndex])
+    dynamicMacros, previousContent, displayOwned, resolverKey, displayScripts, presetContext, presetContextKey, presetSwipeIndex])
   const version = useMemo(() => ({ contextKey, cvSnapshot, processingState }), [contextKey, cvSnapshot, processingState])
   const contentCacheKey = skipEmptyFinalization || passthrough || regexGated || normalizedContent !== undefined
     ? null : JSON.stringify([contextKey, content])
@@ -1022,7 +1036,7 @@ export function useDisplayRegexState(
     chatId: typeof scopedChatId; messageId: typeof messageId; identity: string
     rawContent: string; value: string; scripts: RegexScript[]
   } | null>(null)
-  const identity = `${presetContextKey}|${presetSwipeIndex ?? ''}|${preprocessOpts?.role ?? ''}|${isUser}|${displayOwned}`
+  const identity = `${presetContextKey}|${presetSwipeIndex ?? ''}|${preprocessOpts?.role ?? ''}|${isUser}|${resolverKey}`
   const previousIdentity = useRef(identity)
   if (previousIdentity.current !== identity) {
     previousIdentity.current = identity

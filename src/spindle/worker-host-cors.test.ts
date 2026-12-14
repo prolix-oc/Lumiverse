@@ -35,10 +35,25 @@ function fixture(granted = true) {
   };
   internal.hasPermission = permission => granted && permission === "cors_proxy";
   internal.postToWorker = message => { posted.push(message); };
-  return { internal, posted };
+  return { host, internal, posted };
 }
 
 describe("Spindle CORS content policy", () => {
+  test("discards an in-flight response after revocation even if permission is restored", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    globalThis.fetch = (async () => { started.resolve(); return reply.promise; }) as unknown as typeof fetch;
+    const { host, internal, posted } = fixture();
+    const pending = internal.handleCorsRequest("revoked", "http://93.184.216.34/cards", {});
+    await started.promise;
+    host.notifyPermissionChanged("cors_proxy", false, []);
+    host.notifyPermissionChanged("cors_proxy", true, ["cors_proxy"]);
+    reply.resolve(Response.json({ characters: [] }));
+    await pending;
+    expect(posted.at(-1)).toMatchObject({ requestId: "revoked", error: expect.stringContaining("cors_proxy") });
+    expect(posted.at(-1)?.result).toBeUndefined();
+  });
+
   test("rejects JavaScript even if extension options try to disable filtering", async () => {
     globalThis.fetch = (async () => new Response("export default 1", {
       headers: { "content-type": "application/javascript" },

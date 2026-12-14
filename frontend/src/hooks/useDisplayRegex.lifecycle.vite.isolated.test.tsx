@@ -127,6 +127,8 @@ const fetchMock = mock((_input: RequestInfo | URL, init?: RequestInit) => {
 globalThis.fetch = fetchMock as unknown as typeof fetch
 
 mock.module('@/lib/spindle/display-resolver-registry', () => ({
+  getDisplayResolverKey: () => '',
+  subscribeDisplayFormatting: () => () => {},
   isDisplayChatOwned: isDisplayChatOwnedMock,
   getDisplayResolverForChat: () => ({
     finalizeWithoutScripts,

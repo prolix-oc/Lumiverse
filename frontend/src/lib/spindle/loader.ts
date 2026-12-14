@@ -42,6 +42,7 @@ import { isKnownMountPoint, type WidenedMountPoint } from './mount-points'
 import { clearExtensionMountPoints, recordExtensionMountPoint } from './extension-mount-points'
 export { hasExtensionMountPoint, subscribeExtensionMountPoints, getExtensionMountPointsVersion } from './extension-mount-points'
 import { createDOMHelper } from './dom-helper'
+import { refreshSandboxCorsPermission, SANDBOX_CORS_PERMISSION_DENIED, type SandboxCorsProxy } from './sandbox-frame'
 import { registerTagInterceptor, unregisterTagInterceptorsByExtension, type DisplayTagInterceptorOptions } from './message-interceptors'
 import { registerDisplayResolver, unregisterDisplayResolver, revokeInlineCardWrappingOptOut } from './display-resolver-registry'
 import { invalidateDisplayRegexCacheForVars, invalidateDisplayRegexCache } from '@/hooks/useDisplayRegex'
@@ -703,6 +704,8 @@ async function doLoadFrontendExtension(
   let textToSpeech: ReturnType<typeof createNativeTTSAPI> | undefined
   let systemAudio: ReturnType<typeof createNativeSystemAudioAPI> | undefined
   let cachedGrantedPermissions: string[] = []
+  const pendingCorsProxyCancellers = new Set<(error?: Error) => void>()
+  const hasCorsPermission = () => cachedGrantedPermissions.includes('cors_proxy')
   const settingsBridge = createSettingsBridge({
     manifestIdentifier: manifest.identifier,
     coreSettingKeys: CORE_SETTING_KEYS,
@@ -826,6 +829,13 @@ async function doLoadFrontendExtension(
   }
   const destroyRevokedResources = (previous: readonly string[], next: readonly string[]) => {
     const revokedPermissions = previous.filter((permission) => !next.includes(permission))
+    if (previous.includes('cors_proxy') !== next.includes('cors_proxy')) {
+      if (!hasCorsPermission()) {
+        const error = new Error(SANDBOX_CORS_PERMISSION_DENIED)
+        for (const cancel of [...pendingCorsProxyCancellers]) cancel(error)
+      }
+      refreshSandboxCorsPermission(extensionId)
+    }
     if (revokedPermissions.length > 0) {
       clearCssComponentsForExtension(extensionId, generation)
       clearComponentOverridesForOwner(extensionId, generation)
@@ -984,7 +994,6 @@ async function doLoadFrontendExtension(
     const backendHandlers = new Set<(payload: unknown) => void>()
     const macroCatalogHandlers = new Map<string, (payload: unknown) => void>()
     const pendingMacroCatalogCancellers = new Set<() => void>()
-    const pendingCorsProxyCancellers = new Set<() => void>()
     const processHandlers = new Map<string, FrontendProcessHandler>()
     const activeProcesses = new Map<string, ActiveFrontendProcess>()
     const mountRoots = new Map<WidenedMountPoint, Element>()
@@ -1061,8 +1070,9 @@ async function doLoadFrontendExtension(
       return promise
     }
 
-    const corsProxy = (url: string, options?: any): Promise<any> => {
+    const requestCors: SandboxCorsProxy['request'] = async (url, options) => {
       assertFrontendActive()
+      if (!hasCorsPermission()) throw new Error(SANDBOX_CORS_PERMISSION_DENIED)
       return new Promise((resolve, reject) => {
         const requestId = generateUUID()
         let settled = false
@@ -1071,11 +1081,11 @@ async function doLoadFrontendExtension(
           backendHandlers.delete(handler)
           pendingCorsProxyCancellers.delete(cancel)
         }
-        const cancel = () => {
+        const cancel = (error = new Error('SPINDLE_FRONTEND_INACTIVE: extension frontend generation is no longer active')) => {
           if (settled) return
           settled = true
           finish()
-          reject(new Error('SPINDLE_FRONTEND_INACTIVE: extension frontend generation is no longer active'))
+          reject(error)
         }
         const timeout = setTimeout(() => {
           if (settled) return
@@ -1101,19 +1111,25 @@ async function doLoadFrontendExtension(
           settled = true
           finish()
 
-          if (p.error) {
+          if (!hasCorsPermission()) {
+            reject(new Error(SANDBOX_CORS_PERMISSION_DENIED))
+          } else if (p.error) {
             reject(new Error(p.error))
           } else {
             const result = p.result
             if (result?.encoding === 'base64' && typeof result.body === 'string') {
-              const binaryString = atob(result.body)
-              const bytes = new Uint8Array(binaryString.length)
-              for (let i = 0; i < binaryString.length; i++) {
-                bytes[i] = binaryString.charCodeAt(i)
+              try {
+                const binaryString = atob(result.body)
+                const bytes = new Uint8Array(binaryString.length)
+                for (let i = 0; i < binaryString.length; i++) {
+                  bytes[i] = binaryString.charCodeAt(i)
+                }
+                resolve({ ...result, body: bytes })
+              } catch (error) {
+                reject(error)
               }
-              resolve({ ...result, body: bytes })
             } else {
-              resolve(result)
+              reject(new Error('CORS proxy did not return a binary body'))
             }
           }
         }
@@ -1140,6 +1156,7 @@ async function doLoadFrontendExtension(
         }
       })
     }
+    const corsProxy: SandboxCorsProxy = { isGranted: hasCorsPermission, request: requestCors }
 
     registerExtensionIdentity(extensionId, manifest.identifier)
     identityRegistered = true

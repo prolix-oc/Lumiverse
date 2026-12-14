@@ -1,6 +1,6 @@
 import { useEffect, useRef, useSyncExternalStore, type ReactElement } from 'react'
 import { beginChatDisplayWork, endChatDisplayWork } from '@/lib/chatDisplaySettle'
-import { createSandboxFrame } from './sandbox-frame'
+import { createSandboxFrame, type SandboxCorsProxy } from './sandbox-frame'
 import { scheduleSpindleDomTask } from './browser-scheduler'
 import { stampExtensionRoot } from './extension-root-stamp'
 import { dispatchMessageContentLayout } from '@/lib/message-content-layout'
@@ -16,7 +16,7 @@ export interface SpindleMessageWidgetRenderOptions {
 interface MessageWidgetRecord extends SpindleMessageWidgetRenderOptions {
   extensionId: string
   onMessage?: (payload: unknown) => void
-  corsProxy?: (url: string, options?: any) => Promise<any>
+  corsProxy?: SandboxCorsProxy
 }
 
 const widgetsByMessage = new Map<string, MessageWidgetRecord[]>()
@@ -37,7 +37,7 @@ export function upsertMessageWidget(
   extensionId: string,
   options: SpindleMessageWidgetRenderOptions,
   onMessage?: (payload: unknown) => void,
-  corsProxy?: (url: string, options?: any) => Promise<any>,
+  corsProxy?: SandboxCorsProxy,
 ): () => void {
   const list = widgetsByMessage.get(options.messageId) || []
   const nextRecord: MessageWidgetRecord = { ...options, extensionId, onMessage, corsProxy }

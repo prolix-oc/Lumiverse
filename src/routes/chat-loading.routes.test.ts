@@ -85,6 +85,26 @@ test("chat lorebook selection merges one owned attachment at a time and prunes d
 });
 
 describe("chat open and cursor history", () => {
+  test("selects a deterministic display owner from the requesting user's eligible installations", async () => {
+    const db = getDb();
+    const insert = db.query(`INSERT INTO extensions
+      (id, identifier, name, enabled, install_scope, installed_by_user_id, version, author, github)
+      VALUES (?, ?, ?, ?, ?, ?, '0.0.0', '', '')`);
+    insert.run("foreign", "a_foreign", "Foreign", 1, "user", "other");
+    insert.run("disabled", "b_disabled", "Disabled", 0, "user", "owner");
+    insert.run("operator", "z_operator", "Operator", 1, "operator", null);
+    insert.run("owned", "c_owned", "Owned", 1, "user", "owner");
+    db.query("UPDATE characters SET extensions = ? WHERE id = 'character'").run(JSON.stringify({
+      a_foreign: { display_owner: true }, b_disabled: { display_owner: true },
+      z_operator: { display_owner: true }, c_owned: { display_owner: true },
+    }));
+
+    expect(await (await app.request("/chats/chat?messages=false")).json()).toMatchObject({ character_display_owner: "c_owned" });
+    expect(await (await app.request("/chats/chat/open")).json()).toMatchObject({ chat: { character_display_owner: "c_owned" } });
+    db.query("UPDATE extensions SET enabled = 0 WHERE id = 'owned'").run();
+    expect(await (await app.request("/chats/chat/open")).json()).toMatchObject({ chat: { character_display_owner: "z_operator" } });
+  });
+
   test("single-message reads return all swipes from the named chat", async () => {
     const response = await app.request("/chats/chat/messages/m1");
     expect(response.status).toBe(200);

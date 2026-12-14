@@ -10,7 +10,7 @@ class FixtureSocket extends EventTarget {
   readyState = 0;
   sent: string[] = [];
   deferClose = false;
-  constructor(_url: string) {
+  constructor(_url: string, readonly options?: { headers?: Record<string, string> }) {
     super(); FixtureSocket.instances.push(this);
     queueMicrotask(() => { if (FixtureSocket.autoOpen) this.open(); });
   }
@@ -82,6 +82,47 @@ async function withFixture(run: (f: {
 }
 
 const imageA = "data:image/png;base64,AQ==", imageB = "data:image/png;base64,Ag==";
+
+test("stream refreshes a rejected session once and forwards the configured upgrade cookie", async () => {
+  const originalSocket = globalThis.WebSocket;
+  const originalFetch = globalThis.fetch;
+  FixtureSocket.instances = [];
+  globalThis.WebSocket = FixtureSocket as unknown as typeof WebSocket;
+  let sessions = 0;
+  let interrupts = 0;
+  globalThis.fetch = (async (url: RequestInfo | URL) => {
+    if (String(url).endsWith("/API/GetNewSession")) return Response.json({ session_id: `session-${++sessions}` });
+    if (String(url).endsWith("/API/InterruptAll")) interrupts++;
+    return new Response(new Uint8Array([1]), { headers: { "Content-Type": "image/png" } });
+  }) as typeof fetch;
+  const signal = AbortSignal.timeout(1000);
+  const stream = new SwarmUIImageProvider().generateStream("fixture-cookie", "http://swarm-retry.invalid", {
+    prompt: "fixture", model: "fixture", parameters: {}, signal,
+  });
+  const pending = stream.next();
+  try {
+    await until(() => FixtureSocket.instances[0]?.sent.length === 1);
+    FixtureSocket.instances[0].frame({ error_id: "invalid_session_id" });
+    await until(() => FixtureSocket.instances[1]?.sent.length === 1);
+    const retry = FixtureSocket.instances[1];
+    expect(JSON.parse(retry.sent[0]).session_id).toBe("session-2");
+    expect(FixtureSocket.instances.map(socket => socket.options?.headers?.Cookie)).toEqual([
+      "swarm_token=fixture-cookie", "swarm_token=fixture-cookie",
+    ]);
+    retry.frame({ image: "View/a.png", batch_index: 0 });
+    retry.frame({ discard_indices: [] });
+    expect(await pending).toEqual({ done: false, value: { preview: imageA } });
+    expect((await stream.next()).value).toMatchObject({ imageDataUrl: imageA });
+    expect(sessions).toBe(2);
+    expect(interrupts).toBe(0);
+  } finally {
+    for (const socket of FixtureSocket.instances) socket.finishClose();
+    await pending.catch(() => {});
+    await stream.return(undefined as never);
+    globalThis.WebSocket = originalSocket;
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test("full-quality preview arrives before batch settlement and socket cleanup", async () => {
   await withFixture(async f => {

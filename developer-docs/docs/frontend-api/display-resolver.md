@@ -27,6 +27,8 @@ await characters.update(characterId, {
 
 A chat is owned when its character's `extensions["my_extension"].display_owner` is `true` and your extension is enabled. Storing data under your namespace without the flag does not claim display, so set it only on characters you actually render. To stop owning a character, set it `false`.
 
+Each eligible extension has its own resolver registration. If more than one eligible extension claims the character, the host selects the first by extension identifier. The host applies the selected resolver to all display stages.
+
 Vanilla chats, and chats whose character only carries other extensions' data, are never routed to you.
 
 ## `ctx.display.registerResolver(resolver)`
@@ -52,7 +54,7 @@ const myResolver: SpindleDisplayResolver = {
 | `applyScripts` | Apply display regex scripts and finalize body processing |
 | `ready(chatId)` | Return whether your resolver can handle this chat right now |
 
-Return `null` from any resolve method to let the host resolve that one with its own path (only for chats you do not own; for owned chats a `null` return shows raw, never a backend fallback).
+Returning `null` or throwing from a resolve method shows raw content for that stage. Chats without an owner use the host's display pipeline.
 
 For a chat you own, the host calls a resolve method only once `ready(chatId)` returns `true`. While it is `false` (your bundle still loading, snapshot not yet arrived) the host shows raw content and does not fall back to backend resolution. Return `true` as soon as you can resolve the chat, and call `invalidate` when your readiness or state changes so the host re-renders.
 

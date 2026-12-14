@@ -94,6 +94,13 @@ export class ElevenLabsTtsProvider implements TtsProvider {
     return (apiUrl || this.capabilities.defaultUrl).replace(/\/+$/, "");
   }
 
+  private outputFormat(request: TtsRequest): string {
+    const format = request.outputFormat || request.parameters.output_format || this.capabilities.defaultFormat;
+    if (format === "mp3") return this.capabilities.defaultFormat;
+    if (format === "pcm" || format === "raw") return "pcm_24000";
+    return format;
+  }
+
   private headers(apiKey: string): Record<string, string> {
     return {
       "Content-Type": "application/json",
@@ -122,8 +129,8 @@ export class ElevenLabsTtsProvider implements TtsProvider {
 
   async synthesize(apiKey: string, apiUrl: string, request: TtsRequest): Promise<TtsResponse> {
     const base = this.baseUrl(apiUrl);
-    const format = request.parameters.output_format || this.capabilities.defaultFormat;
-    const url = `${base}/v1/text-to-speech/${request.voice}?output_format=${format}`;
+    const format = this.outputFormat(request);
+    const url = `${base}/v1/text-to-speech/${request.voice}?output_format=${encodeURIComponent(format)}`;
     const body = this.buildBody(request);
 
     const res = await fetch(url, {
@@ -152,8 +159,8 @@ export class ElevenLabsTtsProvider implements TtsProvider {
     request: TtsRequest
   ): AsyncGenerator<TtsStreamChunk, void, unknown> {
     const base = this.baseUrl(apiUrl);
-    const format = request.parameters.output_format || this.capabilities.defaultFormat;
-    const url = `${base}/v1/text-to-speech/${request.voice}/stream?output_format=${format}`;
+    const format = this.outputFormat(request);
+    const url = `${base}/v1/text-to-speech/${request.voice}/stream?output_format=${encodeURIComponent(format)}`;
     const body = this.buildBody(request);
 
     const res = await fetch(url, {

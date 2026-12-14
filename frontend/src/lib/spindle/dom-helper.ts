@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import type { SpindleDOMHelper } from 'lumiverse-spindle-types'
-import { createSandboxFrame } from './sandbox-frame'
+import { createSandboxFrame, type SandboxCorsProxy } from './sandbox-frame'
 import {
   computeRelativePath,
   generateInjectionId,
@@ -37,7 +37,7 @@ export type SpindleDOMHelperWithScopedStyles = SpindleDOMHelper & {
 export function createDOMHelper(
   extensionId: string,
   manifestIdentifier: string,
-  corsProxy?: (url: string, options?: any) => Promise<any>,
+  corsProxy?: SandboxCorsProxy,
   canEval?: () => boolean,
   assertActive: () => void = () => {},
   generation?: number,
@@ -131,6 +131,7 @@ export function createDOMHelper(
     },
 
     uninject(element: Element): void {
+      if (!trackedElements.has(element)) return
       unregisterByElement(element)
       releaseElement(element)
     },

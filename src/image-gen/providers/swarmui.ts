@@ -721,6 +721,29 @@ export class SwarmUIImageProvider implements ImageProvider {
       }
     }
 
+    for (let attempt = 0; ; attempt++) {
+      let receivedWork = false
+      const stream = this.generateText2ImageStream(base, token, request)
+      try {
+        while (true) {
+          const next = await stream.next()
+          if (next.done) return next.value
+          receivedWork = true
+          yield next.value
+        }
+      } catch (error) {
+        if (attempt > 0 || receivedWork || request.signal?.aborted || !isStaleSessionError(error)) throw error
+      } finally {
+        await stream.return(undefined as never)
+      }
+    }
+  }
+
+  private async *generateText2ImageStream(
+    base: string,
+    token: string | undefined,
+    request: ImageGenRequest,
+  ): AsyncGenerator<{ step?: number; totalSteps?: number; preview?: string; nodeId?: string }, ImageGenResponse, unknown> {
     const trace = createSwarmStreamTrace(request.onProviderTrace)
     trace?.event("session-start")
     const sessionId = await this.getSession(base, token, request.signal)
@@ -728,7 +751,9 @@ export class SwarmUIImageProvider implements ImageProvider {
 
     const wsUrl = base.replace(/^http/, "ws") + "/API/GenerateText2ImageWS"
     trace?.event("socket-open-start")
-    const ws = await openWebSocket(wsUrl, { label: "SwarmUI", timeoutMs: 15_000 })
+    const ws = await openWebSocket(wsUrl, {
+      label: "SwarmUI", timeoutMs: 15_000, headers: token ? { Cookie: `swarm_token=${token}` } : undefined,
+    })
     trace?.event("socket-open")
     if (request.signal?.aborted) {
       await closeWebSocketGracefully(ws, 100)
@@ -755,6 +780,7 @@ export class SwarmUIImageProvider implements ImageProvider {
     const images = new Map<number, { dataUrl?: string; error?: unknown }>()
     const settlement = { complete: false, discarded: new Set<number>(), failed: false }
     let fullPreviewReady = false
+    let rejectedSession = false
 
     try {
       for await (const event of this.wsEvents(ws, request.signal, trace, settlement)) {
@@ -791,6 +817,10 @@ export class SwarmUIImageProvider implements ImageProvider {
             yield { preview: candidate.dataUrl }
           }
         } else if (event.type === "error") {
+          if (isStaleSessionError(event.error)) {
+            rejectedSession = true
+            await this.invalidateSession(base, token, sessionId)
+          }
           throw event.error
         } else if (event.type === "complete") {
           trace?.event("batch-complete-consumed")
@@ -800,7 +830,7 @@ export class SwarmUIImageProvider implements ImageProvider {
     } finally {
       // A consumer returning after a preview has not completed the request.
       // Keep the existing interrupt path alive until batch settlement.
-      if (!settlement.complete && !request.signal?.aborted) abortHandler()
+      if (!settlement.complete && !rejectedSession && !request.signal?.aborted) abortHandler()
       request.signal?.removeEventListener("abort", abortHandler)
       // End progress capture before the close handshake adds teardown latency.
       trace?.summary()

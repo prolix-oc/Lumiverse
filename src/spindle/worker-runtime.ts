@@ -4703,7 +4703,9 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
         const payload = (msg.payload ?? {}) as {
           requestId?: string;
           name?: string;
-          context?: { commit?: boolean } & Record<string, unknown>;
+          context?: { commit?: boolean; env?: Record<string, unknown> & {
+            variables?: Partial<Record<"local" | "global" | "chat", Record<string, string>>>;
+          } } & Record<string, unknown>;
         };
         const requestId = typeof payload.requestId === "string" ? payload.requestId : "";
         const name = typeof payload.name === "string" ? payload.name.toLowerCase() : "";
@@ -4720,9 +4722,22 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
         }
 
         try {
+          const context = payload.context ?? {};
+          const env = context.env;
+          const variables = env?.variables;
           const value = await macroInvocationScope.run(
-            { commit: payload.context?.commit !== false },
-            () => handler(payload.context ?? {}),
+            { commit: context.commit !== false },
+            () => handler(env ? {
+              ...context,
+              env: {
+                ...env,
+                variables: {
+                  local: new Map(Object.entries(variables?.local ?? {})),
+                  global: new Map(Object.entries(variables?.global ?? {})),
+                  chat: new Map(Object.entries(variables?.chat ?? {})),
+                },
+              },
+            } : context),
           );
           post({
             type: "macro_result",
@@ -5129,6 +5144,8 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
         msg.payload !== null &&
         (msg.payload as any).type === "__cors_proxy_request"
       ) {
+        const frontendSessionId = msg.frontendSessionId;
+        if (!frontendSessionId) break;
         const p = msg.payload as { requestId: string; url: string; options?: any }
         spindleApi.cors(p.url, { ...(p.options || {}), responseType: "arraybuffer" }).then(
           (result) => {
@@ -5136,14 +5153,14 @@ async function handleHostMessage(msg: RuntimeHostToWorker): Promise<void> {
               type: "__cors_proxy_response",
               requestId: p.requestId,
               result,
-            }, msg.userId)
+            }, msg.userId, { frontendSessionId })
           },
           (err: any) => {
             spindleApi.sendToFrontend({
               type: "__cors_proxy_response",
               requestId: p.requestId,
               error: err?.message || "CORS proxy request failed",
-            }, msg.userId)
+            }, msg.userId, { frontendSessionId })
           }
         )
         break

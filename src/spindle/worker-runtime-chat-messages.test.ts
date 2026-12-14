@@ -10,6 +10,10 @@ for (const mode of ["worker", "process"] as const) {
     const entry = join(directory, "backend.mjs");
     await Bun.write(entry, `
       const options = { tail: 2, light: true, includeExtra: false, ownMetadataOnly: true };
+      spindle.registerMacro({ name: 'read', handler: ({ env }) => {
+        const { local, chat, global } = env.variables;
+        return [local.get('name'), chat.has('seen'), global.get('theme'), local.has('missing')].join('|');
+      } });
       spindle.registerMacro({ name: 'write', handler: () => spindle.chat.updateMessage('chat', 'message', { ownMetadata: null }) });
       const full = await spindle.chat.getMessages('chat');
       const lean = await spindle.chat.getMessages('chat', options);
@@ -19,18 +23,24 @@ for (const mode of ["worker", "process"] as const) {
       spindle.sendToFrontend({ full, lean, appended });
     `);
     const completed = Promise.withResolvers<any>();
-    const macro = Promise.withResolvers<any>();
+    const cors = Promise.withResolvers<any>();
+    let macro = Promise.withResolvers<any>();
     const requests: any[] = [];
     const full = [{ id: "message", content: "B", swipe_id: 1, swipes: ["A", "B"], extra: { hidden: true }, hidden: true }];
     const lean = [{ id: "message", content: "B", swipe_id: 1, swipes: [null, "B"], hidden: true, metadata: { lean_chat: { selected: true } } }];
     let send: (message: unknown) => void;
     const onMessage = (message: any) => {
       if (message.type === "permissions_get_granted") {
-        send({ type: "response", requestId: message.requestId, result: ["chat_mutation"] });
+        send({ type: "response", requestId: message.requestId, result: ["chat_mutation", "cors_proxy"] });
+      } else if (message.type === "cors_request") {
+        send({ type: "response", requestId: message.requestId, result: { body: "AQ==", encoding: "base64" } });
       } else if (message.type === "chat_get_messages" || message.type === "chat_update_message" || message.type === "chat_append_message") {
         requests.push(message);
         send({ type: "response", requestId: message.requestId, result: message.type === "chat_append_message" ? { id: "new-message", generationId: "generation" } : message.type === "chat_update_message" ? true : message.options ? lean : full });
-      } else if (message.type === "frontend_message") completed.resolve(message.payload);
+      } else if (message.type === "frontend_message") {
+        if (message.payload.type === "__cors_proxy_response") cors.resolve(message);
+        else completed.resolve(message.payload);
+      }
       else if (message.type === "macro_result") macro.resolve(message);
       else if (message.type === "log" && message.level === "error") completed.reject(new Error(message.message));
     };
@@ -49,11 +59,12 @@ for (const mode of ["worker", "process"] as const) {
     const timer = setTimeout(() => {
       completed.reject(new Error("Lean chat runtime timed out"));
       macro.reject(new Error("Lean chat macro timed out"));
+      cors.reject(new Error("Sandbox CORS bridge timed out"));
     }, 5000);
     try {
       send({
         type: "init",
-        manifest: { identifier: "lean_chat", entry_backend: pathToFileURL(entry).href, permissions: ["chat_mutation"] },
+        manifest: { identifier: "lean_chat", entry_backend: pathToFileURL(entry).href, permissions: ["chat_mutation", "cors_proxy"] },
         storagePath: directory,
         host: { descriptorVersion: 1, lumiverseVersion: "test", capabilities: { "chat-lean-messages-v1": 1 }, extensionInstallationId: "lean_chat" },
       });
@@ -69,6 +80,20 @@ for (const mode of ["worker", "process"] as const) {
       send({ type: "event", event: "__macro_invoke__", payload: { requestId: "preview", name: "write", context: { commit: false } } });
       expect((await macro.promise).error).toContain("not allowed during non-committing macro resolution");
       expect(requests).toHaveLength(5);
+      macro = Promise.withResolvers<any>();
+      send({ type: "event", event: "__macro_invoke__", payload: {
+        requestId: "variables", name: "read", context: { env: {
+          variables: { local: { name: "Aster" }, chat: { seen: "" }, global: { theme: "dark" } },
+        } },
+      } });
+      expect(await macro.promise).toMatchObject({ requestId: "variables", result: "Aster|true|dark|false" });
+      const frontendSessionId = "a".repeat(32);
+      send({ type: "frontend_message", userId: "requesting-user", frontendSessionId, payload: {
+        type: "__cors_proxy_request", requestId: "media", url: "https://media-fixture.invalid/image.png",
+      } });
+      expect(await cors.promise).toMatchObject({ userId: "requesting-user", frontendSessionId, payload: {
+        type: "__cors_proxy_response", requestId: "media", result: { body: "AQ==", encoding: "base64" },
+      } });
     } finally {
       clearTimeout(timer);
       worker?.terminate();

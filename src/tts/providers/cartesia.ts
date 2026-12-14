@@ -2,6 +2,7 @@ import type { TtsProvider } from "../provider";
 import type { TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { fetchProviderJson, ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
+import { contentTypeForFormat } from "../../utils/audio-content-type";
 
 const CARTESIA_API_VERSION = "2026-03-01";
 const CARTESIA_DEFAULT_SAMPLE_RATE = 22050;
@@ -102,7 +103,11 @@ export class CartesiaTtsProvider implements TtsProvider {
 
   private buildBody(request: TtsRequest): Record<string, any> {
     const p = request.parameters;
-    const container: OutputFormatContainer = p.output_format || "mp3";
+    const format = request.outputFormat || p.output_format || this.capabilities.defaultFormat;
+    const container = format === "pcm" ? "raw" : format;
+    if (container !== "mp3" && container !== "wav" && container !== "raw") {
+      throw new Error(`Cartesia: unsupported TTS output format ${String(format)}`);
+    }
     const body: Record<string, any> = {
       model_id: request.model,
       transcript: request.text,
@@ -142,7 +147,7 @@ export class CartesiaTtsProvider implements TtsProvider {
     if (!res.ok) await throwProviderResponseError(this.displayName, "tts synthesize", res);
 
     const audioData = await res.arrayBuffer();
-    const contentType = res.headers.get("content-type") || "audio/mpeg";
+    const contentType = res.headers.get("content-type") || contentTypeForFormat(body.output_format.container);
 
     return {
       audioData,
@@ -173,7 +178,7 @@ export class CartesiaTtsProvider implements TtsProvider {
       throw new Error("Cartesia: no response body for streaming");
     }
 
-    const mimeType = res.headers.get("content-type") || "audio/mpeg";
+    const mimeType = res.headers.get("content-type") || contentTypeForFormat(body.output_format.container);
     const reader = res.body.getReader();
     try {
       while (true) {

@@ -2,12 +2,13 @@ import type { SpindleDisplayResolver } from 'lumiverse-spindle-types'
 import { useStore } from '@/store'
 
 interface RegisteredDisplayResolver {
-  identifier: string
   resolver: SpindleDisplayResolver
   skipInlineCardWrapping: boolean
+  revision: number
 }
 
-let active: RegisteredDisplayResolver | null = null
+const resolvers = new Map<string, RegisteredDisplayResolver>()
+let revision = 0
 const listeners = new Set<() => void>()
 
 function notify() { for (const listener of listeners) listener() }
@@ -22,17 +23,18 @@ export function subscribeDisplayFormatting(listener: () => void): () => void {
 
 export function shouldSkipFormattingHealing(chatId?: string): boolean {
   const owner = getDisplayOwnerIdentifier(chatId ?? useStore.getState().activeChatId ?? '')
-  return !!owner && active?.identifier === owner && active.resolver.skipFormattingHealing === true
+  return !!owner && resolvers.get(owner)?.resolver.skipFormattingHealing === true
 }
 
 export function shouldSkipInlineCardWrapping(chatId?: string): boolean {
   const owner = getDisplayOwnerIdentifier(chatId ?? useStore.getState().activeChatId ?? '')
-  return !!owner && active?.identifier === owner && active.skipInlineCardWrapping
+  return !!owner && resolvers.get(owner)?.skipInlineCardWrapping === true
 }
 
 export function revokeInlineCardWrappingOptOut(identifier: string): void {
-  if (active?.identifier === identifier && active.skipInlineCardWrapping) {
-    active.skipInlineCardWrapping = false
+  const entry = resolvers.get(identifier)
+  if (entry?.skipInlineCardWrapping) {
+    entry.skipInlineCardWrapping = false
     notify()
   }
 }
@@ -50,23 +52,37 @@ export function isDisplayChatOwned(chatId: string): boolean {
 
 export function getDisplayResolverForChat(chatId: string): SpindleDisplayResolver | null {
   const owner = getDisplayOwnerIdentifier(chatId)
-  if (!owner || !active || active.identifier !== owner) return null
-  if (!active.resolver.ready(chatId)) return null
-  return active.resolver
+  const entry = owner ? resolvers.get(owner) : undefined
+  if (!entry) return null
+  try {
+    return entry.resolver.ready(chatId) ? entry.resolver : null
+  } catch (error) {
+    console.error('[display] resolver.ready threw', error)
+    return null
+  }
+}
+
+export function getDisplayResolverKey(chatId: string | null): string {
+  const owner = chatId ? getDisplayOwnerIdentifier(chatId) : null
+  return owner ? JSON.stringify([owner, resolvers.get(owner)?.revision ?? 0]) : ''
 }
 
 export function registerDisplayResolver(
   identifier: string,
   resolver: SpindleDisplayResolver,
 ): () => void {
-  const entry: RegisteredDisplayResolver = { identifier, resolver, skipInlineCardWrapping: resolver.skipInlineCardWrapping === true }
-  active = entry
+  const entry: RegisteredDisplayResolver = {
+    resolver,
+    skipInlineCardWrapping: resolver.skipInlineCardWrapping === true,
+    revision: ++revision,
+  }
+  resolvers.set(identifier, entry)
   notify()
   return () => {
-    if (active === entry) { active = null; notify() }
+    if (resolvers.get(identifier) === entry) unregisterDisplayResolver(identifier)
   }
 }
 
 export function unregisterDisplayResolver(identifier: string): void {
-  if (active && active.identifier === identifier) { active = null; notify() }
+  if (resolvers.delete(identifier)) notify()
 }
