@@ -82,7 +82,7 @@ Prefer **Settings → Operator → Trusted Hostnames** for a specific public add
 |----------|--------------------|-----------------|
 | `TRUSTED_ORIGINS` | Localhost, `127.0.0.1`, and detected LAN IPv4 origins at `PORT` | Comma-separated allowed origins, such as `http://localhost:7860,https://app.example.com`. Include the scheme and any non-default port. Operator-configured trusted hosts also contribute allowed origins. |
 | `TRUST_ANY_ORIGIN` | `false` | Set exactly `true` to enable broad Remote Mode. Allows any origin; use named trusted hosts when you only need a particular address. |
-| `TRUSTED_PROXIES` | Empty | Comma-separated proxy IPs or CIDRs allowed to supply forwarded host/protocol headers. For a local HTTP proxy, for example, `127.0.0.1`. Without this list, forwarded host/protocol headers are not trusted; client-IP handling retains its private-peer fallback. |
+| `TRUSTED_PROXIES` | Empty | Comma-separated proxy IPs or CIDRs allowed to supply forwarded host, protocol, and client IP headers. An empty list leaves Lumiverse using the direct peer address for rate limits and lockouts. |
 | `AUTH_BASE_URL` | Approved request origin | Optional fixed origin for authentication/OAuth, such as `https://app.example.com`. Normally use Trusted Hostnames instead. |
 | `AUTH_SECRET` | Derived from the identity file | Explicit authentication signing secret. Normally leave unset. |
 | `ENCRYPTION_KEY` | Identity-file key | Legacy/manual encryption-key override. Preserve an existing value during migration; do not invent a new one for a working install. |
@@ -91,6 +91,10 @@ Prefer **Settings → Operator → Trusted Hostnames** for a specific public add
 
 !!! note "Unset does not mean unrestricted"
     Leaving `TRUSTED_ORIGINS` unset uses the local/LAN defaults above. It does not enable `TRUST_ANY_ORIGIN`.
+
+If you relied on automatic trust for a local or LAN proxy, add the proxy's connection address to `TRUSTED_PROXIES` and restart Lumiverse. Use exact addresses where possible, such as `127.0.0.1` for a proxy that connects over IPv4 loopback.
+
+At the public-facing proxy, replace or remove incoming `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`. For example, a single proxy can set `X-Forwarded-For` to the client's connection address and clear the other two headers. With multiple proxies, have the public-facing proxy start a fresh chain, have each subsequent proxy append its incoming peer, and list the addresses of those proxy hops.
 
 ## Direct HTTPS certificates
 

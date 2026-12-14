@@ -29,9 +29,7 @@ function normalizeIpToken(raw: string | null | undefined): string | null {
   }
 
   const lower = value.toLowerCase();
-  const isIpv4 = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(lower);
-  const isIpv6 = /^[0-9a-f:]+$/i.test(lower) && lower.includes(":");
-  return isIpv4 || isIpv6 ? lower : null;
+  return parseIp(lower) ? lower : null;
 }
 
 // --- IP / CIDR parsing -------------------------------------------------------
@@ -91,7 +89,7 @@ function parseIpv6(ip: string): ParsedIp | null {
     const tail = splitIpv6Groups(halves[1]);
     if (!head || !tail) return null;
     const fill = 8 - head.length - tail.length;
-    if (fill < 0) return null;
+    if (fill <= 0) return null;
     groups = [...head, ...Array<bigint>(fill).fill(0n), ...tail];
   } else {
     const all = splitIpv6Groups(ip);
@@ -195,32 +193,11 @@ export function selectForwardedClientIp(
 
 // --- Trust decision ------------------------------------------------------------
 
-function isPrivateIpv4(ip: string): boolean {
-  const parts = ip.split(".").map((part) => Number.parseInt(part, 10));
-  if (parts.length !== 4 || parts.some((part) => !Number.isFinite(part) || part < 0 || part > 255)) {
-    return false;
-  }
-  if (parts[0] === 10 || parts[0] === 127) return true;
-  if (parts[0] === 192 && parts[1] === 168) return true;
-  if (parts[0] === 169 && parts[1] === 254) return true;
-  if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
-  if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true;
-  return false;
-}
+let cachedProxyRules: { entries: readonly string[]; rules: CidrRule[] } | undefined;
 
-function isPrivateIpv6(ip: string): boolean {
-  return ip === "::1" || ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:");
-}
-
-let cachedProxyRules: CidrRule[] | null | undefined;
-
-function getTrustedProxyRules(): CidrRule[] | null {
-  if (cachedProxyRules !== undefined) return cachedProxyRules;
+function getTrustedProxyRules(): CidrRule[] {
   const entries = env.trustedProxies;
-  if (entries.length === 0) {
-    cachedProxyRules = null;
-    return null;
-  }
+  if (cachedProxyRules?.entries === entries) return cachedProxyRules.rules;
   const rules: CidrRule[] = [];
   for (const entry of entries) {
     const rule = parseCidrRule(entry);
@@ -230,12 +207,12 @@ function getTrustedProxyRules(): CidrRule[] | null {
       console.warn(`[client-ip] Ignoring invalid TRUSTED_PROXIES entry "${entry}"`);
     }
   }
-  cachedProxyRules = rules;
+  cachedProxyRules = { entries, rules };
   return rules;
 }
 
-function isPrivatePeer(ip: string): boolean {
-  return ip.includes(":") ? isPrivateIpv6(ip) : isPrivateIpv4(ip);
+function isTrustedProxy(ip: string): boolean {
+  return getTrustedProxyRules().some((rule) => ipMatchesRule(ip, rule));
 }
 
 export function getConnectionIp(c: Context): string | null {
@@ -246,44 +223,22 @@ export function getConnectionIp(c: Context): string | null {
   }
 }
 
-/**
- * Whether the socket peer is covered by the explicit TRUSTED_PROXIES list.
- * High-impact forwarded headers (host/proto) deliberately do not use the
- * legacy "any private peer" compatibility rule used for client-IP logging.
- */
+/** Whether the socket peer is covered by the explicit TRUSTED_PROXIES list. */
 export function isConnectionFromExplicitTrustedProxy(c: Context): boolean {
   const remoteIp = getConnectionIp(c);
-  const rules = getTrustedProxyRules();
-  return Boolean(
-    remoteIp
-    && rules
-    && rules.some((rule) => ipMatchesRule(remoteIp, rule)),
-  );
+  return remoteIp !== null && isTrustedProxy(remoteIp);
 }
 
 export function getClientIp(c: Context): string {
   const remoteIp = getConnectionIp(c);
   if (!remoteIp) return "unknown";
+  if (!isTrustedProxy(remoteIp)) return remoteIp;
 
-  // Forwarded headers are honored only when the DIRECT peer is a trusted
-  // proxy. With TRUSTED_PROXIES set that's a strict allowlist (public cloud
-  // proxies included); unset, it falls back to the legacy private-network
-  // heuristic for LAN reverse proxies.
-  const rules = getTrustedProxyRules();
-  const trustedByList = rules ? (ip: string) => rules.some((rule) => ipMatchesRule(ip, rule)) : null;
-  const peerTrusted = trustedByList ? trustedByList(remoteIp) : isPrivatePeer(remoteIp);
-  if (!peerTrusted) return remoteIp;
-
-  // Legacy heuristic knows only the immediate peer, so "trusted proxy" in the
-  // chain is nobody — selectForwardedClientIp then takes the rightmost entry,
-  // which is exactly the address that peer appended. Explicit-list mode walks
-  // past multi-layer proxy chains.
-  const isTrustedProxy = trustedByList ?? (() => false);
-  const chain =
-    collectForwardedHeader(c.req.header("forwarded")) ||
-    collectXForwardedFor(c.req.header("x-forwarded-for"));
-  const selected =
-    selectForwardedClientIp(chain, isTrustedProxy) ??
-    normalizeIpToken(c.req.header("x-real-ip"));
-  return selected ?? remoteIp;
+  const forwarded = collectForwardedHeader(c.req.header("forwarded"));
+  const chain = forwarded.length > 0
+    ? forwarded
+    : collectXForwardedFor(c.req.header("x-forwarded-for"));
+  return selectForwardedClientIp(chain, isTrustedProxy)
+    ?? normalizeIpToken(c.req.header("x-real-ip"))
+    ?? remoteIp;
 }

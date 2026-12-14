@@ -40,10 +40,8 @@ export interface EnvConfig {
   trustedOriginsSet: Set<string>;
   trustAnyOrigin: boolean;
   /**
-   * Reverse proxies (IPs or CIDRs) trusted to supply forwarded client IPs and,
-   * for explicitly listed peers only, the external auth host/protocol. Empty
-   * retains the legacy private-peer fallback for client IPs but never enables
-   * forwarded host/protocol trust.
+   * Reverse proxies (IPs or CIDRs) trusted to supply forwarded client IPs and
+   * the external auth host/protocol. An empty list disables forwarded trust.
    */
   trustedProxies: string[];
   /** Suppress user custom CSS and component overrides without deleting them. */

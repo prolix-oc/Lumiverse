@@ -301,7 +301,7 @@ If you'd rather throw away the cache entirely (slower, but belt-and-braces), pas
 | `TRUST_ANY_ORIGIN` | `true` | Accept requests from any origin |
 | `LUMIVERSE_SAFE_THEME` | `false` | Temporarily suppress custom CSS and component overrides for emergency recovery |
 | `TRUSTED_ORIGINS` | — | Comma-separated allowed origins (for production) |
-| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply external host/protocol headers for dynamic auth origins and client-IP headers. Host/protocol forwarding requires this explicit list. |
+| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply forwarded host, protocol, and client IP headers. See [proxy settings](../reference/environment-variables.md#server-access). |
 | `AUTH_BASE_URL` | request origin | Optional single-origin auth/OAuth override; normally use Operator → Trusted Hostnames. |
 | `LUMIVERSE_TLS_CERT_FILE` | — | PEM certificate/full-chain file for direct HTTPS; set together with `LUMIVERSE_TLS_KEY_FILE`. |
 | `LUMIVERSE_TLS_KEY_FILE` | — | PEM private key paired with `LUMIVERSE_TLS_CERT_FILE`. |
@@ -368,7 +368,7 @@ Lumiverse uses a `.env` file for runtime configuration (created by the setup wiz
 | `PORT` | `7860` | Server port |
 | `DATA_DIR` | `./data` | Override the data directory location |
 | `TRUSTED_ORIGINS` | — | CORS origins (comma-separated) |
-| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply external host/protocol headers for dynamic auth origins and client-IP headers. Host/protocol forwarding requires this explicit list. |
+| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply forwarded host, protocol, and client IP headers. See [proxy settings](../reference/environment-variables.md#server-access). |
 | `TRUST_ANY_ORIGIN` | `false` | Accept requests from any origin |
 | `LUMIVERSE_SAFE_THEME` | `false` | Temporarily suppress custom CSS and component overrides for emergency recovery |
 | `FRONTEND_DIR` | — | Custom path to frontend dist folder |

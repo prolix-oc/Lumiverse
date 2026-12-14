@@ -295,7 +295,7 @@ docker-compose -f docker-compose.build.yml up -d
 | `TRUST_ANY_ORIGIN` | `true` | 모든 원본의 요청 허용 |
 | `LUMIVERSE_SAFE_THEME` | `false` | 비상 복구를 위해 사용자 지정 CSS와 컴포넌트 재정의를 일시 억제 |
 | `TRUSTED_ORIGINS` | — | 쉼표로 구분한 허용 원본(운영용) |
-| `TRUSTED_PROXIES` | — | 동적 인증 원본용 외부 호스트/프로토콜 헤더와 클라이언트 IP 헤더를 제공하도록 허용할 프록시 IP/CIDR. 호스트/프로토콜 전달에는 이 명시적 목록이 필요합니다. |
+| `TRUSTED_PROXIES` | — | 전달된 호스트, 프로토콜, 클라이언트 IP 헤더를 제공할 수 있는 프록시 IP/CIDR. [환경 변수](../reference/environment-variables.md)의 서버 접근 설정을 참고하세요. |
 | `AUTH_BASE_URL` | 요청 원본 | 선택적인 단일 원본 인증/OAuth 재정의. 보통 운영자 → 신뢰할 수 있는 호스트 이름을 사용합니다. |
 | `LUMIVERSE_TLS_CERT_FILE` | — | 직접 HTTPS용 PEM 인증서/전체 체인 파일. `LUMIVERSE_TLS_KEY_FILE`과 함께 설정합니다. |
 | `LUMIVERSE_TLS_KEY_FILE` | — | `LUMIVERSE_TLS_CERT_FILE`에 대응하는 PEM 개인 키 |
@@ -362,7 +362,7 @@ Lumiverse는 런타임 구성에 `.env` 파일을 사용합니다(설정 마법�
 | `PORT` | `7860` | 서버 포트 |
 | `DATA_DIR` | `./data` | 데이터 디렉터리 위치 재정의 |
 | `TRUSTED_ORIGINS` | — | CORS 원본(쉼표 구분) |
-| `TRUSTED_PROXIES` | — | 동적 인증 원본용 외부 호스트/프로토콜 헤더와 클라이언트 IP 헤더를 제공하도록 허용할 프록시 IP/CIDR. 호스트/프로토콜 전달에는 이 명시적 목록이 필요합니다. |
+| `TRUSTED_PROXIES` | — | 전달된 호스트, 프로토콜, 클라이언트 IP 헤더를 제공할 수 있는 프록시 IP/CIDR. [환경 변수](../reference/environment-variables.md)의 서버 접근 설정을 참고하세요. |
 | `TRUST_ANY_ORIGIN` | `false` | 모든 원본의 요청 허용 |
 | `LUMIVERSE_SAFE_THEME` | `false` | 비상 복구를 위해 사용자 지정 CSS와 컴포넌트 재정의를 일시 억제 |
 | `FRONTEND_DIR` | — | 프런트엔드 dist 폴더의 사용자 지정 경로 |
