@@ -2,6 +2,104 @@ import assert from 'node:assert/strict'
 import { launchTestBrowser } from '../../scripts/e2e-diagnostics/browser-runtime.mjs'
 import { startMessageListServer } from './message-list-server.mjs'
 
+async function exerciseExtensionSwipe(page) {
+  const tail = page.locator('[data-virtual-index][data-message-id="message-119"]')
+  const initialHeight = await tail.evaluate(row => {
+    const list = row.closest('[data-chat-scroll]')
+    const height = list.scrollHeight
+    const store = window.scrollFixtureStore
+    const message = store.getState().messages.at(-1)
+    const content = 'Other short reply'
+    store.getState().updateMessage(message.id, { swipes: [message.content, content] })
+    const uninject = window.injectScrollFixtureHtml(row.querySelector('[data-spindle-mount="message_footer"]'))
+    const unsubscribe = store.subscribe(state => {
+      if (state.messages.at(-1)?.swipe_id !== 1) return
+      unsubscribe()
+      requestAnimationFrame(uninject)
+    })
+    window.setScrollFixtureSwipeHeld(true)
+    return height
+  })
+  await page.waitForFunction(initialHeight => {
+    const list = document.querySelector('[data-chat-scroll]')
+    return list.scrollHeight > initialHeight + 600 && Math.abs(list.scrollHeight - list.scrollTop - list.clientHeight) <= 2
+  }, initialHeight)
+  const duringRequest = await tail.getByRole('button', { name: 'Next swipe' }).evaluate(async button => {
+    const list = button.closest('[data-chat-scroll]')
+    const frame = () => new Promise(requestAnimationFrame)
+    list.dispatchEvent(new WheelEvent('wheel', { deltaY: -160, bubbles: true }))
+    list.scrollTop -= 240
+    await frame()
+    await frame()
+    const before = list.scrollTop
+    button.click()
+    for (let i = 0; i < 4; i++) await frame()
+    const whileHeld = list.scrollTop
+    window.setScrollFixtureSwipeHeld(false)
+    let peak = whileHeld
+    const stopAt = performance.now() + 2500
+    do {
+      await frame()
+      peak = Math.max(peak, list.scrollTop)
+      const row = list.querySelector('[data-virtual-index][data-message-id="message-119"]')
+      if (row?.textContent.includes('Other short reply') && Math.abs(list.scrollHeight - list.scrollTop - list.clientHeight) <= 2) break
+    } while (performance.now() < stopAt)
+    return { before, whileHeld, peak }
+  })
+  assert(Math.abs(duringRequest.whileHeld - duringRequest.before) <= 2,
+    `the swipe should skip the old bottom while its extension HTML is mounted (${JSON.stringify(duringRequest)})`)
+  assert(duringRequest.peak <= duringRequest.before + 2,
+    `the shorter swipe should reach its bottom without scrolling farther down first (${JSON.stringify(duringRequest)})`)
+  await page.waitForFunction(() => {
+    const list = document.querySelector('[data-chat-scroll]')
+    return list.querySelector('[data-virtual-index][data-message-id="message-119"]')?.textContent.includes('Other short reply')
+      && Math.abs(list.scrollHeight - list.scrollTop - list.clientHeight) <= 2
+  })
+  await tail.evaluate(row => {
+    const store = window.scrollFixtureStore
+    const message = store.getState().messages.at(-1)
+    store.getState().updateMessage(row.dataset.messageId, { content: message.swipes[0], swipes: [message.swipes[0]], swipe_id: 0 })
+  })
+  await page.waitForFunction(() => document.querySelector('[data-virtual-index][data-message-id="message-119"]')?.textContent.includes('Message 119'))
+}
+
+async function exerciseExtensionRegeneration(page) {
+  const tail = page.locator('[data-virtual-index][data-message-id="message-119"]')
+  const result = await tail.getByRole('button', { name: 'Next swipe' }).evaluate(async button => {
+    const row = button.closest('[data-virtual-index]')
+    const list = row.closest('[data-chat-scroll]')
+    const frame = () => new Promise(requestAnimationFrame)
+    const originalHeight = row.offsetHeight
+    const body = row.querySelector('[data-component="MessageContent"] > div > div')
+    const uninject = window.injectScrollFixtureHtml(body)
+    for (let i = 0; i < 6; i++) await frame()
+    list.dispatchEvent(new WheelEvent('wheel', { deltaY: -160, bubbles: true }))
+    list.scrollTop -= 240
+    await frame()
+    await frame()
+    const before = list.scrollTop
+    button.click()
+    // Delay cleanup until after the optimistic regeneration of the old reply.
+    for (let i = 0; i < 6; i++) await frame()
+    const beforeUnmount = list.scrollTop
+    uninject()
+    for (let i = 0; i < 6; i++) await frame()
+    return { before, beforeUnmount, originalHeight, height: row.offsetHeight,
+      extension: !!row.querySelector('[data-spindle-inj-id]'), streaming: !!row.querySelector('[data-message-streaming]') }
+  })
+  assert(Math.abs(result.beforeUnmount - result.before) <= 2,
+    `optimistic regeneration should skip the old bottom (${JSON.stringify(result)})`)
+  assert(result.streaming && !result.extension && result.height <= result.originalHeight + 40,
+    `the streaming row should release the removed extension's height (${JSON.stringify(result)})`)
+  await page.evaluate(() => window.scrollFixtureStore.setState({ streamingContent: 'Regenerated reply' }))
+  await page.waitForFunction(() => {
+    const list = document.querySelector('[data-chat-scroll]')
+    return list.querySelector('[data-message-streaming]')?.textContent.includes('Regenerated reply')
+      && Math.abs(list.scrollHeight - list.scrollTop - list.clientHeight) <= 2
+  })
+  await page.evaluate(() => window.scrollFixtureStore.getState().endStreaming())
+}
+
 async function exerciseTailReplacement(page, list) {
   const tail = page.locator('[data-virtual-index][data-message-id="message-119"]')
   const waitForBottom = () => page.waitForFunction(() => {
@@ -87,6 +185,8 @@ try {
               const list = document.querySelector('[data-component="MessageList"]')
               return list && list.scrollHeight > list.clientHeight && !list.querySelector('[data-display-pending]') && Number(getComputedStyle(list).opacity) === 1
             }, null, { timeout: 60000 })
+            await exerciseExtensionSwipe(page)
+            await exerciseExtensionRegeneration(page)
             await exerciseTailReplacement(page, list)
             await page.evaluate(() => {
               const store = window.scrollFixtureStore
@@ -95,7 +195,10 @@ try {
             })
             await page.waitForFunction(() => {
               const row = document.querySelector('[data-virtual-index][data-message-id="message-119"]')
-              return row?.offsetHeight > 3000 && row.textContent.includes('Review paragraph 159') && !row.querySelector('[data-display-pending]')
+              const bottom = document.querySelector('[data-item-type="bottom"]')
+              return row?.offsetHeight > 3000 && row.textContent.includes('Review paragraph 159')
+                && !row.querySelector('[data-display-pending]') && bottom
+                && Math.abs(bottom.getBoundingClientRect().top - row.getBoundingClientRect().bottom) <= 4
             })
             await page.waitForFunction(() => {
               const list = document.querySelector('[data-component="MessageList"]')
@@ -129,7 +232,13 @@ try {
               const row = document.querySelector('[data-virtual-index][data-message-id="message-119"]')
               return row.offsetHeight > initial.row + 1000
                 && Math.abs((row.parentElement.offsetHeight - initial.total) - (row.offsetHeight - initial.row)) <= 2
-            }, initial)
+            }, initial).catch(async error => {
+              const current = await page.evaluate(() => {
+                const row = document.querySelector('[data-virtual-index][data-message-id="message-119"]')
+                return { row: row?.offsetHeight, total: row?.parentElement.offsetHeight, top: document.querySelector('[data-component="MessageList"]').scrollTop }
+              })
+              throw new Error(`Streaming height did not settle (${JSON.stringify({ initial, current })})`, { cause: error })
+            })
             assert(Math.abs((await list.evaluate(element => element.scrollTop)) - initial.top) <= 1, 'streamed growth preserves the unpinned viewport')
             // Exercise a shorter streaming revision after the larger lock
             // has committed, then ensure stream completion releases it.
@@ -170,7 +279,7 @@ try {
             }, provisionalHeight)
             assert.deepEqual(await page.evaluate(() => window.streamingResizeErrors), [])
             assert.deepEqual(pageErrors, [])
-            console.log(`${name} ${width}px ${cards}: swipe and regeneration settling, stream continuity, and resize behavior passed without browser errors`)
+            console.log(`${name} ${width}px ${cards}: extension unmounts, tail settling, and streaming resizes passed without browser errors`)
           } finally { await page.close() }
         }
       }

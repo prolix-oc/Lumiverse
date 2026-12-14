@@ -9,7 +9,7 @@ import {
 } from '@/lib/chatDisplaySettle'
 import { useScrollGate } from '@/hooks/useScrollGate'
 import { useChunkedMessages } from '@/hooks/useChunkedMessages'
-import { CHAT_SCROLL_TO_BOTTOM_EVENT } from '@/lib/chatScroll'
+import { CHAT_SCROLL_TO_BOTTOM_EVENT, type ChatTailFollowRequest } from '@/lib/chatScroll'
 import {
   subscribeTagInterceptorRegistry,
   getTagInterceptorRegistryVersion,
@@ -308,6 +308,8 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const previousSwipeIdByMessageIdRef = useRef<Map<string, number>>(new Map())
   const swipeVariantReflowUntilByMessageIdRef = useRef<Map<string, number>>(new Map())
   const previousStreamingTailRef = useRef<string | null>(null)
+  const tailFollowRequestRef = useRef<ChatTailFollowRequest | null>(null)
+  const tailRowAwaitingMeasureRef = useRef<{ element: HTMLElement; height?: number } | null>(null)
   const findHighlightTimerRef = useRef<number | null>(null)
   const focusedFindRequestRef = useRef<number | string | null>(null)
   const keyboardRepinSuppressedUntilRef = useRef(0)
@@ -417,6 +419,8 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
     programmaticReflowByRowRef.current = new WeakMap()
     previousSwipeIdByMessageIdRef.current.clear()
     swipeVariantReflowUntilByMessageIdRef.current.clear()
+    tailFollowRequestRef.current = null
+    tailRowAwaitingMeasureRef.current = null
     if (recentCollapsibleToggleTimerRef.current != null) {
       window.clearTimeout(recentCollapsibleToggleTimerRef.current)
       recentCollapsibleToggleTimerRef.current = null
@@ -551,6 +555,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const regeneratingMessageId = useStore((s) => s.regeneratingMessageId)
   const streamingGenerationType = useStore((s) => s.streamingGenerationType)
   const streamingPreserveSwipe = useStore((s) => s.streamingPreserveSwipe)
+  const streamingHasContent = useStore((s) => s.streamingContent.length > 0)
   const displayMode = useStore((s) => s.chatDisplayMode)
   const longMessageCollapseEnabled = useStore((s) => s.longMessageCollapseEnabled)
   const longMessageCollapseUserMessages = useStore((s) => s.longMessageCollapseUserMessages)
@@ -685,6 +690,8 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   }, [])
 
   const cancelInitialScrollToEnd = useCallback(() => {
+    tailFollowRequestRef.current = null
+    tailRowAwaitingMeasureRef.current = null
     initialBottomPinnedChatRef.current = chatId
     initialScrollStartedAtRef.current = 0
     initialScrollSettleUntilRef.current = 0
@@ -941,6 +948,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
         )
       )
       const element = instance.elementsCache.get(item.key)
+      if (element && element === tailRowAwaitingMeasureRef.current?.element) return false
       const programmaticReflow = element && programmaticReflowByRowRef.current.get(element)
       const isProgrammaticContentReflow = !!programmaticReflow && performance.now() <= programmaticReflow.until
       const swipeVariantReflowUntil = row?.type === 'message'
@@ -983,7 +991,27 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       const el = scrollRef.current
       if (!el || initialBottomPinnedChatRef.current === chatId) return
 
-      const hasLastVirtualItem = instance.getVirtualItems().some((item) => item.index === virtualListItems.length - 1)
+      const elapsed = performance.now() - initialScrollStartedAtRef.current
+      const awaiting = tailRowAwaitingMeasureRef.current
+      const tailRow = awaiting?.element
+      if (awaiting && tailRow?.isConnected && elapsed <= INITIAL_SCROLL_TO_END_MAX_MS) {
+        const index = Number(tailRow.dataset.virtualIndex)
+        const measured = instance.itemSizeCache.get(instance.options.getItemKey(index))
+        const height = tailRow.querySelector('[data-display-pending]') ? undefined : readMessageRowHeight(tailRow)
+        // The old swipe can still reserve its height or retain extension DOM
+        // until the next frame. Use the new height once a measurement agrees
+        // with the displayed row, and give any queued unmount a frame to run.
+        const measuredHeight = measured !== undefined && height !== undefined && Math.abs(measured - height) <= 1
+          ? height : undefined
+        if (measuredHeight === undefined || awaiting.height !== measuredHeight) {
+          awaiting.height = measuredHeight
+          scheduleInitialScrollToEnd(instance)
+          return
+        }
+      }
+      tailRowAwaitingMeasureRef.current = null
+
+      const hasLastVirtualItem = instance.getVirtualItems().some((item) => item.index === instance.options.count - 1)
       const physicalDistanceFromEnd = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
       const isAtEnd = hasLastVirtualItem
         && instance.isAtEnd(SCROLL_END_THRESHOLD)
@@ -995,7 +1023,6 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
         recordScrollPosition()
       }
 
-      const elapsed = performance.now() - initialScrollStartedAtRef.current
       const settled = isAtEnd && performance.now() >= initialScrollSettleUntilRef.current
       if (settled || elapsed > INITIAL_SCROLL_TO_END_MAX_MS) {
         // A late DOM insertion can re-open this session while the viewport is
@@ -1106,12 +1133,14 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   })
 
   const interruptForcedScroll = useCallback(() => {
+    tailFollowRequestRef.current = null
+    if (tailRowAwaitingMeasureRef.current) cancelInitialScrollToEnd()
     forcedScrollEnabledRef.current = false
     cancelForcedScroll()
     // Stop TanStack's measurement reconciliation as well as our animation,
     // so a later row resize cannot resume a navigation the user interrupted.
     rowVirtualizer.cancelScroll()
-  }, [cancelForcedScroll, rowVirtualizer])
+  }, [cancelForcedScroll, cancelInitialScrollToEnd, rowVirtualizer])
 
   // The core virtualizer exposes this as a mutable instance hook even though
   // the React wrapper's options type does not currently declare it.
@@ -1177,13 +1206,27 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
       && tail.id === streamingTargetMessageId ? `${chatId}:${tail.id}` : null
     const streamingTailChanged = previousStreamingTailRef.current !== streamingTail
     previousStreamingTailRef.current = streamingTail
-    if ((tailSwipeChanged || streamingTailChanged) && !userUnpinnedRef.current
-      && !hasInListEditableFocus() && !collapsibleResizeActive) {
+    const pending = tailFollowRequestRef.current
+    const request = pending?.chatId === chatId && !pending.signal.aborted && tail
+      && (pending.messageId === undefined || pending.messageId === tail.id) ? pending : null
+    // A swipe generation starts optimistically on the old reply. Only follow
+    // it once the selected swipe changes or the replacement starts streaming.
+    const requestedFollow = request && (tailSwipeChanged || (request.after === 'regeneration'
+      && streamingTail !== null && (request.messageId === undefined || streamingHasContent)))
+    if (requestedFollow || (request?.after === 'regeneration' && streamingTailChanged && !isStreaming)) {
+      tailFollowRequestRef.current = null
+    }
+
+    const followingReplacement = !request && (tailSwipeChanged || streamingTailChanged) && !userUnpinnedRef.current
+    if ((requestedFollow || followingReplacement) && !hasInListEditableFocus() && !collapsibleResizeActive) {
+      const item = virtualListItems.findLast(item => item.type === 'message')
+      const row = item && rowVirtualizer.elementsCache.get(item.key)
+      tailRowAwaitingMeasureRef.current = row instanceof HTMLElement ? { element: row } : null
       markPinned()
       extendInitialBottomPin()
     }
   }, [chatId, collapsibleResizeActive, extendInitialBottomPin, hasInListEditableFocus, isStreaming, markPinned,
-    streamingPreserveSwipe, streamingTargetMessageId, visibleMessages])
+    rowVirtualizer, streamingHasContent, streamingPreserveSwipe, streamingTargetMessageId, virtualListItems, visibleMessages])
 
   // A find result may point into history that has not been paged into the
   // virtual list yet. Pull complete batches immediately preceding the current
@@ -1520,7 +1563,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const runSettleLoop = useCallback(() => {
     if (settleRafRef.current) cancelAnimationFrame(settleRafRef.current)
     const tick = () => {
-      if (performance.now() >= streamEndSettleUntilRef.current || !reflowAnchorRef.current) {
+      if (isPinnedRef.current || performance.now() >= streamEndSettleUntilRef.current || !reflowAnchorRef.current) {
         settleRafRef.current = 0
         return
       }
@@ -1536,6 +1579,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
   const pinToBottomIfNeeded = useCallback((el: HTMLElement) => {
     if (hasInListEditableFocus()) return
+    if (tailRowAwaitingMeasureRef.current?.element.isConnected) return
     if (rowVirtualizer.getTotalSize() <= el.clientHeight) return
     // WebKit can clamp the DOM position before the virtualizer receives its
     // scroll event. Its cached offset may still claim we are at the end.
@@ -1706,6 +1750,7 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
   const recoverTailVoid = useCallback(() => {
     if (!isPinnedRef.current) return false
     if (hasInListEditableFocus()) return false
+    if (tailRowAwaitingMeasureRef.current?.element.isConnected) return false
 
     const el = scrollRef.current
     if (!el || virtualListItems.length === 0) return false
@@ -1920,19 +1965,21 @@ export default function MessageList({ messages, chatId, isStreaming, findTarget 
 
   useEffect(() => {
     const handleScrollToBottom = (event: Event) => {
-      if (!(event instanceof CustomEvent) || !event.detail?.chatId) {
+      const request: ChatTailFollowRequest | undefined = event instanceof CustomEvent ? event.detail : undefined
+      if (!request?.after) {
+        cancelInitialScrollToEnd()
         scrollToHistoryBottom('smooth')
         return
       }
-      if (event.detail.chatId !== chatId || hasInListEditableFocus()) return
+      if (request.chatId !== chatId || hasInListEditableFocus()) return
       interruptForcedScroll()
+      cancelInitialScrollToEnd()
       recordScrollPosition()
-      markPinned()
-      extendInitialBottomPin()
+      tailFollowRequestRef.current = request
     }
     window.addEventListener(CHAT_SCROLL_TO_BOTTOM_EVENT, handleScrollToBottom)
     return () => window.removeEventListener(CHAT_SCROLL_TO_BOTTOM_EVENT, handleScrollToBottom)
-  }, [chatId, extendInitialBottomPin, hasInListEditableFocus, interruptForcedScroll, markPinned, recordScrollPosition, scrollToHistoryBottom])
+  }, [cancelInitialScrollToEnd, chatId, hasInListEditableFocus, interruptForcedScroll, recordScrollPosition, scrollToHistoryBottom])
 
   useLayoutEffect(() => {
     const el = scrollRef.current

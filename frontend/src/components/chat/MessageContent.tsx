@@ -2282,6 +2282,7 @@ export default function MessageContent({
     }
   }, [])
 
+  const rebaseStreamingHeightRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return
@@ -2313,10 +2314,21 @@ export default function MessageContent({
     let mutationObserver: MutationObserver | null = null
     let observer: ResizeObserver | null = null
     if (isStreaming) {
+      const body = contentBodyRef.current ?? container
       observer = new ResizeObserver(scheduleLayoutNotify)
-      observer.observe(contentBodyRef.current ?? container)
+      observer.observe(body)
 
-      mutationObserver = new MutationObserver(scheduleLayoutNotify)
+      const extensionRoot = '[data-spindle-ext], [data-spindle-extension-root], [data-spindle-extension-id], [data-spindle-message-widget-host]'
+      mutationObserver = new MutationObserver(records => {
+        const removedExtension = records.some(record => record.removedNodes.length > 0 && body.contains(record.target)
+          && Array.from(record.removedNodes).some(node => (
+            node instanceof Element && (node.matches(extensionRoot) || node.querySelector(extensionRoot))
+          )))
+        // Removing an injected panel is a real size change. Rebase the lock
+        // during the stream so its old height cannot linger until completion.
+        if (removedExtension) rebaseStreamingHeightRef.current?.()
+        scheduleLayoutNotify()
+      })
       mutationObserver.observe(container, { childList: true, subtree: true, attributes: true, characterData: true })
     }
 
@@ -2350,7 +2362,6 @@ export default function MessageContent({
   // transient DOM shrinkage (unclosed tags snapping shut, image placeholders
   // collapsing, etc.) cannot make the virtualized row height oscillate. The
   // lock is applied directly to the DOM to avoid React re-render thrash.
-  const rebaseStreamingHeightRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const contentBody = contentBodyRef.current
     if (!contentBody) return

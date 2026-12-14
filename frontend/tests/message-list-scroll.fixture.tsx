@@ -3,7 +3,9 @@ import { BrowserRouter } from 'react-router'
 import MessageList from '@/components/chat/MessageList'
 import { useStore } from '@/store'
 import { messagesApi } from '@/api/chats'
+import { generateApi } from '@/api/generate'
 import { registerDisplayResolver } from '@/lib/spindle/display-resolver-registry'
+import { createDOMHelper } from '@/lib/spindle/dom-helper'
 import { invalidateDisplayRegexCacheForMessage, resetDisplayRegexCachesForTests } from '@/hooks/useDisplayRegex'
 import { initI18n } from '@/i18n'
 import { reconcileMessageTagRuntimeCapabilities } from '@/lib/spindle/message-tag-runtime-readiness'
@@ -43,6 +45,8 @@ reconcileMessageTagRuntimeCapabilities([])
 
 let hideStatus = false
 let displayGate: PromiseWithResolvers<void> | undefined
+let swipeGate: PromiseWithResolvers<void> | undefined
+const extensionDom = createDOMHelper('scroll-fixture', 'scroll-fixture')
 registerDisplayResolver('scroll-fixture', {
   ready: () => true,
   finalizeWithoutScripts: true,
@@ -71,6 +75,7 @@ messagesApi.before = async (_chatId, boundary, limit) => {
   return { data: older.slice(-limit), has_more: older.length > limit, limit }
 }
 messagesApi.swipe = async (_chatId, messageId, direction) => {
+  if (swipeGate) await swipeGate.promise
   const state = useStore.getState()
   const message = state.messages.find(entry => entry.id === messageId)!
   const swipe_id = message.swipe_id + (direction === 'right' ? 1 : -1)
@@ -78,7 +83,19 @@ messagesApi.swipe = async (_chatId, messageId, direction) => {
   state.updateMessage(messageId, next)
   return next
 }
+generateApi.start = async () => ({ generationId: 'scroll-fixture-generation' })
 Object.assign(window, {
+  setScrollFixtureSwipeHeld(held: boolean) {
+    if (held) swipeGate ??= Promise.withResolvers<void>()
+    else {
+      swipeGate?.resolve()
+      swipeGate = undefined
+    }
+  },
+  injectScrollFixtureHtml(target: Element) {
+    const wrapper = extensionDom.inject(target, '<div style="height: 640px">Extension HTML</div>')
+    return () => extensionDom.uninject(wrapper)
+  },
   setScrollFixtureDisplayHeld(held: boolean) {
     if (held) displayGate ??= Promise.withResolvers<void>()
     else {

@@ -82,7 +82,7 @@ import { holdHostCapture } from '@/lib/sttHostCapture'
 import { isWhistleAvailable } from '@/lib/whistle/config'
 import { whistleClient } from '@/lib/whistle/client'
 import { composeChatSafeZones } from '@/lib/chatSurfaceLayout'
-import { followChatTail } from '@/lib/chatScroll'
+import { followChatTailAfter } from '@/lib/chatScroll'
 import { createComposerTouchFocusHandlers } from '@/lib/iosKeyboardScroll'
 import { measureComposerHeight, observeComposerMotion } from '@/lib/composerMotion'
 import { renderedPxToLayoutPx } from '@/lib/uiScale'
@@ -2149,7 +2149,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
   const doRegenerate = useCallback(async (feedback?: string | null) => {
     if (isGeneratingInChat) return
     const nonce = ++generationNonceRef.current
-    followChatTail(chatId)
+    const cancelFollow = followChatTailAfter(chatId, 'regeneration')
 
     // 1. Delete the last assistant message (if after the latest user turn)
     const lastMsg = messages[messages.length - 1]
@@ -2214,6 +2214,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
       startStreaming(res.generationId)
       consumeOneshotGuides()
     } catch (err: any) {
+      cancelFollow()
       if (generationNonceRef.current !== nonce) return
       // Remove the placeholder on failure
       useStore.getState().removeMessage(placeholderId)
