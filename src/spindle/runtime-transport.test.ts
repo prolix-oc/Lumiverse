@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createRuntimeTransport, type RuntimeTransport } from "./runtime-transport";
-import { getWorkerRuntimePath } from "./worker-runtime-bundle";
+import { getWorkerRuntimePath, WORKER_RUNTIME_BUNDLE } from "./worker-runtime-bundle";
 
 async function runBackend(source: string, payload?: unknown, transport?: "stdio" | "ipc", stopOnReady = false) {
   const directory = mkdtempSync(join(tmpdir(), "lumiverse-runtime-test-"));
@@ -121,7 +121,7 @@ test("the opt-in reuses one bundle and starts it through each supported subproce
     expect(basename(await getWorkerRuntimePath("process"))).toBe("worker-runtime.ts");
     process.env.LUMIVERSE_SPINDLE_PREBUNDLE = "true";
     const [first, second] = await Promise.all([getWorkerRuntimePath("process"), getWorkerRuntimePath("sandbox")]);
-    expect(basename(first)).toBe("worker-runtime.js");
+    expect(basename(first)).toBe(basename(WORKER_RUNTIME_BUNDLE));
     expect(first).toBe(second);
     expect(basename(await getWorkerRuntimePath("worker"))).toBe("worker-runtime.ts");
     await checkExtensionRuntime(first, "stdio");

@@ -8,7 +8,9 @@ import type { RuntimeTransportMode } from "./runtime-transport";
 
 const applicationRoot = resolve(import.meta.dir, "../..");
 const sourceEntry = join(import.meta.dir, "worker-runtime.ts");
-const bundleFile = "worker-runtime.js";
+// Bump this filename when the host changes the worker IPC protocol. An older
+// packaged bundle can still be on disk after updating the backend source.
+const bundleFile = "worker-runtime-v2.js";
 export const WORKER_RUNTIME_BUNDLE = `dist/spindle/${bundleFile}`;
 
 export async function buildWorkerRuntimeBundle(
