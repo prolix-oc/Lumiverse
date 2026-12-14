@@ -172,10 +172,12 @@ spindle.log.info(`Avg ingestion: ${timings.averages.totalMs.toFixed(1)}ms over $
 | `putConfig(patch, userId?)` | ✓ | Patch the user's Memory Cortex configuration (deep merge) |
 | `query(CortexQueryDTO)` | — | Fused-score retrieval (semantic + salience + recency + reinforcement + emotional + entity) |
 | `queryLinked(chatId, { queryText?, userId? })` | — | Resolve every attached vault + interlink target in parallel |
-| `getCached(chatId)` | — | Read the warm cache without re-running retrieval. Returns `null` if no cached result |
-| `getCachedLinked(chatId)` | — | Same as `getCached` for linked-cortex data |
-| `invalidateCache(chatId)` | ✓ | Drop the warm cortex cache for a chat |
-| `invalidateLinkedCache(chatId)` | ✓ | Drop the warm linked-cortex cache for a chat |
+| `getCached(chatId, userId?)` | — | Read the warm cache without re-running retrieval. Returns `null` if no cached result |
+| `getCachedLinked(chatId, userId?)` | — | Same as `getCached` for linked-cortex data |
+| `invalidateCache(chatId, userId?)` | ✓ | Drop the warm cortex cache for a chat |
+| `invalidateLinkedCache(chatId, userId?)` | ✓ | Drop the warm linked-cortex cache for a chat |
+
+Cache methods verify chat ownership. Operator-scoped extensions must pass the chat owner's `userId`. User-scoped extensions use the installation owner.
 
 ### `memories.entities` — entity graph CRUD
 

@@ -1052,7 +1052,10 @@ export class WorkerHostPresentationApi {
     }
 
     try {
-      const result = await colorExtractionSvc.extractColorsFromImage(imageId);
+      const resolvedUserId = this.resolveEffectiveUserId(userId);
+      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
+      this.enforceScopedUser(resolvedUserId);
+      const result = await colorExtractionSvc.extractColorsFromImage(resolvedUserId, imageId);
       this.postToWorker({ type: "response", requestId, result });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message || "Color extraction failed" });
@@ -1090,7 +1093,7 @@ export class WorkerHostPresentationApi {
     }
   }
 
-  /** Called on worker shutdown to clean up theme overrides. */
+  /** Clear published overrides when the worker shuts down or loses app manipulation. */
   clearThemeOverrides(): void {
     if (this.themeOverrides.size > 0) {
       for (const userId of this.themeOverrides.keys()) {

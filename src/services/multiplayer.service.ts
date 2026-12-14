@@ -70,7 +70,7 @@ import {
 
 export type JoinResult =
   | { ok: true; room: Room; participant: Participant }
-  | { ok: false; reason: "not_found" | "closed" | "banned" | "full" | "invalid" };
+  | { ok: false; reason: "not_found" | "closed" | "banned" | "kicked" | "full" | "invalid" };
 
 export type SubmitResult =
   | { ok: true }
@@ -630,6 +630,9 @@ function upsertParticipant(
     .get(room.id, identityKind, identityRef) as any;
 
   if (existing) {
+    // The same remote credential can reconnect after a normal departure.
+    // A kick requires admission through a fresh invite/member identity.
+    if (identityKind === "token" && existing.status === "kicked") return { ok: false, reason: "kicked" };
     // Reconnect / re-join: re-activate the same row (keeps the turn slot).
     const wasActive = existing.status === "active";
     getDb()
@@ -946,26 +949,34 @@ export function getJoinedRoomReconnect(
   };
 }
 
-export function leaveParticipant(roomId: string, participantId: string, opts?: { kicked?: boolean }): void {
+export function leaveParticipant(roomId: string, participantId: string, removal?: { kind: "kick" } | { kind: "ban"; reason?: string }): void {
   const room = getRoom(roomId);
   if (!room) return;
   const participant = getParticipant(participantId);
   if (!participant || participant.room_id !== roomId) return;
+  if (!removal && participant.status !== "active") return;
 
-  const status = opts?.kicked ? "kicked" : "left";
-  getDb()
-    .query("UPDATE multiplayer_participants SET status = ?, last_seen = ? WHERE id = ?")
-    .run(status, Math.floor(Date.now() / 1000), participantId);
+  const db = getDb();
+  const now = Math.floor(Date.now() / 1000);
+  db.transaction(() => {
+    if (removal?.kind === "ban") {
+      db.query(
+        `INSERT OR IGNORE INTO multiplayer_bans (id, room_id, identity_kind, identity_ref, display_name, reason, banned_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(uuidv4(), roomId, participant.identity_kind, participant.identity_ref, participant.display_name, sanitizePersonaText(removal.reason, 280), now);
+    }
+    db.query("UPDATE multiplayer_participants SET status = ?, last_seen = ? WHERE id = ?")
+      .run(removal ? "kicked" : "left", now, participantId);
+  })();
 
   roomParticipantLorebooks.delete(participantId);
+  // Revoke relay delivery before turn-order and freeform updates publish to the room.
+  eventBus.publishToRoom(roomId, removal ? EventType.ROOM_PARTICIPANT_KICKED : EventType.ROOM_PARTICIPANT_LEFT, {
+    ...basePayload(room),
+    participantId,
+    ...(removal ? { banned: removal.kind === "ban" } : {}),
+  });
   removeFromTurnOrder(getRoom(roomId)!, participantId);
-
-  if (!opts?.kicked) {
-    eventBus.publishToRoom(roomId, EventType.ROOM_PARTICIPANT_LEFT, {
-      ...basePayload(room),
-      participantId,
-    });
-  }
 
   // The departure may have removed the last participant the open freeform
   // window was still waiting on — re-evaluate so the round isn't stuck.
@@ -1473,12 +1484,7 @@ export function hostKick(hostUserId: string, roomId: string, participantId: stri
   const participant = getParticipant(participantId);
   if (!participant || participant.room_id !== roomId || participant.role === "host") return false;
 
-  leaveParticipant(roomId, participantId, { kicked: true });
-  eventBus.publishToRoom(roomId, EventType.ROOM_PARTICIPANT_KICKED, {
-    ...basePayload(room),
-    participantId,
-    banned: false,
-  });
+  leaveParticipant(roomId, participantId, { kind: "kick" });
   eventBus.disconnectParticipant(participantId, 1008, "kicked");
   return true;
 }
@@ -1489,27 +1495,7 @@ export function hostBan(hostUserId: string, roomId: string, participantId: strin
   const participant = getParticipant(participantId);
   if (!participant || participant.room_id !== roomId || participant.role === "host") return false;
 
-  getDb()
-    .query(
-      `INSERT OR IGNORE INTO multiplayer_bans (id, room_id, identity_kind, identity_ref, display_name, reason, banned_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
-      uuidv4(),
-      roomId,
-      participant.identity_kind,
-      participant.identity_ref,
-      participant.display_name,
-      sanitizePersonaText(reason, 280),
-      Math.floor(Date.now() / 1000),
-    );
-
-  leaveParticipant(roomId, participantId, { kicked: true });
-  eventBus.publishToRoom(roomId, EventType.ROOM_PARTICIPANT_KICKED, {
-    ...basePayload(room),
-    participantId,
-    banned: true,
-  });
+  leaveParticipant(roomId, participantId, { kind: "ban", reason });
   eventBus.disconnectParticipant(participantId, 1008, "banned");
   return true;
 }

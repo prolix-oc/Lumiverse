@@ -1,6 +1,6 @@
 import { uuidv4 } from "../utils/uuid";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionInfo, SpindleManifest } from "lumiverse-spindle-types";
@@ -9,6 +9,17 @@ import { runMigrations } from "../db/migrate";
 import { WorkerHost } from "./worker-host";
 import { providerRegistry } from "./provider-registry";
 import { listProviders } from "../services/decision-connections.service";
+import { revokePermission } from "./manager.service";
+import { eventBus } from "../ws/bus";
+import { EventType } from "../ws/events";
+import { env } from "../env";
+import sharp from "../utils/sharp-config";
+import {
+  invalidateCortexCache,
+  invalidateLinkedCortexCache,
+  primeCortexCache,
+  primeLinkedCortexCache,
+} from "../services/memory-cortex";
 
 const DB_DIR = join(tmpdir(), "lumiverse-worker-host-provider-perms-test-");
 const DB_PATH = join(DB_DIR, "test.db");
@@ -192,31 +203,128 @@ describe("worker-host provider register permission enforcement", () => {
     expect(providerRegistry.list("user:alice")).toHaveLength(0);
   });
 
-  test("denies provider_unregister without the grant and keeps the registration intact", () => {
+  test("revoking a provider grant removes registrations for that kind only", () => {
     seedExtension("ext.a", "user", "alice", [
       { permission: "providers.tts.register", scope: "user:alice" },
+      { permission: "providers.embedding.register", scope: "user:alice" },
     ]);
 
     const host = new WorkerHost("inst-a", manifest("ext.a"), extensionInfo("ext.a", "user", "alice"));
     const posted = attachRuntime(host);
     handle(host, { type: "provider_register", phase: "register", kind: "tts", id: "voice" });
-    expect(providerRegistry.list("user:alice")).toHaveLength(1);
+    handle(host, { type: "provider_register", phase: "register", kind: "embedding", id: "embed" });
+    expect(providerRegistry.list("user:alice")).toHaveLength(2);
 
-    // Revoke the scoped grant, then attempt an unregister: must be denied and
-    // must NOT remove the already-registered provider.
-    getDb().run("DELETE FROM extension_grants");
+    revokePermission("ext.a", "providers.tts.register");
+    host.notifyPermissionChanged("providers.tts.register", false, ["providers.embedding.register"]);
     handle(host, { type: "provider_unregister", phase: "unregister", kind: "tts", id: "voice" });
 
     expect(findDenied(posted, "providers.tts.register", "provider_unregister")).toBeDefined();
-    expect(
-      providerRegistry.get({
-        effectiveScope: "user:alice",
-        installationId: "inst-a",
-        kind: "tts",
-        id: "voice",
-      }),
-    ).toBeDefined();
+    expect(providerRegistry.list("user:alice").map(({ key }) => key.id)).toEqual(["embed"]);
   });
+});
+
+test("regex events require their own grant and scoped delivery follows live revocation", async () => {
+  seedExtension("ext.events", "user", "alice", [
+    { permission: "generation", scope: "user:alice" },
+    { permission: "regex_scripts", scope: "user:alice" },
+  ]);
+  const host = new WorkerHost("inst-events", manifest("ext.events"), extensionInfo("ext.events", "user", "alice"));
+  const posted = attachRuntime(host) as Array<{ type: string; event?: string; payload?: unknown }>;
+  try {
+    handle(host, { type: "subscribe_event", event: EventType.REGEX_SCRIPT_CHANGED });
+    eventBus.emit(EventType.REGEX_SCRIPT_CHANGED, { id: "other-script" }, "op-1");
+    eventBus.emit(EventType.REGEX_SCRIPT_CHANGED, { id: "own-script" }, "alice");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    revokePermission("ext.events", "regex_scripts");
+    host.notifyPermissionChanged("regex_scripts", false, ["generation"]);
+    eventBus.emit(EventType.REGEX_SCRIPT_CHANGED, { id: "after-revocation" }, "alice");
+    handle(host, { type: "subscribe_event", event: EventType.REGEX_SCRIPT_DELETED });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(posted.filter((message) => message.type === "event").map((message) => message.payload)).toEqual([{ id: "own-script" }]);
+    expect(findDenied(posted, "regex_scripts", "subscribe_event:REGEX_SCRIPT_DELETED")).toBeDefined();
+  } finally {
+    handle(host, { type: "unsubscribe_event", event: EventType.REGEX_SCRIPT_CHANGED });
+    handle(host, { type: "unsubscribe_event", event: EventType.REGEX_SCRIPT_DELETED });
+  }
+});
+
+test("Cortex cache requests use the same owner context as other memory operations", () => {
+  seedExtension("ext.user-cache", "user", "alice", [{ permission: "memories", scope: "user:alice" }]);
+  seedExtension("ext.operator-cache", "operator", "op-1", [{ permission: "memories", scope: "operator:op-1" }]);
+  getDb().run("INSERT INTO chats (id, user_id) VALUES ('test-owned-chat', 'alice')");
+  const chatId = "test-owned-chat";
+  const local = {
+    memories: [], entityContext: [], activeRelationships: [], arcContext: null,
+    stats: { candidatePoolSize: 0, vectorSearchResults: 0, entitiesMatched: 0, scoreFusionApplied: false, topScore: 0, retrievalTimeMs: 0 },
+  };
+  const linked = { vaults: [], interlinks: [] };
+  primeCortexCache(chatId, local);
+  primeLinkedCortexCache(chatId, linked);
+
+  const user = new WorkerHost("inst-user-cache", manifest("ext.user-cache"), extensionInfo("ext.user-cache", "user", "alice"));
+  const operator = new WorkerHost("inst-operator-cache", manifest("ext.operator-cache"), extensionInfo("ext.operator-cache", "operator", "op-1"));
+  const userMessages = attachRuntime(user);
+  const operatorMessages = attachRuntime(operator);
+  try {
+    for (const [read, invalidate, result] of [
+      ["memories_get_cached", "memories_invalidate_cache", local],
+      ["memories_get_cached_linked", "memories_invalidate_linked_cache", linked],
+    ] as const) {
+      handle(user, { type: read, requestId: "user", chatId });
+      expect(userMessages.at(-1)).toEqual({ type: "response", requestId: "user", result });
+
+      handle(operator, { type: read, requestId: "missing-account", chatId });
+      expect(operatorMessages.at(-1)).toMatchObject({ requestId: "missing-account", error: expect.stringContaining("userId is required") });
+      handle(operator, { type: read, requestId: "wrong-account", chatId, userId: "op-1" });
+      expect(operatorMessages.at(-1)).toEqual({ type: "response", requestId: "wrong-account", error: "Chat not found" });
+
+      handle(operator, { type: invalidate, requestId: "invalidate", chatId, userId: "alice" });
+      expect(operatorMessages.at(-1)).toEqual({ type: "response", requestId: "invalidate", result: undefined });
+      handle(operator, { type: read, requestId: "empty", chatId, userId: "alice" });
+      expect(operatorMessages.at(-1)).toEqual({ type: "response", requestId: "empty", result: null });
+    }
+  } finally {
+    invalidateCortexCache(chatId);
+    invalidateLinkedCortexCache(chatId);
+    getDb().run("DELETE FROM chats WHERE id = ?", [chatId]);
+  }
+});
+
+test("theme color extraction and live cleanup use the installation's authorized account", async () => {
+  seedExtension("ext.theme", "user", "alice", [{ permission: "app_manipulation", scope: "user:alice" }]);
+  const host = new WorkerHost("inst-theme", manifest("ext.theme"), extensionInfo("ext.theme", "user", "alice"));
+  const posted = attachRuntime(host);
+  const originalDataDir = env.dataDir;
+  env.dataDir = DB_DIR;
+  mkdirSync(join(DB_DIR, "images"), { recursive: true });
+  const themeChanges: unknown[] = [];
+  const unsubscribe = eventBus.on(EventType.SPINDLE_THEME_OVERRIDES, (msg) => themeChanges.push(msg.payload));
+  try {
+    const filename = "theme-palette.png";
+    await sharp({ create: { width: 4, height: 4, channels: 3, background: "#8040ff" } }).png().toFile(join(DB_DIR, "images", filename));
+    getDb().run("INSERT INTO images (id, filename, user_id) VALUES ('test-own-image', ?, 'alice'), ('test-other-image', ?, 'op-1')", [filename, filename]);
+    const { presentationApi } = host as unknown as { presentationApi: import("./worker-host-presentation-api").WorkerHostPresentationApi };
+    await presentationApi.handleColorExtract("owned", "test-own-image");
+    expect(posted.at(-1)).toMatchObject({ requestId: "owned", result: { dominantHsl: expect.any(Object) } });
+    await presentationApi.handleColorExtract("other", "test-other-image");
+    expect(posted.at(-1)).toEqual({ type: "response", requestId: "other", error: "Image not found: test-other-image" });
+
+    handle(host, { type: "theme_apply", requestId: "theme", overrides: { variables: { "--test-color": "purple" } } });
+    revokePermission("ext.theme", "app_manipulation");
+    host.notifyPermissionChanged("app_manipulation", false, []);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(themeChanges).toEqual([
+      expect.objectContaining({ overrides: expect.objectContaining({ variables: { "--test-color": "purple" } }) }),
+      expect.objectContaining({ overrides: null }),
+    ]);
+  } finally {
+    unsubscribe();
+    env.dataDir = originalDataDir;
+    getDb().run("DELETE FROM images WHERE id IN ('test-own-image', 'test-other-image')");
+  }
 });
 
 describe("worker-host Decision permission enforcement", () => {

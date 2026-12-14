@@ -27,8 +27,27 @@ function fixture(required: boolean, identifier = extensionId) {
   internal.hasPermission = () => true;
   internal.runtime = { mode: 'worker', pid: null, postMessage: message => { posted.push(message); }, terminate() {} };
   internal.handleMessage({ type: 'register_interceptor', registrationId: 'registered', priority: 1, required });
-  return { internal, posted };
+  return { host, internal, posted };
 }
+
+test('live revocation settles an active required interceptor and removes it from later runs', async () => {
+  const { host, internal, posted } = fixture(true);
+  const input = [{ role: 'user' as const, content: 'test input' }];
+  const pending = interceptorPipeline.run(input, {}, 'user');
+  const request = posted.find(message => message.type === 'intercept_request');
+  internal.hasPermission = () => false;
+  host.notifyPermissionChanged('interceptor', false, []);
+
+  expect((await pending).messages).toEqual(input);
+  expect(internal.pendingRequests.size).toBe(0);
+  expect(posted).toContainEqual(expect.objectContaining({ type: 'intercept_abort', requestId: request.requestId }));
+  expect(interceptorPipeline.count).toBe(0);
+
+  internal.hasPermission = () => true;
+  host.notifyPermissionChanged('interceptor', true, ['interceptor']);
+  expect((await interceptorPipeline.run(input, {}, 'user')).messages).toEqual(input);
+  expect(posted.filter(message => message.type === 'intercept_request')).toHaveLength(1);
+});
 
 test('the worker receives the preset id and only its own manifest-keyed preset metadata', async () => {
   const { internal, posted } = fixture(false, 'preset_scope_test');

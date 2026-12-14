@@ -332,7 +332,8 @@ type RuntimeWorkerToHost =
   | { type: 'runtime_state_write'; requestId: string; chatId: string; command: import('./runtime-state').RuntimeStateCommand; userId?: string; mutationId?: string }
   | { type: 'register_interceptor'; registrationId: string; priority?: number; match?: InterceptorRegistrationMatchOptions['match']; required?: boolean }
   | { type: 'intercept_result'; requestId: string; registrationId: string; messages: LlmMessageDTO[]; error: string }
-  | WorkerToHost
+  | Exclude<WorkerToHost, { type: import("./cortex-cache-contract").CortexCacheWorkerMessage["type"] }>
+  | import("./cortex-cache-contract").CortexCacheWorkerMessage
   | ImageGenNativeControlWorkerMessage
   | { type: "version_get_commit"; requestId: string }
   | { type: "version_get_branch"; requestId: string }
@@ -3413,9 +3414,9 @@ const spindleApi: RuntimeSpindleAPI = {
         const result = await request({ type: "memories_query_cortex", requestId, query });
         return result as CortexResultDTO;
       },
-      async getCached(chatId: string): Promise<CortexResultDTO | null> {
+      async getCached(chatId: string, userId?: string): Promise<CortexResultDTO | null> {
         const requestId = uuidv4();
-        const result = await request({ type: "memories_get_cached", requestId, chatId });
+        const result = await request({ type: "memories_get_cached", requestId, chatId, userId });
         return result as CortexResultDTO | null;
       },
       async queryLinked(
@@ -3432,20 +3433,20 @@ const spindleApi: RuntimeSpindleAPI = {
         });
         return result as LinkedCortexResultDTO;
       },
-      async getCachedLinked(chatId: string): Promise<LinkedCortexResultDTO | null> {
+      async getCachedLinked(chatId: string, userId?: string): Promise<LinkedCortexResultDTO | null> {
         const requestId = uuidv4();
-        const result = await request({ type: "memories_get_cached_linked", requestId, chatId });
+        const result = await request({ type: "memories_get_cached_linked", requestId, chatId, userId });
         return result as LinkedCortexResultDTO | null;
       },
-      async invalidateCache(chatId: string): Promise<void> {
+      async invalidateCache(chatId: string, userId?: string): Promise<void> {
         assertMutationAllowed("spindle.memories.cortex.invalidateCache()");
         const requestId = uuidv4();
-        await request({ type: "memories_invalidate_cache", requestId, chatId });
+        await request({ type: "memories_invalidate_cache", requestId, chatId, userId });
       },
-      async invalidateLinkedCache(chatId: string): Promise<void> {
+      async invalidateLinkedCache(chatId: string, userId?: string): Promise<void> {
         assertMutationAllowed("spindle.memories.cortex.invalidateLinkedCache()");
         const requestId = uuidv4();
-        await request({ type: "memories_invalidate_linked_cache", requestId, chatId });
+        await request({ type: "memories_invalidate_linked_cache", requestId, chatId, userId });
       },
     },
 

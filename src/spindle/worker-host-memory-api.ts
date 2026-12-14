@@ -231,11 +231,9 @@ export class WorkerHostMemoryApi {
     })();
   }
 
-  handleMemoriesGetCached(requestId: string, chatId: string): void {
+  handleMemoriesGetCached(requestId: string, chatId: string, userId?: string): void {
     try {
-      this.requireMemoriesPermission();
-      // Cached reads return null for chats the caller never populated, and
-      // the cache is only filled by callers that already had ownership.
+      this.resolveMemoriesChatContext(chatId, userId);
       const result = memoryCortexSvc.getCachedCortexResult(chatId);
       this.postToWorker({ type: "response", requestId, result });
     } catch (err: any) {
@@ -243,9 +241,9 @@ export class WorkerHostMemoryApi {
     }
   }
 
-  handleMemoriesGetCachedLinked(requestId: string, chatId: string): void {
+  handleMemoriesGetCachedLinked(requestId: string, chatId: string, userId?: string): void {
     try {
-      this.requireMemoriesPermission();
+      this.resolveMemoriesChatContext(chatId, userId);
       const result = memoryCortexSvc.getCachedLinkedCortexResult(chatId);
       this.postToWorker({ type: "response", requestId, result });
     } catch (err: any) {
@@ -253,9 +251,9 @@ export class WorkerHostMemoryApi {
     }
   }
 
-  handleMemoriesInvalidateCache(requestId: string, chatId: string): void {
+  handleMemoriesInvalidateCache(requestId: string, chatId: string, userId?: string): void {
     try {
-      this.resolveMemoriesChatContext(chatId);
+      this.resolveMemoriesChatContext(chatId, userId);
       memoryCortexSvc.invalidateCortexCache(chatId);
       this.postToWorker({ type: "response", requestId, result: undefined });
     } catch (err: any) {
@@ -263,9 +261,9 @@ export class WorkerHostMemoryApi {
     }
   }
 
-  handleMemoriesInvalidateLinkedCache(requestId: string, chatId: string): void {
+  handleMemoriesInvalidateLinkedCache(requestId: string, chatId: string, userId?: string): void {
     try {
-      this.resolveMemoriesChatContext(chatId);
+      this.resolveMemoriesChatContext(chatId, userId);
       memoryCortexSvc.invalidateLinkedCortexCache(chatId);
       this.postToWorker({ type: "response", requestId, result: undefined });
     } catch (err: any) {

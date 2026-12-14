@@ -136,6 +136,8 @@ Use `spindle.permissions.onChanged()` to respond when a user grants or revokes a
 
 The notification is delivered only to the worker for the extension whose grant changed. Other extensions do not receive it, so handlers can safely assume the event is scoped to their own extension.
 
+Revoking a grant removes its registered interceptors, context or message processors, tools, or providers. Revoking `app_manipulation` clears the extension's theme and chat style overrides. Register the affected capabilities again when the grant returns. Existing generation and regex-script subscriptions resume delivery when their grant returns.
+
 ```ts
 spindle.permissions.onChanged(({ permission, granted, allGranted }) => {
   if (permission === 'generation') {

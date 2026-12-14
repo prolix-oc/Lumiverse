@@ -565,7 +565,12 @@ export class ProviderRegistry {
         installedByUserId: this.subjectFromScope(key.effectiveScope),
         installationId: key.installationId,
       });
-      return this.completeBroker(prepared);
+      const assertRegistered = () => {
+        if (this.get(key) !== record) throw new Error("provider is not registered");
+      };
+      const result = await this.completeBroker(prepared, assertRegistered);
+      assertRegistered();
+      return result;
     }
 
     const correlationId = opts.correlationId || uuidv4();
@@ -735,7 +740,7 @@ export class ProviderRegistry {
     return prepared;
   }
 
-  async completeBroker(prepared: PreparedBroker): Promise<BrokerResponse> {
+  async completeBroker(prepared: PreparedBroker, assertRegistered?: () => void): Promise<BrokerResponse> {
     this.assertSecretAuthorized(prepared.secretKey, prepared.installationId);
     const headers: Record<string, string> = { ...prepared.headers };
     if (prepared.secretKey) {
@@ -748,6 +753,7 @@ export class ProviderRegistry {
       }
       headers.Authorization = `Bearer ${secret}`;
     }
+    assertRegistered?.();
 
     const init: SafeFetchOptions = {
       method: prepared.method,

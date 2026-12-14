@@ -155,6 +155,8 @@ if (theme.mode === 'dark') {
 
 Extract a color palette from an image stored in Lumiverse's image system. The image is sampled across five regions (top, center, bottom, left, right) plus a full-image dominant and average. This is the same algorithm Lumiverse uses internally for Character Aware theming.
 
+Operator-scoped extensions must pass the image owner's `userId`. User-scoped extensions can read images owned by the installation owner.
+
 ```ts
 // Extract colors from a character's avatar
 const character = await spindle.characters.get(characterId)

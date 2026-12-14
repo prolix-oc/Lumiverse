@@ -6,7 +6,7 @@ import { uuidv4 } from "../src/utils/uuid";
  * DB (baseline 001-065 snapshot + the 088 multiplayer migration).
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../src/db/connection";
 import * as charactersSvc from "../src/services/characters.service";
@@ -15,6 +15,10 @@ import * as settingsSvc from "../src/services/settings.service";
 import * as poolSvc from "../src/services/generation-pool.service";
 import * as mp from "../src/services/multiplayer.service";
 import type { Room } from "../src/types/multiplayer";
+import * as roomSecrets from "../src/multiplayer/room-secret";
+import { startRelayBridge, stopRelayBridge } from "../src/multiplayer/relay-client";
+import { eventBus } from "../src/ws/bus";
+import { EventType } from "../src/ws/events";
 
 const HOST = "host-user";
 
@@ -51,6 +55,64 @@ describe("multiplayer turn engine", () => {
     expect(state.participants).toHaveLength(1);
     expect(state.participants[0].role).toBe("host");
     expect(state.currentTurnParticipantId).toBe(state.participants[0].id);
+  });
+
+  test("the relay delivers room updates and reconnect snapshots only to admitted peers", async () => {
+    const { room } = makeRoom("round_robin");
+    const reconnect = Promise.withResolvers<RelaySocket>();
+    const sockets: RelaySocket[] = [];
+    class RelaySocket {
+      static OPEN = 1;
+      readyState = RelaySocket.OPEN;
+      frames: Array<{ to?: string; d: { event: string } }> = [];
+      onopen?: () => void;
+      onclose?: () => void;
+      onmessage?: (event: { data: string }) => void;
+
+      constructor() {
+        sockets.push(this);
+        if (sockets.length === 2) reconnect.resolve(this);
+      }
+      send(raw: string): void { this.frames.push(JSON.parse(raw)); }
+      close(): void { this.onclose?.(); }
+      join(memberId: string): void {
+        this.onmessage?.({ data: JSON.stringify({ v: 1, t: "msg", from: memberId, d: { type: "room_join" } }) });
+      }
+    }
+    const originalWebSocket = globalThis.WebSocket;
+    const secret = spyOn(roomSecrets, "deriveRoomSecret").mockResolvedValue(new Uint8Array(32));
+    globalThis.WebSocket = RelaySocket as unknown as typeof WebSocket;
+    try {
+      expect(await startRelayBridge(room.id)).toBe(true);
+      const socket = sockets[0]!;
+      socket.onopen?.();
+      socket.join("member-kept");
+      socket.join("member-kicked");
+      socket.join("member-banned");
+      expect(socket.frames.filter(({ d }) => d.event === EventType.ROOM_STATUS).map(({ to }) => to))
+        .toEqual(["member-kept", "member-kicked", "member-banned"]);
+
+      const peers = mp.listParticipants(room.id);
+      expect(mp.hostKick(HOST, room.id, peers.find((p) => p.identity_ref === "member-kicked")!.id)).toBe(true);
+      expect(mp.hostBan(HOST, room.id, peers.find((p) => p.identity_ref === "member-banned")!.id)).toBe(true);
+      expect(socket.frames.filter(({ d }) => d.event === EventType.ROOM_PARTICIPANT_KICKED).map(({ to }) => to))
+        .toContain("member-kicked");
+      expect(mp.joinByToken(room.id, "member-kicked", {})).toEqual({ ok: false, reason: "kicked" });
+
+      socket.frames.length = 0;
+      eventBus.publishToRoomFeed(room.id, EventType.MESSAGE_SENT, {});
+      expect(socket.frames.map(({ to }) => to)).toEqual(["member-kept"]);
+
+      socket.close();
+      const replacement = await reconnect.promise;
+      replacement.onopen?.();
+      expect(replacement.frames.filter(({ d }) => d.event === EventType.ROOM_STATUS).map(({ to }) => to))
+        .toEqual(["member-kept"]);
+    } finally {
+      stopRelayBridge(room.id);
+      secret.mockRestore();
+      globalThis.WebSocket = originalWebSocket;
+    }
   });
 
   test("forkAndCreateRoom forks the chat, marks it multiplayer, preserves the original", () => {

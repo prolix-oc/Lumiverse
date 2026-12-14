@@ -89,8 +89,9 @@ class InterceptorPipeline {
     this.interceptors.sort((a, b) => a.priority - b.priority);
 
     return () => {
+      // Keep the array stable for runs already awaiting an interceptor.
       const idx = this.interceptors.indexOf(interceptor);
-      if (idx !== -1) this.interceptors.splice(idx, 1);
+      if (idx !== -1) this.interceptors = this.interceptors.toSpliced(idx, 1);
     };
   }
 

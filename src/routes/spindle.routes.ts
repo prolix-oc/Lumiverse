@@ -511,27 +511,17 @@ app.post("/:id/permissions", async (c) => {
         managerSvc.revokePermission(ext.identifier, perm);
       }
     })();
+    const allGranted = managerSvc.getGrantedPermissions(ext.identifier);
+
+    // Apply revocations in the same turn as the database update.
+    const effectiveGrants = new Set<string>(allGranted);
+    for (const perm of new Set([...revoke, ...grant])) {
+      lifecycle.notifyPermissionChanged(ext.id, perm, effectiveGrants.has(perm), allGranted);
+    }
     if (revoke.includes(NATIVE_RUNNER_PERMISSION)) await stopNativeRunnersForInstallation(ext.id, "Native runner permission revoked");
 
-    const updated = await managerSvc.getExtension(ext.id);
-    const allGranted = updated?.granted_permissions ?? [];
-
-    // Hot-apply permission changes to the running worker (no restart needed)
-    if (lifecycle.isRunning(ext.id)) {
-      if (grant.length > 0) {
-        for (const perm of grant) {
-          lifecycle.notifyPermissionChanged(ext.id, perm, true, allGranted);
-        }
-      }
-      if (revoke.length > 0) {
-        for (const perm of revoke) {
-          lifecycle.notifyPermissionChanged(ext.id, perm, false, allGranted);
-        }
-      }
-    }
-
     return c.json({
-      requested: updated?.permissions,
+      requested: ext.permissions,
       granted: allGranted,
     });
   } catch (err: any) {

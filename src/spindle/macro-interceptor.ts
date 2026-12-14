@@ -68,7 +68,7 @@ class MacroInterceptorChain {
 
     return () => {
       const idx = this.handlers.indexOf(handler);
-      if (idx !== -1) this.handlers.splice(idx, 1);
+      if (idx !== -1) this.handlers = this.handlers.toSpliced(idx, 1);
     };
   }
 

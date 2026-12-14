@@ -44,6 +44,7 @@ import { uuidv4, uuidv7 } from "../utils/uuid";
 import type { ImageReadBinaryMessage } from "./image-binary-contract";
 import type { CharacterGalleryWorkerMessage, ConnectionModelDTO, ConnectionModelsWorkerMessage } from "./gallery-models-contract";
 import type { ActivationPatternsMessage } from "./activation-patterns-contract";
+import type { CortexCacheWorkerMessage } from "./cortex-cache-contract";
 import { createOAuthState } from "./oauth-state";
 import * as spindleUploads from "./uploads";
 import { eventBus } from "../ws/bus";
@@ -363,7 +364,8 @@ type RuntimeWorkerToHost =
   | { type: 'runtime_state_write'; requestId: string; chatId: string; command: import('./runtime-state').RuntimeStateCommand; userId?: string; mutationId?: string }
   | { type: 'register_interceptor'; registrationId: string; priority?: number; match?: InterceptorMatchDTO; required?: boolean }
   | { type: 'intercept_result'; requestId: string; registrationId: string; messages: LlmMessageDTO[]; error: string; parameters?: Record<string, unknown>; breakdown?: InterceptorBreakdownEntryDTO[] }
-  | WorkerToHost
+  | Exclude<WorkerToHost, { type: CortexCacheWorkerMessage["type"] }>
+  | CortexCacheWorkerMessage
   | ImageGenNativeControlWorkerMessage
   | { type: "version_get_commit"; requestId: string }
   | { type: "version_get_branch"; requestId: string }
@@ -1002,7 +1004,11 @@ export class WorkerHost {
   private static readonly EVENT_REPLAY_TTL_MS = 30_000;
   private pendingRequests = new Map<
     string,
-    { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
+    {
+      resolve: (value: unknown) => void;
+      reject: (reason: unknown) => void;
+      onRevoke?: { permission: RuntimeSpindlePermission; settle: () => void };
+    }
   >();
   /**
    * AbortControllers for in-flight generation and assembly calls, keyed by the
@@ -1131,8 +1137,6 @@ export class WorkerHost {
       installedByUserId: this.installedByUserId,
       storageRootPath: () => this.getStorageRootPath(),
       post: (message) => this.postToWorker(message),
-      resolve: (requestId, result) => this.resolveRequest(requestId, result),
-      reject: (requestId, error) => this.rejectRequest(requestId, error),
     });
     this.nativeRunners = new WorkerHostNativeRunners({
       installationId: extensionId,
@@ -1226,6 +1230,11 @@ export class WorkerHost {
 
     const scoped = this.sharedRpcPermissionScopes.get(scopeId);
     return Boolean(scoped?.has(permission)) && managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
+  }
+
+  private hasInstallationPermission(permission: RuntimeSpindlePermission): boolean {
+    // Host dispatch uses the receiving installation's grants, independent of the caller's RPC context.
+    return sharedRpcPermissionScope.run(undefined, () => this.hasPermission(permission));
   }
 
   private getStorageRootPath(identifier: string = this.manifest.identifier): string {
@@ -1680,10 +1689,7 @@ export class WorkerHost {
    * no restart needed.
    */
   notifyPermissionChanged(permission: string, granted: boolean, allGranted: string[]): void {
-    if (!granted && ["screen_capture", "screen_recording", "generation"].includes(permission)) {
-      this.desktopCaptureApi.revoke();
-      for (const requestId of this.captureGenerationRequests) this.generationAbortControllers.get(requestId)?.abort();
-    }
+    if (!granted) this.revokePermission(permission);
     this.postToWorker({
       type: "permission_changed",
       extensionId: this.manifest.identifier,
@@ -1691,6 +1697,54 @@ export class WorkerHost {
       granted,
       allGranted,
     });
+  }
+
+  private revokePermission(permission: string): void {
+    switch (permission) {
+      case "interceptor":
+        if (this.interceptorRegistrationId !== null) this.handleUnregisterInterceptor(this.interceptorRegistrationId);
+        break;
+      case "context_handler":
+        this.contextHandlerUnregister?.();
+        this.contextHandlerUnregister = null;
+        break;
+      case "chat_mutation":
+        this.messageContentProcessorUnregister?.();
+        this.messageContentProcessorUnregister = null;
+        break;
+      case "macro_interceptor":
+        this.macroInterceptorUnregister?.();
+        this.macroInterceptorUnregister = null;
+        break;
+      case "generation":
+        this.worldInfoInterceptorUnregister?.();
+        this.worldInfoInterceptorUnregister = null;
+        break;
+      case "tools":
+        toolRegistry.unregisterByExtension(this.extensionId);
+        break;
+      case "app_manipulation":
+        this.presentationApi.clearThemeOverrides();
+        this.presentationApi.clearChatStyleModes();
+        break;
+    }
+
+    if (permission === "screen_capture" || permission === "screen_recording" || permission === "generation") {
+      this.desktopCaptureApi.revoke();
+      for (const requestId of this.captureGenerationRequests) this.generationAbortControllers.get(requestId)?.abort();
+    }
+    if (permission.startsWith("providers.")) {
+      for (const { key } of providerRegistry.getProviders()) {
+        if (key.installationId === this.extensionId && permission === `providers.${key.kind}.register`) {
+          providerRegistry.unregisterKey(key);
+        }
+      }
+    }
+    for (const [requestId, pending] of this.pendingRequests) {
+      if (pending.onRevoke?.permission !== permission) continue;
+      this.pendingRequests.delete(requestId);
+      pending.onRevoke.settle();
+    }
   }
 
   /**
@@ -1723,6 +1777,8 @@ export class WorkerHost {
     contextMessages?: LlmMessage[]
   ): Promise<string> {
     if (!userId) return Promise.reject(new Error("Extension tool invocation requires authenticated user context"));
+    const permissionError = () => new Error(`${PERMISSION_DENIED_PREFIX} tools — Tools permission not granted`);
+    if (!this.hasInstallationPermission("tools")) return Promise.reject(permissionError());
     const requestId = uuidv4();
 
     // Defensive strip: never trust authentication-shaped metadata from tool
@@ -1743,31 +1799,32 @@ export class WorkerHost {
       })
     );
 
-    this.postToWorker({
-      type: "tool_invocation",
-      requestId,
-      toolName,
-      args: sanitizedArgs,
-      userId,
-      ...(councilMember ? { councilMember } : {}),
-      ...(contextMessagesDTO ? { contextMessages: contextMessagesDTO } : {}),
-    });
-
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pendingRequests.delete(requestId);
         reject(new Error(`Tool invocation '${toolName}' timed out`));
       }, timeoutMs);
 
+      const rejectInvocation = (reason: unknown) => {
+        clearTimeout(timeout);
+        reject(reason);
+      };
       this.pendingRequests.set(requestId, {
         resolve: (value) => {
           clearTimeout(timeout);
           resolve(String(value ?? ""));
         },
-        reject: (reason) => {
-          clearTimeout(timeout);
-          reject(reason);
-        },
+        reject: rejectInvocation,
+        onRevoke: { permission: "tools", settle: () => rejectInvocation(permissionError()) },
+      });
+      this.postToWorker({
+        type: "tool_invocation",
+        requestId,
+        toolName,
+        args: sanitizedArgs,
+        userId,
+        ...(councilMember ? { councilMember } : {}),
+        ...(contextMessagesDTO ? { contextMessages: contextMessagesDTO } : {}),
       });
     });
   }
@@ -2276,16 +2333,16 @@ export class WorkerHost {
         this.memoryApi.handleMemoriesQueryLinked(msg.requestId, msg.chatId, msg.queryText, msg.userId);
         break;
       case "memories_get_cached":
-        this.memoryApi.handleMemoriesGetCached(msg.requestId, msg.chatId);
+        this.memoryApi.handleMemoriesGetCached(msg.requestId, msg.chatId, msg.userId);
         break;
       case "memories_get_cached_linked":
-        this.memoryApi.handleMemoriesGetCachedLinked(msg.requestId, msg.chatId);
+        this.memoryApi.handleMemoriesGetCachedLinked(msg.requestId, msg.chatId, msg.userId);
         break;
       case "memories_invalidate_cache":
-        this.memoryApi.handleMemoriesInvalidateCache(msg.requestId, msg.chatId);
+        this.memoryApi.handleMemoriesInvalidateCache(msg.requestId, msg.chatId, msg.userId);
         break;
       case "memories_invalidate_linked_cache":
-        this.memoryApi.handleMemoriesInvalidateLinkedCache(msg.requestId, msg.chatId);
+        this.memoryApi.handleMemoriesInvalidateLinkedCache(msg.requestId, msg.chatId, msg.userId);
         break;
       case "memories_entities_list":
         this.memoryApi.handleMemoriesEntitiesList(msg.requestId, msg.chatId, msg.activeOnly, msg.limit, msg.userId);
@@ -2938,8 +2995,17 @@ export class WorkerHost {
     EventType.STREAM_TOKEN_RECEIVED,
   ]);
 
+  private eventPermission(event: EventType): RuntimeSpindlePermission | undefined {
+    if (WorkerHost.GENERATION_EVENTS.has(event)) return "generation";
+    if (event === EventType.REGEX_SCRIPT_CHANGED || event === EventType.REGEX_SCRIPT_DELETED) return "regex_scripts";
+  }
+
+  private canReceiveEvent(permission: RuntimeSpindlePermission | undefined): boolean {
+    return !permission || this.hasInstallationPermission(permission);
+  }
+
   private handleSubscribeEvent(event: string): void {
-    const eventType = (EventType as any)[event];
+    const eventType = EventType[event as keyof typeof EventType];
     if (!eventType) {
       console.warn(
         `[Spindle:${this.manifest.identifier}] Unknown event: ${event}`
@@ -2947,17 +3013,14 @@ export class WorkerHost {
       return;
     }
 
-    // Generation lifecycle/streaming events require the generation permission
-    if (
-      WorkerHost.GENERATION_EVENTS.has(eventType) &&
-      !this.hasPermission("generation")
-    ) {
+    const permission = this.eventPermission(eventType);
+    if (permission && !this.hasPermission(permission)) {
       console.warn(
-        `[Spindle:${this.manifest.identifier}] Generation permission required for event: ${event}`
+        `[Spindle:${this.manifest.identifier}] ${permission} permission required for event: ${event}`
       );
       this.postToWorker({
         type: "permission_denied",
-        permission: "generation",
+        permission,
         operation: `subscribe_event:${event}`,
       });
       return;
@@ -2971,9 +3034,8 @@ export class WorkerHost {
 
     const scopedUserId = this.getScopedUserId();
     const unsub = eventBus.on(eventType, (msg) => {
-      if (scopedUserId && msg.userId !== scopedUserId) {
-        return;
-      }
+      if (scopedUserId && msg.userId !== scopedUserId) return;
+      if (!this.canReceiveEvent(permission)) return;
       if (eventType === EventType.SPINDLE_PERMISSION_CHANGED) {
         const payload = (msg.payload ?? {}) as { extensionId?: string; identifier?: string };
         if (payload.extensionId !== this.extensionId && payload.identifier !== this.manifest.identifier) {
@@ -3014,6 +3076,7 @@ export class WorkerHost {
    * until handleSubscribeEvent lands.
    */
   queueEventReplay(event: string, payload: unknown, userId: string): void {
+    if (!this.canReceiveEvent(this.eventPermission(EventType[event as keyof typeof EventType]))) return;
     if (this.eventUnsubscribers.has(event)) {
       const scopedUserId = this.getScopedUserId();
       if (scopedUserId && userId !== scopedUserId) return;
@@ -3220,7 +3283,7 @@ export class WorkerHost {
 
     this.interceptorUnregister?.();
     this.interceptorRegistrationId = registrationId;
-    this.interceptorUnregister = interceptorPipeline.register({
+    const unregister = interceptorPipeline.register({
       extensionId: this.extensionId,
       extensionName: this.manifest.name || this.manifest.identifier,
       userId: scopedUserId,
@@ -3230,6 +3293,7 @@ export class WorkerHost {
       resolveTimeoutMs,
       required,
       handler: async (messages, context, signal) => {
+        if (this.interceptorUnregister !== unregister || !this.hasInstallationPermission("interceptor")) return { messages };
         signal?.throwIfAborted();
         const requestId = uuidv4();
 
@@ -3268,6 +3332,13 @@ export class WorkerHost {
           this.pendingRequests.set(requestId, {
             resolve: (val) => resolve(val as InterceptorResult),
             reject,
+            onRevoke: {
+              permission: "interceptor",
+              settle: () => {
+                resolve({ messages });
+                this.postToWorker({ type: "intercept_abort", requestId, registrationId, reason: "Interceptor permission revoked" });
+              },
+            },
           });
           signal?.addEventListener('abort', abort, { once: true });
           if (signal?.aborted) { abort(); return; }
@@ -3286,6 +3357,7 @@ export class WorkerHost {
         });
       },
     });
+    this.interceptorUnregister = unregister;
   }
 
   private handleUnregisterInterceptor(registrationId: string): void {
@@ -4818,7 +4890,7 @@ export class WorkerHost {
       : 10_000;
 
     this.contextHandlerUnregister?.();
-    this.contextHandlerUnregister = contextHandlerChain.register({
+    const unregister = contextHandlerChain.register({
       extensionId: this.extensionId,
       extensionName: this.manifest.name || this.manifest.identifier,
       userId: this.getScopedUserId(),
@@ -4826,6 +4898,7 @@ export class WorkerHost {
       timeoutMs: budgetMs,
       required,
       handler: async (context, signal) => {
+        if (this.contextHandlerUnregister !== unregister || !this.hasInstallationPermission("context_handler")) return context;
         const requestId = uuidv4();
         signal?.throwIfAborted();
         return new Promise((resolve, reject) => {
@@ -4837,14 +4910,22 @@ export class WorkerHost {
             this.postToWorker({ type: 'context_handler_abort', requestId, reason: error instanceof Error ? error.message : String(error) });
           };
           signal?.addEventListener('abort', abort, { once: true });
+          const finish = (value: unknown) => {
+            signal?.removeEventListener('abort', abort);
+            resolve(value);
+          };
           this.pendingRequests.set(requestId, {
-            resolve: (val) => {
-              signal?.removeEventListener('abort', abort);
-              resolve(val);
-            },
+            resolve: finish,
             reject: (err) => {
               signal?.removeEventListener('abort', abort);
               reject(err);
+            },
+            onRevoke: {
+              permission: "context_handler",
+              settle: () => {
+                finish(context);
+                this.postToWorker({ type: "context_handler_abort", requestId, reason: "Context handler permission revoked" });
+              },
             },
           });
           if (signal?.aborted) { abort(); return; }
@@ -4852,6 +4933,7 @@ export class WorkerHost {
         });
       },
     });
+    this.contextHandlerUnregister = unregister;
   }
 
   // ─── Message content processor ───────────────────────────────────────
@@ -4870,20 +4952,14 @@ export class WorkerHost {
     }
 
     this.messageContentProcessorUnregister?.();
-    this.messageContentProcessorUnregister = messageContentProcessorChain.register({
+    const unregister = messageContentProcessorChain.register({
       extensionId: this.extensionId,
       extensionName: this.manifest.name || this.manifest.identifier,
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: MessageContentProcessorCtx) => {
+        if (this.messageContentProcessorUnregister !== unregister || !this.hasInstallationPermission("chat_mutation")) return;
         const requestId = uuidv4();
-
-        this.postToWorker({
-          type: "message_content_processor_request",
-          requestId,
-          ctx,
-        });
-
         return new Promise<MessageContentProcessorResult | void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
@@ -4894,19 +4970,23 @@ export class WorkerHost {
             );
           }, 10_000);
 
+          const finish = (value?: unknown) => {
+            clearTimeout(timeout);
+            resolve(value as MessageContentProcessorResult | undefined);
+          };
           this.pendingRequests.set(requestId, {
-            resolve: (val) => {
-              clearTimeout(timeout);
-              resolve(val as MessageContentProcessorResult | undefined);
-            },
+            resolve: finish,
             reject: (err) => {
               clearTimeout(timeout);
               reject(err);
             },
+            onRevoke: { permission: "chat_mutation", settle: finish },
           });
+          this.postToWorker({ type: "message_content_processor_request", requestId, ctx });
         });
       },
     });
+    this.messageContentProcessorUnregister = unregister;
   }
 
   private handleRegisterMacroInterceptor(priority?: number, handlesOwnedSources?: boolean): void {
@@ -4923,13 +5003,14 @@ export class WorkerHost {
     }
 
     this.macroInterceptorUnregister?.();
-    this.macroInterceptorUnregister = macroInterceptorChain.register({
+    const unregister = macroInterceptorChain.register({
       extensionId: this.extensionId,
       extensionIdentifier: this.manifest.identifier,
       handlesOwnedSources: handlesOwnedSources === true,
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: MacroInterceptorCtx) => {
+        if (this.macroInterceptorUnregister !== unregister || !this.hasInstallationPermission("macro_interceptor")) return;
         const requestId = uuidv4();
 
         return new Promise<MacroInterceptorResult | void>((resolve, reject) => {
@@ -4945,15 +5026,17 @@ export class WorkerHost {
             }
           }, 10_000);
 
+          const finish = (value?: unknown) => {
+            clearTimeout(timeout);
+            resolve(value as MacroInterceptorResult | undefined);
+          };
           this.pendingRequests.set(requestId, {
-            resolve: (val) => {
-              clearTimeout(timeout);
-              resolve(val as MacroInterceptorResult | undefined);
-            },
+            resolve: finish,
             reject: (err) => {
               clearTimeout(timeout);
               reject(err);
             },
+            onRevoke: { permission: "macro_interceptor", settle: finish },
           });
 
           this.postToWorker({
@@ -4964,6 +5047,7 @@ export class WorkerHost {
         });
       },
     });
+    this.macroInterceptorUnregister = unregister;
   }
 
   private handleRegisterWorldInfoInterceptor(priority?: number): void {
@@ -4980,19 +5064,13 @@ export class WorkerHost {
     }
 
     this.worldInfoInterceptorUnregister?.();
-    this.worldInfoInterceptorUnregister = worldInfoInterceptorChain.register({
+    const unregister = worldInfoInterceptorChain.register({
       extensionId: this.extensionId,
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: WorldInfoInterceptorCtxDTO) => {
+        if (this.worldInfoInterceptorUnregister !== unregister || !this.hasInstallationPermission("generation")) return;
         const requestId = uuidv4();
-
-        this.postToWorker({
-          type: "world_info_interceptor_request",
-          requestId,
-          ctx,
-        });
-
         return new Promise<WorldInfoInterceptorResultDTO | void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
@@ -5002,19 +5080,23 @@ export class WorkerHost {
             resolve(undefined);
           }, 10_000);
 
+          const finish = (value?: unknown) => {
+            clearTimeout(timeout);
+            resolve(value as WorldInfoInterceptorResultDTO | undefined);
+          };
           this.pendingRequests.set(requestId, {
-            resolve: (val) => {
-              clearTimeout(timeout);
-              resolve(val as WorldInfoInterceptorResultDTO | undefined);
-            },
+            resolve: finish,
             reject: (err) => {
               clearTimeout(timeout);
               reject(err);
             },
+            onRevoke: { permission: "generation", settle: finish },
           });
+          this.postToWorker({ type: "world_info_interceptor_request", requestId, ctx });
         });
       },
     });
+    this.worldInfoInterceptorUnregister = unregister;
   }
 
   // ─── Characters (gated: "characters") ──────────────────────────────

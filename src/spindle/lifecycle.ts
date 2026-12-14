@@ -5,6 +5,7 @@ import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 
 const runningExtensions = new Map<string, WorkerHost>();
+const startingExtensions = new Map<string, WorkerHost>();
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -64,8 +65,8 @@ export async function stopAllExtensions(): Promise<void> {
 }
 
 export async function startExtension(id: string): Promise<void> {
-  if (runningExtensions.has(id)) {
-    console.warn(`[Spindle] Extension ${id} is already running`);
+  if (runningExtensions.has(id) || startingExtensions.has(id)) {
+    console.warn(`[Spindle] Extension ${id} is already running or starting`);
     return;
   }
 
@@ -80,9 +81,15 @@ export async function startExtension(id: string): Promise<void> {
     const freshExt = (await managerSvc.getExtension(id)) ?? ext;
     const manifest = await managerSvc.getManifest(freshExt.identifier);
     await managerSvc.assertSafeFrontendBundles(freshExt.identifier, manifest);
+    if (runningExtensions.has(id) || startingExtensions.has(id)) return;
     const host = new WorkerHost(freshExt.id, manifest, freshExt);
-    await host.start();
-    runningExtensions.set(id, host);
+    startingExtensions.set(id, host);
+    try {
+      await host.start();
+      runningExtensions.set(id, host);
+    } finally {
+      startingExtensions.delete(id);
+    }
 
     // CHAT_SWITCHED is one-shot, so an extension started while a chat is open
     // (enable, restart) never learns about it until refresh. Replay each
@@ -148,10 +155,10 @@ export function notifyPermissionChanged(
   granted: boolean,
   allGranted: string[]
 ): void {
-  const host = runningExtensions.get(id);
-  if (host) {
-    host.notifyPermissionChanged(permission, granted, allGranted);
-  }
+  // Workers can register capabilities during module initialization, before they report ready.
+  const host = runningExtensions.get(id) ?? startingExtensions.get(id);
+  if (!host) return;
+  host.notifyPermissionChanged(permission, granted, allGranted);
 
   // Broadcast on the EventBus so frontend modules can react in real-time.
   // The extensionId lets each frontend scope the event to itself.
