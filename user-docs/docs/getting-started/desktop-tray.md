@@ -67,7 +67,9 @@ Connection…**. This resizable window scrolls on smaller or scaled displays.
 **Start Local Server at Launch** controls automatic startup. **Launch at Login**
 registers the desktop app as a login item. Quitting stops only the server
 processes Desktop owns. Closing the integrated browser closes its floating
-widgets, while the tray stays available.
+widgets, while the tray stays available. Opening Lumiverse Desktop again
+brings up the integrated browser in the running app without restarting the
+local server.
 
 ### Connect to a remote instance
 
@@ -134,8 +136,10 @@ are disabled while a remote instance is selected.
 ## Menu and updates
 
 - **Start Server / Stop Server** controls Desktop's local server.
-- **Browser** opens, closes or reloads the integrated browser, opens the system
-  browser, changes the connection and manages desktop authorization.
+- **Browser** has separate controls to open, reload and close the integrated
+  browser. **Reload Integrated Browser** refreshes the current page and brings
+  its window forward. The menu also opens the system browser, changes the
+  connection and manages desktop authorization.
 - **Serving Stats** reports the port, PID, uptime, branch and version when allowed.
 - **Serving Stats → Allow Remote Access** lets other devices connect directly
   to the built-in server. Changing it restarts a running server; a stopped

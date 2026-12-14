@@ -403,9 +403,14 @@ describe("push presence suppression", () => {
 
     const rejected = await app.request("/desktop-notifications/ticket", {
       method: "POST",
-      headers: { authorization: "Bearer lvd_invalid" },
+      headers: { authorization: `Bearer ${enrollment.credential}` },
     });
     expect(rejected.status).toBe(401);
+    expect(await rejected.json()).toMatchObject({ code: "INVALID_DESKTOP_NOTIFICATION_CREDENTIAL" });
+
+    const missing = await app.request("/desktop-notifications/ticket", { method: "POST" });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toMatchObject({ code: "DESKTOP_NOTIFICATION_CREDENTIAL_REQUIRED" });
   });
 
   test("limits desktop media credentials to supported user-owned image paths", async () => {

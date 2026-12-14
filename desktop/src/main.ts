@@ -89,6 +89,7 @@ let desktopShellNoticeShown = false;
 let instanceConnection: InstanceConnection = LOCAL_INSTANCE_CONNECTION;
 let remoteSnapshot: RemoteInstanceSnapshot | null = null;
 let openIntegratedBrowserWhenReady = false;
+let browserOperation = Promise.resolve();
 let bundledNetworkAccess: BundledNetworkAccess | null = null;
 let changingNetworkAccess = false;
 let networkAccessRequest = 0;
@@ -157,6 +158,7 @@ let systemAudioItem: CheckMenuItem;
 let trayIcon: TrayIcon;
 let loginItem: CheckMenuItem;
 let openIntegratedBrowserItem: MenuItem;
+let closeIntegratedBrowserItem: MenuItem;
 let openDefaultBrowserItem: MenuItem;
 let reloadIntegratedBrowserItem: MenuItem;
 let remoteAuthItem: MenuItem;
@@ -252,16 +254,40 @@ function formatElapsed(elapsedMs: number | null | undefined): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-async function updateFrontendMenuText(): Promise<void> {
+async function updateFrontendMenu(): Promise<void> {
   const running = serverState === "running" || externalRunning;
   const frontendAvailable = running || isRemoteMode();
-  const visible = await invoke<boolean>("frontend_visible").catch(() => false);
   const exists = await invoke<boolean>("frontend_exists").catch(() => false);
 
-  await openIntegratedBrowserItem.setText(visible ? "Close Integrated Browser" : "Open Integrated Browser");
-  await openIntegratedBrowserItem.setEnabled(frontendAvailable);
+  await openIntegratedBrowserItem.setEnabled(frontendAvailable || exists);
+  await closeIntegratedBrowserItem.setEnabled(exists);
   await openDefaultBrowserItem.setEnabled(frontendAvailable);
-  await reloadIntegratedBrowserItem.setEnabled(frontendAvailable && exists);
+  await reloadIntegratedBrowserItem.setEnabled(exists);
+}
+
+// Window creation is asynchronous on Windows. Keep repeated activation and
+// tray actions from trying to create or tear down the same window together.
+function operateBrowser(operation: () => Promise<void>): Promise<void> {
+  const task = browserOperation.then(operation);
+  browserOperation = task.catch(() => {});
+  return task;
+}
+
+function showIntegratedBrowser(customUrl = remoteFrontendUrl()): Promise<void> {
+  const target = { port, customUrl };
+  return operateBrowser(() => invoke("show_frontend", target));
+}
+
+async function activateDesktop(): Promise<void> {
+  if (!(await invoke<boolean>("take_desktop_activation"))) return;
+  if (!settings.instanceConnectionConfigured) {
+    await operateBrowser(() => invoke("show_frontend_url_settings"));
+  } else if (!isRemoteMode() && serverState === "starting") {
+    openIntegratedBrowserWhenReady = true;
+  } else {
+    await showIntegratedBrowser();
+  }
+  await updateFrontendMenu();
 }
 
 function frontendUrl(): string {
@@ -289,7 +315,7 @@ async function updateMenu(): Promise<void> {
     await startStopItem.setEnabled(!installingDesktopUpdate && (!transitioning || serverState === "starting"));
   }
 
-  await updateFrontendMenuText();
+  await updateFrontendMenu();
 
   await remoteAuthItem.setText(
     remoteSnapshot?.state === "connected" || remoteSnapshot?.state === "restricted"
@@ -474,7 +500,7 @@ async function startServer(reopenFrontend = true): Promise<void> {
     await refreshStatus();
     await detectExternalServer();
     if (externalRunning) {
-      if (reopenFrontend) await invoke("show_frontend", { port, customUrl: null });
+      if (reopenFrontend) await showIntegratedBrowser(null);
       await updateMenu();
       return;
     }
@@ -488,7 +514,7 @@ async function startServer(reopenFrontend = true): Promise<void> {
   await refreshStatus();
   if (openIntegratedBrowserWhenReady && lastStatus?.state === "running") {
     openIntegratedBrowserWhenReady = false;
-    await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+    await showIntegratedBrowser();
   }
   await updateMenu();
 }
@@ -1147,13 +1173,17 @@ async function buildTray(): Promise<void> {
     text: "Open Integrated Browser",
     enabled: false,
     action: action(async () => {
-      const visible = await invoke<boolean>("frontend_visible");
-      if (visible) {
-        await invoke("close_frontend");
-      } else {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
-      }
-      await updateFrontendMenuText();
+      await showIntegratedBrowser();
+      await updateFrontendMenu();
+    }),
+  });
+  closeIntegratedBrowserItem = await MenuItem.new({
+    text: "Close Integrated Browser",
+    enabled: false,
+    action: action(async () => {
+      openIntegratedBrowserWhenReady = false;
+      await operateBrowser(() => invoke("close_frontend"));
+      await updateFrontendMenu();
     }),
   });
 
@@ -1169,8 +1199,8 @@ async function buildTray(): Promise<void> {
     text: "Reload Integrated Browser",
     enabled: false,
     action: action(async () => {
-      await invoke("reload_frontend");
-      await updateFrontendMenuText();
+      await operateBrowser(() => invoke("reload_frontend"));
+      await updateFrontendMenu();
     }),
   });
 
@@ -1210,6 +1240,7 @@ async function buildTray(): Promise<void> {
     items: [
       openIntegratedBrowserItem,
       reloadIntegratedBrowserItem,
+      closeIntegratedBrowserItem,
       openDefaultBrowserItem,
       remoteAuthItem,
       remoteDisconnectItem,
@@ -1423,7 +1454,7 @@ async function applyInstanceConnection(selection: InstanceConnectionChange): Pro
       if (instanceConnection.mode !== "remote" || instanceConnection.origin !== selectedOrigin) return;
       if (remoteSnapshot?.state === "disconnected" || remoteSnapshot?.state === "reauth_required") await connectRemoteInstance();
       if (instanceConnection.mode === "remote" && instanceConnection.origin === selectedOrigin) {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+        await showIntegratedBrowser();
       }
     }).catch(async (error) => {
       await alert("Lumiverse", error instanceof Error ? error.message : String(error), true);
@@ -1461,11 +1492,11 @@ async function boot(): Promise<void> {
     void (async () => {
       if (payload === "desktop:toggle-window") {
         if (await invoke<boolean>("frontend_visible")) await (await WebviewWindow.getByLabel("frontend"))?.hide();
-        else await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+        else await showIntegratedBrowser();
       } else if (payload === "desktop:show-window") {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+        await showIntegratedBrowser();
       } else if (payload === "desktop:reload") {
-        await invoke("reload_frontend");
+        await operateBrowser(() => invoke("reload_frontend"));
       } else if (payload === "desktop:stop-capture") {
         await disableDesktopCapture();
       }
@@ -1542,9 +1573,13 @@ async function boot(): Promise<void> {
   client.onState = (state) => {
     serverState = state;
     if (state === "running" && openIntegratedBrowserWhenReady) {
-      openIntegratedBrowserWhenReady = false;
       void refreshStatus()
-        .then(() => invoke("show_frontend", { port, customUrl: remoteFrontendUrl() }))
+        .then(async () => {
+          if (!openIntegratedBrowserWhenReady) return;
+          openIntegratedBrowserWhenReady = false;
+          await showIntegratedBrowser();
+          await updateFrontendMenu();
+        })
         .catch((err) => alert("Lumiverse", err instanceof Error ? err.message : String(err), true));
     } else if (state === "stopped" || state === "crashed") {
       openIntegratedBrowserWhenReady = false;
@@ -1624,26 +1659,31 @@ async function boot(): Promise<void> {
     });
   }
   action(async () => {
-    await restoreDesktopSession(updateResume, {
-      remote: isRemoteMode(),
-      canStartServer: usesBundledServer() || Boolean(repoDir && bunPath),
-      autoStartServer: settings.autoStartServer,
-      connectionChosen: settings.instanceConnectionConfigured,
-    }, {
-      startServer,
-      detectExternalServer: async () => {
-        if (!usesBundledServer() && repoDir && bunPath) {
-          await ensureRunner();
-          await refreshStatus();
-        }
-        await detectExternalServer();
-      },
-      showFrontend: async () => {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
-      },
-      chooseConnection: async () => { await invoke("show_frontend_url_settings"); },
-    });
-    await updateMenu();
+    try {
+      await restoreDesktopSession(updateResume, {
+        remote: isRemoteMode(),
+        canStartServer: usesBundledServer() || Boolean(repoDir && bunPath),
+        autoStartServer: settings.autoStartServer,
+        connectionChosen: settings.instanceConnectionConfigured,
+      }, {
+        startServer,
+        detectExternalServer: async () => {
+          if (!usesBundledServer() && repoDir && bunPath) {
+            await ensureRunner();
+            await refreshStatus();
+          }
+          await detectExternalServer();
+        },
+        showFrontend: showIntegratedBrowser,
+        chooseConnection: async () => { await invoke("show_frontend_url_settings"); },
+      });
+      await updateMenu();
+    } finally {
+      const activate = action(activateDesktop);
+      await listen("desktop-activation-requested", activate);
+      // Also consume a request received before the tray finished restoring.
+      activate();
+    }
   })();
 
   setInterval(() => void tick(), POLL_INTERVAL_MS);

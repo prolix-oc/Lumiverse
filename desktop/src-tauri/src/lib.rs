@@ -1,8 +1,9 @@
 mod bundled_server;
 mod capture;
 mod data_folder;
-mod desktop_updates;
+mod desktop_activation;
 mod desktop_surface;
+mod desktop_updates;
 mod discord_rpc;
 mod external_launch;
 mod frontend;
@@ -11,8 +12,8 @@ mod keybindings;
 mod linux_runtime;
 mod linux_smoke;
 mod notifications;
-mod profile;
 mod process_tree;
+mod profile;
 #[cfg(test)]
 #[path = "../release_config.rs"]
 mod release_config;
@@ -150,16 +151,10 @@ fn handle_macos_menu_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::menu::MenuEvent,
 ) {
-    use tauri::Manager;
     match event.id().as_ref() {
         "frontend.reload" => {
-            if let Some(window) = app.get_webview_window("frontend") {
-                let _ = frontend::set_frontend_task_switcher_visible(app, &window, true);
-                let _ = app.show();
-                let _ = window.show();
-                let _ = window.set_focus();
-                frontend::emit_frontend_presence(app, &window);
-                let _ = window.reload();
+            if let Err(error) = frontend::reload_frontend_window(app) {
+                eprintln!("[desktop-window] could not reload the frontend: {error}");
             }
         }
         "frontend.hide" => {
@@ -198,6 +193,7 @@ pub fn run() {
     }
     let remote_state = remote_instance::RemoteInstanceState::for_identifier(&profile.identifier);
     let builder = tauri::Builder::default()
+        .plugin(desktop_activation::plugin())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(!cfg!(target_os = "linux"))
@@ -212,6 +208,7 @@ pub fn run() {
             None,
         ))
         .manage(runner::RunnerState::default())
+        .manage(desktop_activation::ActivationRequest::default())
         .manage(bundled_server::BundledServerState::default())
         .manage(desktop_updates::DesktopUpdatesState::default())
         .manage(runner::DesktopUpdateResumeState::default())
@@ -244,6 +241,7 @@ pub fn run() {
             keybindings::desktop_keybindings_global_permission,
             keybindings::desktop_keybindings_editing,
             profile::desktop_profile_info,
+            desktop_activation::take_desktop_activation,
             external_launch::open_external_url,
             external_launch::reveal_desktop_artifact,
             linux_runtime::linux_diagnostics,
@@ -374,8 +372,11 @@ pub fn run() {
         })
         .build(context)
         .expect("error while building Lumiverse")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Finder and the Dock can reactivate the existing process directly.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => desktop_activation::request_activation(app),
+            tauri::RunEvent::Exit => {
                 capture::shutdown(app);
                 // Cover native exit paths on every platform, including ones
                 // that never passed through the tray's JS quit handshake.
@@ -383,5 +384,6 @@ pub fn run() {
                 discord_rpc::shutdown(&tauri::Manager::state::<discord_rpc::DiscordRpcState>(app));
                 runner::force_stop(app);
             }
+            _ => {}
         });
 }

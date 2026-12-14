@@ -566,7 +566,7 @@ function useBrowserDesktopPushSubscription(enabled: boolean) {
     unsupportedReason: capability.reason,
     registrationStatus: capability.registrationStatus,
     registrationReason: capability.registrationReason,
-    isSubscribed,
+    isSubscribed: isSubscribed && (!desktop || nativeTransportStatus?.state !== 'not_enrolled'),
     permissionState,
     subscriptions,
     subscribe,

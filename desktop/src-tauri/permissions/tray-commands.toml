@@ -12,6 +12,7 @@ commands.allow = [
   "desktop_shell_sha",
   "take_desktop_update_resume",
   "desktop_startup_ready",
+  "take_desktop_activation",
   "show_linux_settings",
   "remote_authorization_cancel",
   "reveal_desktop_artifact",

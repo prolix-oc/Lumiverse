@@ -777,6 +777,9 @@ fn persist_bounds<R: tauri::Runtime>(
     state: &FrontendState,
     window: &tauri::WebviewWindow<R>,
 ) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
     if let (Ok(pos), Ok(size)) = (window.inner_position(), window.inner_size()) {
         let bounds = (pos.x, pos.y, size.width, size.height);
         *state.bounds.lock().unwrap() = Some(bounds);
@@ -786,7 +789,7 @@ fn persist_bounds<R: tauri::Runtime>(
 
 /// Give the visible frontend its normal task-switcher presence, without
 /// making the always-running tray host appear as a separate desktop app.
-pub fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
+fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     visible: bool,
@@ -800,6 +803,22 @@ pub fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
     window
         .set_skip_taskbar(!visible)
         .map_err(|error| error.to_string())
+}
+
+fn reveal_frontend_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &WebviewWindow<R>,
+) -> Result<(), String> {
+    set_frontend_task_switcher_visible(app, window, true)?;
+    #[cfg(target_os = "macos")]
+    app.show().map_err(|error| error.to_string())?;
+    if window.is_minimized().map_err(|error| error.to_string())? {
+        window.unminimize().map_err(|error| error.to_string())?;
+    }
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())?;
+    emit_frontend_presence(app, window);
+    Ok(())
 }
 
 pub fn hide_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) {
@@ -874,13 +893,7 @@ pub fn show_frontend(
         if target_changed {
             window.navigate(url).map_err(|e| e.to_string())?;
         }
-        set_frontend_task_switcher_visible(&app, &window, true)?;
-        #[cfg(target_os = "macos")]
-        app.show().map_err(|e| e.to_string())?;
-        window.show().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
-        emit_frontend_presence(&app, &window);
-        return Ok(());
+        return reveal_frontend_window(&app, &window);
     }
 
     let mut startup_appearance = load_frontend_startup_appearance(&app);
@@ -1125,21 +1138,20 @@ pub fn close_frontend(
     }
 }
 
-/// Reload the current frontend URL, bringing a hidden frontend back first.
+/// Reload the current frontend URL and bring its window forward.
 /// This preserves the user's route (and its query/hash) while reconnecting to
 /// a restarted server or refreshing frontend assets.
 #[tauri::command]
 pub fn reload_frontend(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window(FRONTEND_LABEL)
-        .ok_or("Frontend is not open")?;
-    set_frontend_task_switcher_visible(&app, &window, true)?;
-    #[cfg(target_os = "macos")]
-    app.show().map_err(|e| e.to_string())?;
-    window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())?;
-    emit_frontend_presence(&app, &window);
-    window.reload().map_err(|e| e.to_string())
+    reload_frontend_window(&app)
+}
+
+pub fn reload_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(FRONTEND_LABEL) {
+        window.reload().map_err(|error| error.to_string())?;
+        reveal_frontend_window(app, &window)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
