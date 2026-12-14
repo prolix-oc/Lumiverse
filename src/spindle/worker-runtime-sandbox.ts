@@ -161,7 +161,7 @@ function blockedFetch(): never {
 }
 
 /** Network requests must go through the host's permission-gated safeFetch path. */
-export function blockNativeFetch(): void {
+function blockNativeFetch(): void {
   Object.defineProperty(globalThis, "fetch", {
     value: blockedFetch,
     writable: false,

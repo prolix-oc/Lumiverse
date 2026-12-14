@@ -42,6 +42,20 @@ test("the platform's default transport delivers completion before process exit",
   expect(events).toEqual([{ type: "ready" }, { type: "message", payload: { answer: 42 } }, { type: "complete" }]);
 });
 
+const backendTransports: ("ipc" | "stdio")[] = process.platform === "win32" ? ["stdio"] : ["ipc", "stdio"];
+
+test.each(backendTransports)("backend process initializes the sandbox before importing its entry over %s", async (transport) => {
+  const { events, exitCode } = await runBackend(`
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "eval");
+    if (descriptor?.writable !== false || descriptor.configurable !== false) {
+      throw new Error("Sandbox guard was missing at module load");
+    }
+    export default ctx => ctx.complete();
+  `, undefined, transport);
+  expect(events).toEqual([{ type: "complete" }]);
+  expect(exitCode).toBe(0);
+});
+
 test("extension pipes drain large binary replies and preserve metadata before exit", async () => {
   const payload = { bytes: new Uint8Array(512 * 1024).fill(37), deleted: undefined, integer: 23n };
   const { events, exitCode } = await runBackend("export default ctx => { console.log('extension diagnostic'); ctx.send(ctx.payload); ctx.complete(); };", payload, "stdio");
