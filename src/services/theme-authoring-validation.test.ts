@@ -86,7 +86,7 @@ test('accepts a complete liquid glass material on a theme', () => {
           rimStrength: 0.8,
           warp: true,
         },
-      },
+      } as never,
     },
     state,
     'merge',
@@ -112,7 +112,7 @@ test.each([
 ])('rejects an invalid liquid glass material (%s)', (_label, controls) => {
   expect(() =>
     prepareThemeDraft(
-      { name: 'Liquid', theme: { ...liquidTheme, liquidGlassControls: controls as never } },
+      { name: 'Liquid', theme: { ...liquidTheme, liquidGlassControls: controls } as never },
       state,
       'merge',
     ),
@@ -124,7 +124,7 @@ test('normalizeTheme clamps liquid glass values and drops unknown fields', () =>
     ...liquidTheme,
     liquidGlassControls: { tintOpacity: 4, refraction: -1, cornerRadius: 0.3, extra: 1 },
   });
-  expect(normalized?.liquidGlassControls).toEqual({
+  expect((normalized as unknown as { liquidGlassControls?: unknown } | null)?.liquidGlassControls).toEqual({
     tintOpacity: 1,
     refraction: 0,
     cornerRadius: 0.3,
