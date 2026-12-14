@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { prepareThemeDraft } from './theme-authoring-validation';
-import { DEFAULT_THEME } from '../utils/theme-config';
+import { DEFAULT_THEME, normalizeTheme } from '../utils/theme-config';
 import type { SpindleThemeState } from 'lumiverse-spindle-types';
 
 const state: SpindleThemeState = {
@@ -57,4 +57,99 @@ test('bounded component drafts still validate and preserve omitted components', 
   );
   expect(prepared.components.Existing).toEqual(current.components.Existing);
   expect(prepared.components.New).toEqual({ css: '.root{color:blue}', tsx: '', enabled: true });
+});
+
+const liquidTheme = {
+  id: 'liquid',
+  name: 'Liquid',
+  mode: 'dark' as const,
+  accent: { h: 263, s: 55, l: 65 },
+  radiusScale: 1,
+  enableGlass: true,
+  fontScale: 1,
+  liquidGlass: true,
+};
+
+test('accepts a complete liquid glass material on a theme', () => {
+  const prepared = prepareThemeDraft(
+    {
+      name: 'Liquid',
+      theme: {
+        ...liquidTheme,
+        liquidGlassControls: {
+          edgeIntensity: 0.02,
+          tintOpacity: 0.4,
+          refraction: 1.5,
+          cornerRadius: 0.3,
+          saturation: 1.6,
+          specularStrength: 1.2,
+          rimStrength: 0.8,
+          warp: true,
+        },
+      },
+    },
+    state,
+    'merge',
+  );
+  expect((prepared.theme as unknown as { liquidGlassControls?: unknown })?.liquidGlassControls).toEqual({
+    edgeIntensity: 0.02,
+    tintOpacity: 0.4,
+    refraction: 1.5,
+    cornerRadius: 0.3,
+    saturation: 1.6,
+    specularStrength: 1.2,
+    rimStrength: 0.8,
+    warp: true,
+  });
+});
+
+test.each([
+  ['unknown key', { nope: 1 }],
+  ['out of range', { edgeIntensity: 4 }],
+  ['wrong type', { tintOpacity: 'lots' }],
+  ['non-boolean warp', { warp: 1 }],
+  ['not an object', 42],
+])('rejects an invalid liquid glass material (%s)', (_label, controls) => {
+  expect(() =>
+    prepareThemeDraft(
+      { name: 'Liquid', theme: { ...liquidTheme, liquidGlassControls: controls as never } },
+      state,
+      'merge',
+    ),
+  ).toThrow('INVALID_THEME_DRAFT');
+});
+
+test('normalizeTheme clamps liquid glass values and drops unknown fields', () => {
+  const normalized = normalizeTheme({
+    ...liquidTheme,
+    liquidGlassControls: { tintOpacity: 4, refraction: -1, cornerRadius: 0.3, extra: 1 },
+  });
+  expect(normalized?.liquidGlassControls).toEqual({
+    tintOpacity: 1,
+    refraction: 0,
+    cornerRadius: 0.3,
+    warp: false,
+  });
+});
+
+test('carries the floating chat toolbar toggle through validation and normalization', () => {
+  const prepared = prepareThemeDraft(
+    { name: 'Liquid', theme: { ...liquidTheme, floatingChatToolbar: false } as never },
+    state,
+    'merge',
+  );
+  expect((prepared.theme as unknown as { floatingChatToolbar?: unknown })?.floatingChatToolbar).toBe(
+    false,
+  );
+  expect(() =>
+    prepareThemeDraft(
+      { name: 'Liquid', theme: { ...liquidTheme, floatingChatToolbar: 'off' } as never },
+      state,
+      'merge',
+    ),
+  ).toThrow('INVALID_THEME_DRAFT');
+  const normalized = normalizeTheme({ ...liquidTheme, floatingChatToolbar: 'off' });
+  expect(
+    (normalized as unknown as { floatingChatToolbar?: unknown } | null)?.floatingChatToolbar,
+  ).toBeUndefined();
 });
