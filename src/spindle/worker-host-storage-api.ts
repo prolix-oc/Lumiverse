@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -25,6 +26,8 @@ import {
 } from "../services/secrets.service";
 
 const EPHEMERAL_MAX_FILES = 250;
+const EPHEMERAL_DIRECTORY = ".ephemeral";
+const EPHEMERAL_CONTROL_FILES = new Set([".index.json", ".reservations.json"]);
 const ENCLAVE_KEY_PATTERN = /^[a-zA-Z0-9_\-.]{1,128}$/;
 const ENCLAVE_MAX_VALUE_BYTES = 64 * 1024;
 
@@ -36,6 +39,29 @@ type Reservation = {
   expiresAt: string;
   reason?: string;
 };
+
+type EphemeralMetadata = { createdAt: string; expiresAt?: string; sizeBytes: number };
+type EphemeralIndex = Record<string, EphemeralMetadata>;
+
+function isExpired(metadata: EphemeralMetadata | undefined, now: number): boolean {
+  return typeof metadata?.expiresAt === "string" && Date.parse(metadata.expiresAt) <= now;
+}
+
+function pathComponentIdentity(component: string): string {
+  // Win32 aliases trailing dots, spaces, and the default data stream.
+  const name = process.platform === "win32"
+    ? (component.split(":", 1)[0] ?? "").replace(/[. ]+$/, "")
+    : component;
+  return name.normalize("NFC").toLowerCase();
+}
+
+function firstPathComponent(path: string): string {
+  return pathComponentIdentity(path.split(sep, 1)[0] ?? "");
+}
+
+function indexPathIdentity(path: string): string {
+  return path.split("/").map(pathComponentIdentity).join("/");
+}
 
 export type WorkerHostStorageApiOptions = {
   identifier: string;
@@ -123,7 +149,22 @@ export class WorkerHostStorageApi {
   }
 
   private resolveStoragePath(requestedPath: string): string {
-    return this.resolveWithin(this.getStorageRootPath(), requestedPath);
+    return this.resolvePersistentPath(this.getStorageRootPath(), requestedPath);
+  }
+
+  private resolvePersistentPath(base: string, path: string): string {
+    const target = this.resolveWithin(base, path);
+    if (firstPathComponent(relative(base, target)) === EPHEMERAL_DIRECTORY) {
+      throw new Error("Use spindle.ephemeral for ephemeral storage");
+    }
+    return target;
+  }
+
+  private listPersistentFiles(base: string, prefix?: string): string[] {
+    const directory = prefix ? this.resolvePersistentPath(base, prefix) : base;
+    const files = this.listFiles(directory);
+    return relative(base, directory) ? files
+      : files.filter((file) => firstPathComponent(file) !== EPHEMERAL_DIRECTORY);
   }
 
   private resolveWithin(basePath: string, requestedPath: string): string {
@@ -135,11 +176,10 @@ export class WorkerHostStorageApi {
     return target;
   }
 
-  private listFiles(searchDir: string, hiddenFiles = new Set<string>()): string[] {
+  private listFiles(searchDir: string): string[] {
     if (!existsSync(searchDir)) return [];
     return readdirSync(searchDir, { recursive: true })
       .map((entry) => (typeof entry === "string" ? entry : entry.toString()))
-      .filter((entry) => !hiddenFiles.has(entry))
       .filter((entry) => {
         try {
           return statSync(join(searchDir, entry)).isFile();
@@ -217,7 +257,7 @@ export class WorkerHostStorageApi {
 
   handleStorageList(requestId: string, prefix?: string): void {
     try {
-      this.respond(requestId, this.listFiles(prefix ? this.resolveStoragePath(prefix) : this.getStorageRootPath()));
+      this.respond(requestId, this.listPersistentFiles(this.getStorageRootPath(), prefix));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -259,7 +299,7 @@ export class WorkerHostStorageApi {
   private resolveUserStoragePath(requestedPath: string, userId: string): string {
     const base = getUserExtensionPath(userId, this.identifier);
     mkdirSync(base, { recursive: true });
-    return this.resolveWithin(base, requestedPath);
+    return this.resolvePersistentPath(base, requestedPath);
   }
 
   handleUserStorageRead(requestId: string, path: string, userId?: string): void {
@@ -312,7 +352,7 @@ export class WorkerHostStorageApi {
       const resolvedUserId = this.resolveUserId(userId);
       const base = getUserExtensionPath(resolvedUserId, this.identifier);
       mkdirSync(base, { recursive: true });
-      this.respond(requestId, this.listFiles(prefix ? this.resolveUserStoragePath(prefix, resolvedUserId) : base));
+      this.respond(requestId, this.listPersistentFiles(base, prefix));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -391,18 +431,31 @@ export class WorkerHostStorageApi {
     if (!this.options.hasPermission("ephemeral_storage")) {
       throw new Error(`${PERMISSION_DENIED_PREFIX} ephemeral_storage — Ephemeral storage permission not granted`);
     }
-    const base = resolve(this.getStorageRootPath(), ".ephemeral");
+    const base = resolve(this.getStorageRootPath(), EPHEMERAL_DIRECTORY);
     mkdirSync(base, { recursive: true });
     return base;
   }
 
   private resolveEphemeralPath(requestedPath: string): string {
-    return this.resolveWithin(this.getEphemeralBasePath(), requestedPath);
+    const base = this.getEphemeralBasePath();
+    const target = this.resolveWithin(base, requestedPath);
+    if (EPHEMERAL_CONTROL_FILES.has(firstPathComponent(relative(base, target)))) {
+      throw new Error("Path is reserved for ephemeral storage metadata");
+    }
+    return target;
+  }
+
+  private resolveReadableEphemeralFile(path: string): { fullPath: string; metadata: EphemeralMetadata | undefined } {
+    const fullPath = this.resolveEphemeralPath(path);
+    if (!existsSync(fullPath)) throw new Error("File not found");
+    const metadata = this.getEphemeralMetadata(this.readIndex(), fullPath, this.getEphemeralBasePath());
+    if (isExpired(metadata, Date.now())) throw new Error("File not found");
+    return { fullPath, metadata };
   }
 
   private getReservationsPath(identifier = this.identifier, storageRoot?: string): string {
     if (identifier === this.identifier && !storageRoot) this.getEphemeralBasePath();
-    const base = resolve(storageRoot ?? this.getStorageRootPath(identifier), ".ephemeral");
+    const base = resolve(storageRoot ?? this.getStorageRootPath(identifier), EPHEMERAL_DIRECTORY);
     mkdirSync(base, { recursive: true });
     return join(base, ".reservations.json");
   }
@@ -433,17 +486,40 @@ export class WorkerHostStorageApi {
 
   private getIndexPath(): string { return join(this.getEphemeralBasePath(), ".index.json"); }
 
-  private readIndex(): Record<string, { createdAt: string; expiresAt?: string; sizeBytes: number }> {
+  private readIndex(): EphemeralIndex {
+    const index: EphemeralIndex = Object.create(null);
     const path = this.getIndexPath();
-    if (!existsSync(path)) return {};
-    try { return JSON.parse(readFileSync(path, "utf-8")); } catch { return {}; }
+    if (!existsSync(path)) return index;
+    try {
+      const stored = JSON.parse(readFileSync(path, "utf-8"));
+      if (stored && typeof stored === "object" && !Array.isArray(stored)) Object.assign(index, stored);
+    } catch { /* Treat an unreadable index as empty. */ }
+    return index;
   }
 
-  private writeIndex(index: Record<string, { createdAt: string; expiresAt?: string; sizeBytes: number }>): void {
+  private writeIndex(index: EphemeralIndex): void {
     writeFileSync(this.getIndexPath(), JSON.stringify(index, null, 2), "utf-8");
   }
 
-  private pathKey(fullPath: string): string { return relative(this.getEphemeralBasePath(), fullPath).replaceAll("\\", "/"); }
+  private pathKey(fullPath: string, base = this.getEphemeralBasePath()): string {
+    return relative(base, fullPath).replaceAll("\\", "/");
+  }
+
+  private getEphemeralMetadata(index: EphemeralIndex, fullPath: string, base: string): EphemeralMetadata | undefined {
+    const key = this.pathKey(fullPath, base);
+    if (index[key]) return index[key];
+
+    // A differently spelled path can reach the same file on case-insensitive volumes.
+    const identity = indexPathIdentity(key);
+    let actualPath: string | undefined;
+    for (const [indexedPath, metadata] of Object.entries(index)) {
+      if (indexPathIdentity(indexedPath) !== identity) continue;
+      const candidate = this.resolveWithin(base, indexedPath);
+      if (existsSync(candidate) && realpathSync.native(candidate) === (actualPath ??= realpathSync.native(fullPath))) {
+        return metadata;
+      }
+    }
+  }
 
   private upsertIndex(pathKey: string, sizeBytes: number, ttlMs?: number): void {
     const index = this.readIndex();
@@ -477,7 +553,7 @@ export class WorkerHostStorageApi {
 
   private usageForExtension(extension: ExtensionInfo): { usedBytes: number; reservedBytes: number } {
     const storageRoot = managerSvc.getStoragePathForExtension(extension);
-    const base = resolve(storageRoot, ".ephemeral");
+    const base = resolve(storageRoot, EPHEMERAL_DIRECTORY);
     const hidden = new Set([join(base, ".index.json"), join(base, ".reservations.json")]);
     let usedBytes = 0;
     if (existsSync(base)) for (const entry of readdirSync(base, { recursive: true })) {
@@ -504,10 +580,10 @@ export class WorkerHostStorageApi {
   private clearExpiredEntries(): number {
     const base = this.getEphemeralBasePath();
     const index = this.readIndex();
+    const now = Date.now();
     let removed = 0;
     for (const [pathKey, metadata] of Object.entries(index)) {
-      const expiresAt = metadata.expiresAt ? Date.parse(metadata.expiresAt) : NaN;
-      if (!metadata.expiresAt || Number.isNaN(expiresAt) || expiresAt > Date.now()) continue;
+      if (!isExpired(metadata, now)) continue;
       const fullPath = this.resolveWithin(base, pathKey);
       if (existsSync(fullPath)) unlinkSync(fullPath);
       delete index[pathKey]; removed += 1;
@@ -542,8 +618,10 @@ export class WorkerHostStorageApi {
   }
 
   handleEphemeralRead(requestId: string, path: string): void {
-    try { const fullPath = this.resolveEphemeralPath(path); if (!existsSync(fullPath)) return this.fail(requestId, "File not found"); this.respond(requestId, readFileSync(fullPath, "utf-8")); }
-    catch (error) { this.fail(requestId, error); }
+    try {
+      const { fullPath } = this.resolveReadableEphemeralFile(path);
+      this.respond(requestId, readFileSync(fullPath, "utf-8"));
+    } catch (error) { this.fail(requestId, error); }
   }
 
   async handleEphemeralWrite(requestId: string, path: string, data: string, ttlMs?: number, reservationId?: string): Promise<void> {
@@ -556,8 +634,10 @@ export class WorkerHostStorageApi {
   }
 
   handleEphemeralReadBinary(requestId: string, path: string): void {
-    try { const fullPath = this.resolveEphemeralPath(path); if (!existsSync(fullPath)) return this.fail(requestId, "File not found"); this.respond(requestId, new Uint8Array(readFileSync(fullPath))); }
-    catch (error) { this.fail(requestId, error); }
+    try {
+      const { fullPath } = this.resolveReadableEphemeralFile(path);
+      this.respond(requestId, new Uint8Array(readFileSync(fullPath)));
+    } catch (error) { this.fail(requestId, error); }
   }
 
   async handleEphemeralWriteBinary(requestId: string, path: string, data: Uint8Array, ttlMs?: number, reservationId?: string): Promise<void> {
@@ -575,14 +655,24 @@ export class WorkerHostStorageApi {
   }
 
   handleEphemeralList(requestId: string, prefix?: string): void {
-    try { this.respond(requestId, this.listFiles(prefix ? this.resolveEphemeralPath(prefix) : this.getEphemeralBasePath(), new Set([".index.json", ".reservations.json"]))); }
-    catch (error) { this.fail(requestId, error); }
+    try {
+      const base = this.getEphemeralBasePath();
+      const directory = prefix ? this.resolveEphemeralPath(prefix) : base;
+      const index = this.readIndex();
+      const now = Date.now();
+      const files = this.listFiles(directory).filter((file) => {
+        const path = join(directory, file);
+        return !EPHEMERAL_CONTROL_FILES.has(firstPathComponent(relative(base, path)))
+          && !isExpired(this.getEphemeralMetadata(index, path, base), now);
+      });
+      this.respond(requestId, files);
+    } catch (error) { this.fail(requestId, error); }
   }
 
   handleEphemeralStat(requestId: string, path: string): void {
     try {
-      const fullPath = this.resolveEphemeralPath(path); if (!existsSync(fullPath)) return this.fail(requestId, "File not found");
-      const stat = statSync(fullPath); const metadata = this.readIndex()[this.pathKey(fullPath)];
+      const { fullPath, metadata } = this.resolveReadableEphemeralFile(path);
+      const stat = statSync(fullPath);
       this.respond(requestId, { sizeBytes: metadata?.sizeBytes ?? stat.size, createdAt: metadata?.createdAt ?? new Date(stat.birthtimeMs || stat.mtimeMs).toISOString(), expiresAt: metadata?.expiresAt });
     } catch (error) { this.fail(requestId, error); }
   }

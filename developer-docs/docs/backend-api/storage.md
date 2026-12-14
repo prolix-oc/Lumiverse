@@ -2,6 +2,8 @@
 
 Each extension gets a private, scoped storage directory. All paths are relative to your extension's storage root. Path traversal is blocked.
 
+The top-level `.ephemeral` directory is reserved. Use `spindle.ephemeral` for access to temporary files with a TTL.
+
 ## Basic Operations
 
 ```ts

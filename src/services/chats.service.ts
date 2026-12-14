@@ -3760,9 +3760,11 @@ export function editAndSend(
       return { status: "conflict", error: "Message revision mismatch" };
     }
 
+    // Deleting a message leaves its index vacant. Select the next stored turn.
     const subsequent = db.query(
-      `SELECT * FROM messages WHERE chat_id = ? AND index_in_chat = ?`,
-    ).get(chatId, source.index_in_chat + 1) as any;
+      `SELECT * FROM messages WHERE chat_id = ? AND index_in_chat > ?
+       ORDER BY index_in_chat ASC LIMIT 1`,
+    ).get(chatId, source.index_in_chat) as any;
     const subsequentAssistant = subsequent && !subsequent.is_user ? rowToMessage(subsequent) : null;
     const branchAt = subsequentAssistant ?? source;
     const mode: EditAndSendMode = subsequentAssistant ? "swipe" : "normal";

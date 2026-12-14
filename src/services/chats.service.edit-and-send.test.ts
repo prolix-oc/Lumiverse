@@ -199,6 +199,54 @@ beforeEach(() => {
 afterEach(() => closeDatabase());
 
 describe("edit-and-send branching", () => {
+  test.each([true, false])("targets the next surviving assistant message across a gap (branch=%s)", (branchChatOnEditAndSend) => {
+    seedChat("chat");
+    seedMessage("user", "chat", "Original", { index: 1, isUser: true });
+    seedMessage("assistant", "chat", "Existing reply", { index: 4 });
+    seedMessage("later-user", "chat", "Later turn", { index: 5, isUser: true });
+    seedMessage("later-assistant", "chat", "Later reply", { index: 6 });
+
+    const result = editAndSend(USER, "chat", {
+      messageId: "user",
+      content: "Edited",
+      expectedVersion: 1,
+      requestId: "gap",
+      branchChatOnEditAndSend,
+    });
+    if (result.status !== "ok") throw new Error(result.error);
+    const { branchChatId, generationCursor, immediateAssistantId } = result.payload;
+    expect(generationCursor.mode).toBe("swipe");
+    expect(immediateAssistantId).toBeTruthy();
+    expect(getMessage(USER, immediateAssistantId!)).toMatchObject({ chat_id: branchChatId, content: "Existing reply" });
+    expect(getGenerationOutboxByRequest(USER, "chat", "gap")).toMatchObject({
+      mode: "swipe", target_message_id: immediateAssistantId, target_swipe_index: 1,
+    });
+    if (branchChatOnEditAndSend) {
+      expect(branchChatId).not.toBe("chat");
+      expect(getMessages(USER, branchChatId).map(message => message.content)).toEqual(["Edited", "Existing reply"]);
+      expect(getMessage(USER, "user")?.content).toBe("Original");
+    } else {
+      expect(branchChatId).toBe("chat");
+      expect(immediateAssistantId).toBe("assistant");
+      expect(getMessage(USER, "user")?.content).toBe("Edited");
+    }
+  });
+
+  test("does not claim the reply to the next user turn across a gap", () => {
+    seedChat("chat");
+    seedMessage("user", "chat", "Original", { index: 1, isUser: true });
+    seedMessage("later-user", "chat", "Later turn", { index: 3, isUser: true });
+    seedMessage("later-assistant", "chat", "Later reply", { index: 4 });
+
+    const result = editAndSend(USER, "chat", {
+      messageId: "user", content: "Edited", expectedVersion: 1, requestId: "gap-before-user",
+    });
+    if (result.status !== "ok") throw new Error(result.error);
+    expect(result.payload.immediateAssistantId).toBeNull();
+    expect(result.payload.generationCursor.mode).toBe("normal");
+    expect(getMessages(USER, result.payload.branchChatId).map(message => message.content)).toEqual(["Edited"]);
+  });
+
   test("branching tail/historical/empty", () => {
     seedChat("empty-chat");
     seedMessage("empty-greet", "empty-chat", "Hi", { index: 0 });

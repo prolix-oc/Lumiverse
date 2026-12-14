@@ -155,8 +155,7 @@ export function separateDelimitedReasoning(
 export class GuidedReasoningStreamParser {
   private readonly enabled: boolean;
   private phase: "detecting" | "reasoning" | "content";
-  private detectBuffer = "";
-  private suffixBuffer = "";
+  private buffer = "";
   private hasVisibleContent = false;
   private trailingNewlineRun = 0;
   private pendingContentAfterReasoningBoundary = false;
@@ -184,122 +183,80 @@ export class GuidedReasoningStreamParser {
     }
   }
 
+  private consumeVisibleContent(text: string): string {
+    if (!text) return "";
+    const normalized = this.pendingContentAfterReasoningBoundary
+      ? normalizeLeadingContentAfterReasoningBoundary(text, {
+          hasVisibleContentBefore: this.hasVisibleContent,
+          trailingNewlineRun: this.trailingNewlineRun,
+        })
+      : text;
+    this.pendingContentAfterReasoningBoundary = false;
+    this.trackEmittedContent(normalized);
+    return normalized;
+  }
+
   push(token: string): { content: string; reasoning: string } {
     if (!token) return { content: "", reasoning: "" };
     if (!this.enabled) return { content: token, reasoning: "" };
 
+    let chunk = this.buffer + token;
+    this.buffer = "";
     let content = "";
     let reasoning = "";
-    const emitContent = (text: string) => {
-      if (!text) return;
-      const normalized = this.pendingContentAfterReasoningBoundary
-        ? normalizeLeadingContentAfterReasoningBoundary(text, {
-            hasVisibleContentBefore: this.hasVisibleContent,
-            trailingNewlineRun: this.trailingNewlineRun,
-          })
-        : text;
-      this.pendingContentAfterReasoningBoundary = false;
-      if (!normalized) return;
-      content += normalized;
-      this.trackEmittedContent(normalized);
-    };
-    const emitReasoning = (text: string) => { reasoning += text; };
-
-    const processReasoningChunk = (chunk: string) => {
-      this.suffixBuffer += chunk;
-      const suffixIdx = this.suffixBuffer.indexOf(this.delimiters.suffix);
-      if (suffixIdx !== -1) {
-        emitReasoning(this.suffixBuffer.slice(0, suffixIdx));
-        const afterSuffix = this.suffixBuffer.slice(suffixIdx + this.delimiters.suffix.length);
-        this.phase = "content";
-        this.suffixBuffer = "";
-        this.pendingContentAfterReasoningBoundary = true;
-        if (afterSuffix) emitContent(afterSuffix);
-        return;
+    const { prefix, suffix } = this.delimiters;
+    if (this.phase === "detecting") {
+      const trimmed = chunk.trimStart();
+      if (trimmed.length < prefix.length && prefix.startsWith(trimmed)) {
+        this.buffer = chunk;
+        return { content, reasoning };
       }
+      if (trimmed.startsWith(prefix)) chunk = trimmed;
+      this.phase = "content";
+    }
 
-      const safe = this.suffixBuffer.length - Math.max(this.delimiters.suffix.length - 1, 0);
-      if (safe > 0) {
-        emitReasoning(this.suffixBuffer.slice(0, safe));
-        this.suffixBuffer = this.suffixBuffer.slice(safe);
-      }
-    };
-
-    const processContentChunk = (chunk: string) => {
-      if (this.phase === "content") {
-        this.detectBuffer += chunk;
-        const prefixIdx = this.detectBuffer.indexOf(this.delimiters.prefix);
-        if (prefixIdx !== -1) {
-          if (prefixIdx > 0) emitContent(this.detectBuffer.slice(0, prefixIdx));
-          this.phase = "reasoning";
-          const afterPrefix = this.detectBuffer.slice(prefixIdx + this.delimiters.prefix.length);
-          this.detectBuffer = "";
-          if (afterPrefix) processReasoningChunk(afterPrefix);
-          return;
-        }
-
-        let partialLen = Math.min(this.detectBuffer.length, this.delimiters.prefix.length - 1);
-        while (partialLen > 0) {
-          if (this.delimiters.prefix.startsWith(this.detectBuffer.slice(-partialLen))) break;
-          partialLen--;
-        }
-        const safeLen = this.detectBuffer.length - partialLen;
-        if (safeLen > 0) {
-          emitContent(this.detectBuffer.slice(0, safeLen));
-          this.detectBuffer = this.detectBuffer.slice(safeLen);
-        }
-        return;
-      }
-
-      if (this.phase === "detecting") {
-        this.detectBuffer += chunk;
-        const trimmed = this.detectBuffer.trimStart();
-        if (trimmed.length >= this.delimiters.prefix.length && trimmed.startsWith(this.delimiters.prefix)) {
-          this.phase = "reasoning";
-          const afterPrefix = trimmed.slice(this.delimiters.prefix.length);
-          this.detectBuffer = "";
-          if (afterPrefix) processReasoningChunk(afterPrefix);
-        } else if (!this.delimiters.prefix.startsWith(trimmed)) {
+    let offset = 0;
+    while (offset < chunk.length) {
+      const inReasoning = this.phase === "reasoning";
+      const delimiter = inReasoning ? suffix : prefix;
+      const boundary = chunk.indexOf(delimiter, offset);
+      if (boundary !== -1) {
+        const text = chunk.slice(offset, boundary);
+        if (inReasoning) {
+          reasoning += text;
           this.phase = "content";
-          const buffer = this.detectBuffer;
-          this.detectBuffer = "";
-          processContentChunk(buffer);
+          this.pendingContentAfterReasoningBoundary = true;
+        } else {
+          content += this.consumeVisibleContent(text);
+          this.phase = "reasoning";
         }
-        return;
+        offset = boundary + delimiter.length;
+        continue;
       }
 
-      processReasoningChunk(chunk);
-    };
-
-    processContentChunk(token);
+      if (inReasoning) {
+        const safeEnd = Math.max(offset, chunk.length - suffix.length + 1);
+        reasoning += chunk.slice(offset, safeEnd);
+        this.buffer = chunk.slice(safeEnd);
+      } else {
+        let partialLen = Math.min(chunk.length - offset, prefix.length - 1);
+        while (partialLen > 0 && !prefix.startsWith(chunk.slice(-partialLen))) partialLen--;
+        const safeEnd = chunk.length - partialLen;
+        content += this.consumeVisibleContent(chunk.slice(offset, safeEnd));
+        this.buffer = chunk.slice(safeEnd);
+      }
+      break;
+    }
     return { content, reasoning };
   }
 
   flush(): { content: string; reasoning: string } {
     if (!this.enabled) return { content: "", reasoning: "" };
 
-    let content = "";
-    let reasoning = "";
-    if (this.detectBuffer) {
-      if (this.phase === "reasoning") reasoning += this.detectBuffer;
-      else {
-        const normalized = this.pendingContentAfterReasoningBoundary
-          ? normalizeLeadingContentAfterReasoningBoundary(this.detectBuffer, {
-              hasVisibleContentBefore: this.hasVisibleContent,
-              trailingNewlineRun: this.trailingNewlineRun,
-            })
-          : this.detectBuffer;
-        if (normalized) {
-          content += normalized;
-          this.trackEmittedContent(normalized);
-        }
-      }
-      this.detectBuffer = "";
-    }
-    if (this.phase === "reasoning" && this.suffixBuffer) {
-      reasoning += this.suffixBuffer;
-      this.suffixBuffer = "";
-    }
+    const inReasoning = this.phase === "reasoning";
+    const content = inReasoning ? "" : this.consumeVisibleContent(this.buffer);
+    const reasoning = inReasoning ? this.buffer : "";
+    this.buffer = "";
     this.pendingContentAfterReasoningBoundary = false;
     this.phase = "content";
     return { content, reasoning };

@@ -27,6 +27,26 @@ describe("GuidedReasoningStreamParser", () => {
     expect(parser.flush()).toEqual({ content: "", reasoning: "" });
   });
 
+  test("separates successive reasoning blocks across every split in a multi-block chunk", () => {
+    const input = "Before<private>plan</private>Between<private>revise</private>After";
+    for (let split = 0; split <= input.length; split++) {
+      const parser = new GuidedReasoningStreamParser({ prefix: "<private>", suffix: "</private>" }, true);
+      const parts = [parser.push(input.slice(0, split)), parser.push(input.slice(split)), parser.flush()];
+      expect(parts.map(part => part.content).join("")).toBe("BeforeBetweenAfter");
+      expect(parts.map(part => part.reasoning).join("")).toBe("planrevise");
+    }
+  });
+
+  test("continues scanning after repeated reasoning blocks in one chunk", () => {
+    const parser = new GuidedReasoningStreamParser({ prefix: "<think>", suffix: "</think>" }, true);
+    const count = 10_000;
+    expect(parser.push("<think>plan</think>".repeat(count) + "Answer")).toEqual({
+      content: "Answer",
+      reasoning: "plan".repeat(count),
+    });
+    expect(parser.flush()).toEqual({ content: "", reasoning: "" });
+  });
+
   test("drops structural leading blank lines after stripped reasoning at the start of a stream", () => {
     const parser = new GuidedReasoningStreamParser({ prefix: "<think>", suffix: "</think>" }, true);
 
@@ -108,7 +128,7 @@ describe("reasoning delimiter helpers", () => {
   test("wraps streamed tagged CoT into reasoning chunks", async () => {
     async function* source() {
       yield { token: "<thi" };
-      yield { token: "nk>plan</think>Answer", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
+      yield { token: "nk>plan</think><think>revise</think>Answer", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
       yield { token: "", finish_reason: "stop" as const };
     }
 
@@ -120,7 +140,7 @@ describe("reasoning delimiter helpers", () => {
     expect(chunks).toEqual([
       {
         token: "Answer",
-        reasoning: "plan",
+        reasoning: "planrevise",
         usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
       },
       {
