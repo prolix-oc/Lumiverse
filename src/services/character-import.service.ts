@@ -100,13 +100,12 @@ export async function importCharacterFile(
     }
   }
 
+  if (filename !== "unknown" && filename !== "") {
+    cardInput.extensions = { ...cardInput.extensions, _lumiverse_source_filename: filename };
+  }
   const character = characters.createCharacter(userId, cardInput, {
     emitEvent: options.emitEvent,
   });
-
-  if (filename !== "unknown" && filename !== "") {
-    characters.setCharacterSourceFilename(userId, character.id, filename);
-  }
 
   if (charxResult) {
     await applyCharxModulesAndAssets(userId, character, charxResult);

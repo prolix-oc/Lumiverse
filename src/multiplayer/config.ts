@@ -1,9 +1,8 @@
 /**
  * Configuration for the host's link to a Lumiverse Multiplayer Identity Server.
  *
- * Self-hostable with a central default: a host opts into remote multiplayer by
- * setting MPIDENTITY_URL. Until then remote is OFF (fail-closed) and only the
- * Phase-1 local/LAN path is available. MPIDENTITY_ALLOW_PRIVATE permits a
+ * Hosts can use the central server or set MPIDENTITY_URL for self-hosting.
+ * An explicit blank URL disables remote play. MPIDENTITY_ALLOW_PRIVATE permits a
  * loopback/LAN server URL (self-host / dev); by default private targets are
  * SSRF-blocked.
  */
@@ -15,7 +14,7 @@ const DEFAULT_MPIDENTITY_URL = "https://mp-attest.lumiverse.chat";
 export const mpidConfig = {
   /** The Identity Server base URL (no trailing slash). */
   get url(): string {
-    return (process.env.MPIDENTITY_URL || DEFAULT_MPIDENTITY_URL).replace(/\/+$/, "");
+    return (process.env.MPIDENTITY_URL ?? DEFAULT_MPIDENTITY_URL).trim().replace(/\/+$/, "");
   },
   /**
    * Remote multiplayer is available by default (a hosted central server exists

@@ -288,8 +288,8 @@ async function fetchChubCharacter(chubPath: string, userId: string, libraryScope
     spec_version: "2.0",
     data: {
       name,
-      description: def.personality ?? def.description ?? "",
-      personality: def.tavern_personality ?? def.personality ?? "",
+      description: def.personality ?? "",
+      personality: def.tavern_personality ?? "",
       scenario: def.scenario ?? "",
       first_mes: def.first_message ?? def.first_mes ?? "",
       mes_example: def.example_dialogs ?? def.mes_example ?? "",

@@ -85,6 +85,17 @@ test("chat lorebook selection merges one owned attachment at a time and prunes d
 });
 
 describe("chat open and cursor history", () => {
+  test("single-message reads return all swipes from the named chat", async () => {
+    const response = await app.request("/chats/chat/messages/m1");
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      id: "m1", chat_id: "chat", swipes: ["m1", "alternate"],
+    });
+    expect((await app.request("/chats/chat/messages/second-message")).status).toBe(404);
+    expect((await app.request("/chats/other-chat/messages/foreign-message")).status).toBe(404);
+    expect((await app.request("/chats/chat/messages/search?q=m1")).status).toBe(200);
+  });
+
   test("backfills only missing owned image sizes in one read per page, without editing saved messages", async () => {
     const db = getDb();
     db.run(`INSERT INTO images(id, user_id, filename, width, height) VALUES

@@ -2005,6 +2005,7 @@ export async function deleteEntry(
   userId: string,
   id: string,
   expectedRevision?: number,
+  worldBookId?: string,
 ): Promise<boolean> {
   const parsedExpectedRevision = parseExpectedRevision(
     expectedRevision,
@@ -2012,7 +2013,7 @@ export async function deleteEntry(
   );
   // Verify the entry belongs to a world book owned by this user
   const entry = await getEntryAsync(userId, id);
-  if (!entry) return false;
+  if (!entry || (worldBookId !== undefined && entry.world_book_id !== worldBookId)) return false;
   assertEntryExpectedRevision(entry, parsedExpectedRevision);
 
   const deleted = await embeddingsSvc.deleteWorldBookEntryEmbeddingsBeforeSourceDelete(
@@ -2021,15 +2022,17 @@ export async function deleteEntry(
     async () => {
       const [result] = await executeDatabaseOperation<[{ changes: number }, unknown]>({
         kind: "transaction", statements: [
-          { sql: "DELETE FROM world_book_entries WHERE id = ? AND (? IS NULL OR revision = ?) AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)", bindings: [id, parsedExpectedRevision ?? null, parsedExpectedRevision ?? null, userId] },
+          { sql: "DELETE FROM world_book_entries WHERE id = ? AND world_book_id = ? AND (? IS NULL OR revision = ?) AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)", bindings: [id, entry.world_book_id, parsedExpectedRevision ?? null, parsedExpectedRevision ?? null, userId] },
           { sql: "UPDATE world_books SET updated_at = ? WHERE id = ? AND user_id = ? AND changes() > 0", bindings: [Math.floor(Date.now() / 1000), entry.world_book_id, userId] },
         ],
       });
       const removed = result.changes > 0;
       if (!removed) {
-        if (parsedExpectedRevision !== undefined) {
-          const current = await getEntryAsync(userId, id);
-          if (current) {
+        const current = await getEntryAsync(userId, id);
+        if (current) {
+          // The source survived a concurrent edit or move after vector cleanup.
+          queueReindexForEntries(userId, [current]);
+          if (parsedExpectedRevision !== undefined && (worldBookId === undefined || current.world_book_id === worldBookId)) {
             throwEntryRevisionConflict(id, parsedExpectedRevision, current);
           }
         }

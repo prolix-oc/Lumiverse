@@ -1036,6 +1036,12 @@ app.post("/:id/entries/bulk", async (c) => {
   }
 });
 
+app.get("/:id/entries/:eid", async (c) => {
+  const entry = await svc.getEntryAsync(c.get("userId"), c.req.param("eid"));
+  if (!entry || entry.world_book_id !== c.req.param("id")) return c.json({ error: "Not found" }, 404);
+  return c.json(entry);
+});
+
 app.put("/:id/entries/:eid", async (c) => {
   const userId = c.get("userId");
   const existing = svc.getEntry(userId, c.req.param("eid"));
@@ -1107,8 +1113,25 @@ app.patch("/:id/entries/:eid/extensions/:namespace", async (c) => {
 
 app.delete("/:id/entries/:eid", async (c) => {
   const userId = c.get("userId");
-  if (!(await svc.deleteEntry(userId, c.req.param("eid")))) return c.json({ error: "Not found" }, 404);
-  return c.json({ success: true });
+  const revision = c.req.query("expected_revision");
+  try {
+    if (revision !== undefined && (revision === "" || /\D/.test(revision))) {
+      throw new svc.WorldBookEntryRevisionInvalidError("expected_revision");
+    }
+    const expectedRevision = revision === undefined ? undefined : Number(revision);
+    if (!(await svc.deleteEntry(userId, c.req.param("eid"), expectedRevision, c.req.param("id")))) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    return c.json({ success: true });
+  } catch (error) {
+    if (error instanceof svc.WorldBookEntryConflictError) {
+      return c.json(error.payload, 409);
+    }
+    if (error instanceof svc.WorldBookEntryRevisionInvalidError) {
+      return c.json({ error: error.code, code: error.code, field: error.field }, 428);
+    }
+    throw error;
+  }
 });
 
 export { app as worldBooksRoutes };

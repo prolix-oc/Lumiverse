@@ -2186,6 +2186,9 @@ async function applyTable(
   const db = getDb();
   let batch: Record<string, any>[] = [];
   let batchBytes = 0;
+  const ownedWeaverSession = table === "weaver_people"
+    ? db.query("SELECT 1 FROM weaver_sessions WHERE id = ? AND user_id = ?")
+    : null;
   const inserts = new Map<string, { columns: string[]; statement: ReturnType<typeof db.prepare> }>();
 
   const getInsert = (row: Record<string, any>) => {
@@ -2216,6 +2219,11 @@ async function applyTable(
       let imported = 0;
       let skipped = 0;
       for (const row of rows) {
+        if (ownedWeaverSession && (typeof row.session_id !== "string"
+          || !ownedWeaverSession.get(row.session_id, ctx.userId))) {
+          skipped++;
+          continue;
+        }
         const insert = getInsert(row);
         if (!insert) {
           skipped++;

@@ -22,6 +22,7 @@ import * as decisionConnectionsSvc from "../services/decision-connections.servic
 import { withReadableApiKeyStatus } from "../services/connection-secret-status";
 import * as embeddingsSvc from "../services/embeddings.service";
 import * as memoryCortex from "../services/memory-cortex";
+import { getEntity } from "../services/memory-cortex/entity-graph";
 import { getCortexChunkEndLimit, hasCortexChunksWithinLag, hasCortexStartupMessages } from "../services/memory-cortex/message-lag";
 import { parsePagination } from "../services/pagination";
 import * as vectorizationQueue from "../services/vectorization-queue.service";
@@ -1515,12 +1516,23 @@ app.post("/chats/:chatId/entities/bulk-delete", async (c) => {
   return c.json({ success: true, deletedCount });
 });
 
+/** GET /chats/:chatId/entities/needs-facts — Get entities needing fact extraction */
+app.get("/chats/:chatId/entities/needs-facts", (c) => {
+  const chatId = c.req.param("chatId");
+  const owned = ensureChatOwnership(c, chatId);
+  if (!owned.ok) return owned.response;
+  const threshold = parseFloat(c.req.query("threshold") || "0.45");
+  const entities = memoryCortex.getEntitiesNeedingFactExtraction(chatId, threshold, 20);
+  return c.json({ data: entities, total: entities.length });
+});
+
 /** GET /chats/:chatId/entities/:entityId — Get a single entity */
 app.get("/chats/:chatId/entities/:entityId", (c) => {
   const chatId = c.req.param("chatId");
   const owned = ensureChatOwnership(c, chatId);
   if (!owned.ok) return owned.response;
-  const entity = memoryCortex.findEntity(chatId, c.req.param("entityId"));
+  const entityId = c.req.param("entityId");
+  const entity = getEntity(entityId, chatId) ?? memoryCortex.findEntity(chatId, entityId);
   if (!entity) return c.json({ error: "Entity not found" }, 404);
   return c.json(entity);
 });
@@ -2359,16 +2371,6 @@ app.get("/chats/:chatId/relations/all", (c) => {
   }));
 
   return c.json({ data: enriched, total: enriched.length });
-});
-
-/** GET /chats/:chatId/entities/needs-facts — Get entities needing fact extraction */
-app.get("/chats/:chatId/entities/needs-facts", (c) => {
-  const chatId = c.req.param("chatId");
-  const owned = ensureChatOwnership(c, chatId);
-  if (!owned.ok) return owned.response;
-  const threshold = parseFloat(c.req.query("threshold") || "0.45");
-  const entities = memoryCortex.getEntitiesNeedingFactExtraction(chatId, threshold, 20);
-  return c.json({ data: entities, total: entities.length });
 });
 
 // ─── Vaults ──────────────────────────────────────────────────

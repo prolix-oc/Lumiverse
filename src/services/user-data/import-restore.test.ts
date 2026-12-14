@@ -18,6 +18,9 @@ import { createManifest } from "./manifest";
 import { createTicket, encryptSecret } from "./secret-ticket.service";
 import { buildExportStream } from "./export.service";
 import { getImageFilePath } from "../images.service";
+import { getAudioFilePathAsync, saveAudio } from "../audio.service";
+import * as embeddings from "../embeddings.service";
+import { purgeUser } from "./purge.service";
 
 const USER = "restore-owner";
 const IMAGE = "53b85311-27f6-4b99-9053-10f99879c058";
@@ -55,6 +58,46 @@ async function waitFor(job: ImportJob, status: ImportJob["status"]) {
   expect(job.error).toBeNull();
   expect(job.status).toBe(status);
 }
+
+test("Weaver people follow their parent session through export and restore", async () => {
+  const db = getDb();
+  const target = "weaver-restore-target";
+  db.query(`INSERT INTO "user" (id, name, email, createdAt, updatedAt)
+    VALUES (?, 'Destination', 'weaver-destination@example.test', 1, 1)`).run(target);
+  db.query("INSERT INTO weaver_sessions (id, user_id, build_type) VALUES ('world', ?, 'world')").run(USER);
+  db.query(`INSERT INTO weaver_people (id, user_id, session_id, name, hook)
+    VALUES ('person', ?, 'world', 'Mara', 'Observatory keeper')`).run(USER);
+  const bytes = await new Response(buildExportStream({ userId: USER, includeVectors: false })).arrayBuffer();
+  db.query("DELETE FROM weaver_sessions WHERE id = 'world'").run();
+
+  const path = join(directory, "weaver.lvbak");
+  writeFileSync(path, new Uint8Array(bytes));
+  const job = startImport({ userId: target, archivePath: path, jobId: uuidv4() });
+  await waitFor(job, "complete");
+  expect(db.query("SELECT user_id, session_id, name, hook FROM weaver_people").all()).toEqual([
+    { user_id: target, session_id: "world", name: "Mara", hook: "Observatory keeper" },
+  ]);
+});
+
+test("account purge removes the account's audio files and preserves another account's audio", async () => {
+  const other = "audio-other-user";
+  getDb().query(`INSERT INTO "user" (id, name, email, createdAt, updatedAt)
+    VALUES (?, 'Other', 'audio-other@example.test', 1, 1)`).run(other);
+  const audio = await saveAudio(USER, { data: new Uint8Array([1]), mime_type: "audio/wav" });
+  const otherAudio = await saveAudio(other, { data: new Uint8Array([2]), mime_type: "audio/wav" });
+  const audioPath = (await getAudioFilePathAsync(USER, audio.id))!;
+  const otherPath = (await getAudioFilePathAsync(other, otherAudio.id))!;
+  expect(existsSync(audioPath)).toBe(true);
+
+  const deleteVectors = spyOn(embeddings, "deleteUserVectors").mockResolvedValue(undefined);
+  try {
+    await purgeUser(USER);
+  } finally {
+    deleteVectors.mockRestore();
+  }
+  expect(existsSync(audioPath)).toBe(false);
+  expect([...readFileSync(otherPath)]).toEqual([2]);
+});
 
 function contend() {
   const signalFile = join(directory, `writer-${uuidv4()}.locked`);

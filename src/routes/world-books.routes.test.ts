@@ -69,6 +69,36 @@ test("entry summaries are private, omit content, and support existing revision-a
 });
 
 describe("world-book P8 REST mutation contracts", () => {
+  test("reads and deletes entries in the named book, honoring the delete revision", async () => {
+    const book = svc.createWorldBook(USER_ID, { name: "Owned book" });
+    const otherBook = svc.createWorldBook(USER_ID, { name: "Another book" });
+    const entry = svc.createEntry(USER_ID, book.id, { content: "Original" })!;
+    const edited = svc.updateEntry(USER_ID, entry.id, { content: "New revision" })!;
+    const path = `/world-books/${book.id}/entries/${entry.id}`;
+    const wrongBookPath = `/world-books/${otherBook.id}/entries/${entry.id}`;
+    const foreign = { headers: { "x-test-user": "other-user" } };
+    const deleteEntry = { method: "DELETE" };
+
+    expect(await (await app.request(path)).json()).toMatchObject({ content: edited.content, revision: edited.revision });
+    expect((await app.request(path, foreign)).status).toBe(404);
+    expect((await app.request(wrongBookPath)).status).toBe(404);
+    expect((await app.request(path, { ...foreign, ...deleteEntry })).status).toBe(404);
+    expect((await app.request(wrongBookPath, deleteEntry)).status).toBe(404);
+    for (const revision of ["", "0", "1e1", "9007199254740992"]) {
+      expect((await app.request(`${path}?expected_revision=${revision}`, deleteEntry)).status).toBe(428);
+    }
+
+    const stale = await app.request(`${path}?expected_revision=${entry.revision}`, deleteEntry);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      code: "WORLD_BOOK_ENTRY_CONFLICT",
+      conflicts: [{ id: entry.id, current: { content: edited.content, revision: edited.revision } }],
+    });
+    expect((await app.request(path)).status).toBe(200);
+    expect((await app.request(`${path}?expected_revision=${edited.revision}`, deleteEntry)).status).toBe(200);
+    expect((await app.request(path)).status).toBe(404);
+  });
+
   test("forwards reorder expected revisions", async () => {
     const book = svc.createWorldBook(USER_ID, { name: "Reorder fixture" });
     const first = svc.createEntry(USER_ID, book.id, { comment: "first", content: "lore" })!;

@@ -909,6 +909,16 @@ app.get("/:chatId/messages/search", async (c) => {
   return c.json(svc.searchMessages(userId, chatId, query));
 });
 
+app.get("/:chatId/messages/:id", async (c) => {
+  const userId = c.get("userId");
+  const message = svc.getMessage(userId, c.req.param("id"));
+  if (!message || message.chat_id !== c.req.param("chatId")) {
+    return c.json({ error: "Message not found" }, 404);
+  }
+  await svc.withChatImageDimensions(userId, { data: [message] });
+  return c.json(message);
+});
+
 app.post("/:chatId/messages/bulk-hide", async (c) => {
   const userId = c.get("userId");
   const chatId = c.req.param("chatId");

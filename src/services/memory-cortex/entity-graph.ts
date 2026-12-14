@@ -604,11 +604,11 @@ export function getEntities(chatId: string): MemoryEntity[] {
   return rows.map(rowToEntity);
 }
 
-/** Get a single entity by ID */
-export function getEntity(entityId: string): MemoryEntity | null {
+/** Get a single entity by ID, optionally scoped to a chat. */
+export function getEntity(entityId: string, chatId?: string): MemoryEntity | null {
   const row = getDb()
-    .query("SELECT * FROM memory_entities WHERE id = ?")
-    .get(entityId) as MemoryEntityRow | null;
+    .query("SELECT * FROM memory_entities WHERE id = ? AND (? IS NULL OR chat_id = ?)")
+    .get(entityId, chatId ?? null, chatId ?? null) as MemoryEntityRow | null;
   return row ? rowToEntity(row) : null;
 }
 

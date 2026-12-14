@@ -328,7 +328,7 @@ const { initMultiplayer } = await import("./services/multiplayer.service");
 initMultiplayer();
 
 // Register the Identity Server attestation validator so remote peers can join
-// directly with a server-minted token (no-op until MPIDENTITY_URL is set).
+// directly with a server-minted token.
 const { registerIdentityServerAttestation } = await import("./multiplayer/attestation");
 registerIdentityServerAttestation();
 

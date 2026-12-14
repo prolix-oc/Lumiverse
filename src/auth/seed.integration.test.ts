@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,4 +42,31 @@ test("seeds a working owner once and preserves credentials across subsequent sta
   }));
   expect(response.status).toBe(200);
   expect((await response.json()).user).toMatchObject({ id: account.userId, role: "owner" });
+});
+
+test("standalone startup retains the configured AUTH_SECRET while removing the legacy encryption key", async () => {
+  const previousCwd = process.cwd();
+  const previousEnv = {
+    LUMIVERSE_BUNDLE_ID: process.env.LUMIVERSE_BUNDLE_ID,
+    ENCRYPTION_KEY: process.env.ENCRYPTION_KEY,
+    AUTH_SECRET: process.env.AUTH_SECRET,
+  };
+  const envPath = join(directory, ".env");
+  try {
+    process.chdir(directory);
+    delete process.env.LUMIVERSE_BUNDLE_ID;
+    process.env.AUTH_SECRET = "explicit-test-signing-key";
+    process.env.ENCRYPTION_KEY = "a".repeat(64);
+    writeFileSync(envPath, `AUTH_SECRET=${process.env.AUTH_SECRET}\nENCRYPTION_KEY=${process.env.ENCRYPTION_KEY}\n`);
+
+    await seedOwner();
+    await seedOwner();
+    expect(readFileSync(envPath, "utf8").trim()).toBe("AUTH_SECRET=explicit-test-signing-key");
+  } finally {
+    process.chdir(previousCwd);
+    for (const [name, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
 });

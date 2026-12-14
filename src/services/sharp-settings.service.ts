@@ -153,9 +153,11 @@ export function releaseSharpCacheMemory(): void {
   });
 }
 
-export function putSharpSettings(userId: string, input: unknown): SharpSettingsStatus {
+export function putSharpSettings(input: unknown): SharpSettingsStatus {
   const normalized = normalizeSharpSettings(input);
-  putSetting(userId, SHARP_SETTINGS_KEY, normalized);
+  const ownerId = getFirstUserId();
+  if (!ownerId) throw new InvalidSettingError("Server owner is not initialized yet");
+  putSetting(ownerId, SHARP_SETTINGS_KEY, normalized);
   return applySharpSettings(normalized);
 }
 

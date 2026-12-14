@@ -13,6 +13,7 @@ import { Buffer } from "node:buffer";
 import { initIdentity } from "../src/crypto/init";
 import { deriveRoomSecret } from "../src/multiplayer/room-secret";
 import { identityServerAttestationValidator } from "../src/multiplayer/attestation";
+import { mpidConfig } from "../src/multiplayer/config";
 
 beforeAll(async () => {
   await initIdentity();
@@ -38,6 +39,36 @@ async function mintDirect(roomId: string, memberId: string, secret: Uint8Array, 
 }
 
 describe("identity server attestation (host side)", () => {
+  test("distinguishes an unset URL from an explicit opt-out", async () => {
+    const previousUrl = process.env.MPIDENTITY_URL;
+    const previousDisabled = process.env.MPIDENTITY_DISABLED;
+    try {
+      delete process.env.MPIDENTITY_URL;
+      delete process.env.MPIDENTITY_DISABLED;
+      expect(mpidConfig.enabled).toBe(true);
+
+      process.env.MPIDENTITY_URL = "https://identity.example.test/";
+      expect(mpidConfig.url).toBe("https://identity.example.test");
+      process.env.MPIDENTITY_DISABLED = "true";
+      expect(mpidConfig.enabled).toBe(false);
+      delete process.env.MPIDENTITY_DISABLED;
+
+      for (const url of ["", "  "]) {
+        process.env.MPIDENTITY_URL = url;
+        expect(mpidConfig.url).toBe("");
+        expect(mpidConfig.enabled).toBe(false);
+      }
+      const roomId = uuidv4();
+      const token = await mintDirect(roomId, "member-1", await deriveRoomSecret(roomId));
+      expect(await identityServerAttestationValidator.tryValidate({ roomToken: token }, roomId)).toBeNull();
+    } finally {
+      if (previousUrl === undefined) delete process.env.MPIDENTITY_URL;
+      else process.env.MPIDENTITY_URL = previousUrl;
+      if (previousDisabled === undefined) delete process.env.MPIDENTITY_DISABLED;
+      else process.env.MPIDENTITY_DISABLED = previousDisabled;
+    }
+  });
+
   test("accepts a server-minted direct token for the room", async () => {
     const roomId = uuidv4();
     const secret = await deriveRoomSecret(roomId); // == the secret the host registered

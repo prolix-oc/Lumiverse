@@ -17,6 +17,7 @@ mock.module("../auth/middleware", () => ({
 }));
 const warmed: Array<[string, string | null]> = [];
 mock.module("../services/tokenizer-warmup.service", () => ({ warmAssemblyTokenizer: (model: string, chat: string | null) => warmed.push([model, chat]) }));
+mock.module("../crypto/init", () => ({ getEncryptionKeyBytes: () => new Uint8Array(32).fill(7) }));
 
 const { tokenizersRoutes } = await import("./tokenizers.routes");
 
@@ -114,6 +115,23 @@ beforeEach(initTokenizerTestDb);
 afterEach(() => closeDatabase());
 
 describe("H14 tokenizer route policy", () => {
+  test("an owner can save and clear the HuggingFace token through its settings route", async () => {
+    const db = getDb();
+    db.exec(`CREATE TABLE "user" (id TEXT PRIMARY KEY, email TEXT, createdAt INTEGER);
+      INSERT INTO "user" (id) VALUES ('user-1');
+      CREATE TABLE secrets (key TEXT, user_id TEXT, encrypted_value TEXT, iv TEXT, tag TEXT,
+        updated_at INTEGER, PRIMARY KEY (key, user_id))`);
+    const app = createTestApp("owner");
+
+    const saved = await request(app, "PUT", "/hf-token", { token: "test-hf-token" });
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toEqual({ configured: true });
+    expect((await request(app, "PUT", "/hf-token", {})).status).toBe(400);
+    expect(await (await request(app, "GET", "/hf-token")).json()).toEqual({ configured: true });
+    expect(await (await request(app, "PUT", "/hf-token", { token: null })).json()).toEqual({ configured: false });
+    expect(await (await request(app, "GET", "/hf-token")).json()).toEqual({ configured: false });
+  });
+
   test("warmup resolves only the caller's connection and returns without waiting for loading", async () => {
     getDb().exec("INSERT INTO connection_profiles (id, user_id, model, provider) VALUES ('mine', 'user-1', 'kimi-k2.5', 'openai'), ('other', 'user-2', 'private-model', 'openai')");
     const app = createTestApp();

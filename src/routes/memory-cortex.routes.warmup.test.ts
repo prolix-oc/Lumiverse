@@ -55,6 +55,22 @@ function seedChat(greeting = false, messageCount = 6) {
   chats.updateChat(userId, chat.id, { metadata: { ltcm_config_hash: "current-hash" } });
   return chat;
 }
+
+test("the static needs-facts route and entity-by-ID route both resolve", async () => {
+  const chat = seedChat(false, 0);
+  getDb().query(`INSERT INTO memory_entities (id, chat_id, name, entity_type, salience_avg, created_at, updated_at)
+    VALUES ('entity', ?, 'Mara', 'character', 0.8, 1, 1)`).run(chat.id);
+  const needsFacts = await app().request(`/chats/${chat.id}/entities/needs-facts`);
+  expect(needsFacts.status).toBe(200);
+  expect(await needsFacts.json()).toMatchObject({ data: [{ id: "entity" }], total: 1 });
+  const entity = await app().request(`/chats/${chat.id}/entities/entity`);
+  expect(entity.status).toBe(200);
+  expect(await entity.json()).toMatchObject({ id: "entity" });
+  expect((await app().request(`/chats/${chat.id}/entities/Mara`)).status).toBe(200);
+  const otherChat = seedChat(false, 0);
+  expect((await app().request(`/chats/${otherChat.id}/entities/entity`)).status).toBe(404);
+});
+
 function app() {
   const instance = new Hono();
   instance.use("*", async (c, next) => { c.set("userId", userId); await next(); });

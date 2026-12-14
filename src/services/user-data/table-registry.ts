@@ -240,6 +240,7 @@ export const TABLE_REGISTRY: readonly TableSpec[] = [
   { table: "weaver_interview_turns", ownership: "user" },
   { table: "weaver_bible", ownership: "user" },
   { table: "weaver_fields", ownership: "user" },
+  { table: "weaver_people", ownership: "user" },
   { table: "weaver_taste", ownership: "user" },
 
   // 17) Extensions (only user-installed)
@@ -369,6 +370,7 @@ export const IMPORT_ORDER: readonly string[] = [
   "weaver_interview_turns",
   "weaver_bible",
   "weaver_fields",
+  "weaver_people",
   "weaver_taste",
 
   // Phase 14: extensions (user-installed)
@@ -377,6 +379,8 @@ export const IMPORT_ORDER: readonly string[] = [
 
 /** Tables explicitly EXCLUDED from export/import. */
 export const EXCLUDED_TABLES = new Set<string>([
+  // Audio restore needs an archive format for the accompanying files.
+  "audio_files",
   // Local import receipts; retained CL sources have their own download/delete API.
   "cl_migration_jobs",
   "cl_migration_items",
