@@ -1,3 +1,5 @@
+import { closeConnection, readWithAbort } from "../llm/stream-utils";
+
 export interface ParsedProviderErrorBody {
   code?: string;
   detail?: string;
@@ -69,7 +71,7 @@ export interface ConnectionCredentialErrorOptions {
  * outbound provider call, so a configuration problem surfaces as an actionable
  * message naming the connection instead of an opaque provider 401.
  *
- * Lives in this dependency-free module (no DB, no services) so the
+ * Lives in a module with no DB or service dependencies so the
  * Edit-and-Send dispatcher can `import` it for `instanceof` classification
  * without dragging service or database code into its in-memory test harnesses.
  *
@@ -195,7 +197,7 @@ export function parseProviderErrorBody(raw: string): ParsedProviderErrorBody {
  * relying on GC alone leaves the socket pinned, which has previously surfaced
  * as Bun HTTPThread misbehaviour on large/slow error responses.
  */
-export async function readBoundedText(res: Response, maxBytes = 16 * 1024): Promise<string> {
+export async function readBoundedText(res: Response, maxBytes = 16 * 1024, signal?: AbortSignal): Promise<string> {
   if (!res.body) {
     try {
       const text = await res.text();
@@ -211,7 +213,7 @@ export async function readBoundedText(res: Response, maxBytes = 16 * 1024): Prom
   let truncated = false;
   try {
     while (total < maxBytes) {
-      const { done, value } = await reader.read();
+      const { done, value } = await readWithAbort(reader, signal);
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -229,6 +231,7 @@ export async function readBoundedText(res: Response, maxBytes = 16 * 1024): Prom
     // res.status / res.statusText for context.
   } finally {
     await reader.cancel().catch(() => {});
+    if (signal?.aborted) closeConnection(res);
   }
   return truncated ? `${buffer}…[truncated]` : buffer;
 }
@@ -237,8 +240,9 @@ export function isRetryableProviderStatus(status: number | undefined): boolean {
   return status === 408 || status === 409 || status === 425 || status === 429 || (status !== undefined && status >= 500);
 }
 
-export async function throwProviderResponseError(provider: string, operation: string, res: Response): Promise<never> {
-  const rawBody = await readBoundedText(res);
+export async function throwProviderResponseError(provider: string, operation: string, res: Response, signal?: AbortSignal): Promise<never> {
+  const rawBody = await readBoundedText(res, undefined, signal);
+  signal?.throwIfAborted();
   const parsed = parseProviderErrorBody(rawBody);
   throw new ProviderRequestError({
     provider,

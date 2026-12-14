@@ -74,11 +74,12 @@ export class GoogleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "generate", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "generate", res, request.signal);
 
     const data = await readJsonWithAbort<any>(res, request.signal) as any;
     return parseGoogleResponse(data, this.displayName, request.parameters?._replay_thought_signatures === true);
@@ -94,11 +95,12 @@ export class GoogleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "stream", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "stream", res, request.signal);
 
     yield* readGoogleStream(res, this.displayName, request.parameters?._replay_thought_signatures === true, request.signal, request.onResponseActivity);
   }

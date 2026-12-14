@@ -137,18 +137,30 @@ export function getActiveGenerationCount(): number {
   return activeGenerations.size;
 }
 
-const GENERATION_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
+// The watchdog measures silence between content or reasoning tokens. Keep it
+// below the chat provider's transport timeout and the pool's one-hour failsafe.
+const GENERATION_IDLE_TIMEOUT_MINUTES = 30;
+export const GENERATION_IDLE_TIMEOUT_MS = GENERATION_IDLE_TIMEOUT_MINUTES * 60_000;
 const GENERATION_IDLE_SWEEP_INTERVAL_MS = 60_000;
+
+export class GenerationIdleTimeoutError extends Error {
+  readonly code = "generation_timeout";
+
+  constructor() {
+    super(`Generation timed out: no activity for ${GENERATION_IDLE_TIMEOUT_MINUTES} minutes`);
+    this.name = "GenerationIdleTimeoutError";
+  }
+}
 
 export function sweepInactiveGenerations(now = Date.now()): void {
   for (const [generationId, entry] of activeGenerations) {
-    if (entry.waitingForInference) continue;
+    if (entry.waitingForInference || entry.controller.signal.aborted) continue;
     const idleForMs = now - entry.lastTokenAt;
     if (idleForMs <= GENERATION_IDLE_TIMEOUT_MS) continue;
     console.warn(
       `[generate] Aborting inactive generation ${generationId} (no tokens for ${Math.round(idleForMs / 1000)}s; age: ${Math.round((now - entry.startedAt) / 1000)}s)`,
     );
-    entry.controller.abort();
+    entry.controller.abort(new GenerationIdleTimeoutError());
   }
 }
 

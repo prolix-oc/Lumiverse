@@ -263,12 +263,14 @@ export class AnthropicProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.requestHeaders(apiKey, request),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
     if (!res.ok) {
-      const rawBody = await readBoundedText(res);
+      const rawBody = await readBoundedText(res, undefined, request.signal);
+      request.signal?.throwIfAborted();
       this.logSystemValidationError(body, rawBody);
       const parsed = parseProviderErrorBody(rawBody);
       throw new ProviderRequestError({
@@ -337,12 +339,14 @@ export class AnthropicProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.requestHeaders(apiKey, request),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
     if (!res.ok) {
-      const rawBody = await readBoundedText(res);
+      const rawBody = await readBoundedText(res, undefined, request.signal);
+      request.signal?.throwIfAborted();
       this.logSystemValidationError(body, rawBody);
       const parsed = parseProviderErrorBody(rawBody);
       throw new ProviderRequestError({
