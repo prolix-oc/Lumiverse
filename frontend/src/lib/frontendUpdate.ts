@@ -1,7 +1,10 @@
+import { useStore } from '@/store'
 import { FRONTEND_BUILD_QUERY } from '../../../src/shared/frontend-build'
 
 const BUILD_ID_PATTERN = /^[\w-]+$/
 const NETWORK_SUFFIX = '.html'
+const UPDATE_NOTICE_MS = 750
+const UPDATE_NOTICE_AFTER_NAVIGATION_MS = 5_000
 let attemptedBuildId: string | undefined
 
 export function readFrontendBuildId(): string | undefined {
@@ -35,10 +38,28 @@ export async function checkFrontendBuild(currentBuildId: string, signal: AbortSi
   const buildId = html.match(/<meta\s+name=["']lumiverse-build-id["']\s+content=["']([\w-]+)["']/i)?.[1]
   if (signal.aborted || !buildId || buildId === currentBuildId || buildId === attemptedBuildId) return
 
+  const { setWsUpdatePending } = useStore.getState()
+  setWsUpdatePending(true)
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, UPDATE_NOTICE_MS)
+    signal.addEventListener('abort', finish, { once: true })
+  })
+  if (signal.aborted) {
+    setWsUpdatePending(false)
+    return
+  }
+
   // Preserve the route and reuse the build ID as a reload guard if a proxy
   // serves the old page at the versioned URL.
   const url = new URL(window.location.href)
   url.searchParams.set(FRONTEND_BUILD_QUERY, `${buildId}${NETWORK_SUFFIX}`)
   attemptedBuildId = buildId
+  // A canceled beforeunload prompt can leave this document active.
+  setTimeout(() => setWsUpdatePending(false), UPDATE_NOTICE_AFTER_NAVIGATION_MS)
   window.location.replace(url)
 }

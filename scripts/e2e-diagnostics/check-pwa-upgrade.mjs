@@ -94,7 +94,7 @@ try {
       for (const workerEnabled of [true, false]) {
         revision = 'old'
         pinnedWorkerRevision = 'old'
-        const context = await runtime.browser.newContext()
+        const context = await runtime.browser.newContext({ locale: 'en-US' })
         if (!workerEnabled) {
           await context.addInitScript(() => Object.defineProperty(navigator, 'serviceWorker', { value: undefined }))
         }
@@ -103,21 +103,33 @@ try {
           const deepLink = `${url}/login?update-test=kept#anchor`
           await page.goto(deepLink)
           if (workerEnabled) await page.waitForFunction(() => !!navigator.serviceWorker.controller)
+          await page.getByRole('heading', { name: 'Lumiverse', exact: true }).waitFor()
           await page.evaluate(() => localStorage.setItem('upgrade-survives', 'yes'))
 
           const initialCheck = page.waitForResponse(response => response.url().endsWith('?__lumiverse_build=check.html'))
           await page.evaluate(() => window.dispatchEvent(new Event('online')))
           assert.match(await (await initialCheck).text(), /content="upgrade-old"/)
           assert.equal(page.url(), deepLink)
+          const updateNotice = page.getByRole('alertdialog', { name: 'Updating Lumiverse' })
+          assert.equal(await updateNotice.count(), 0)
 
           revision = 'new'
           await page.evaluate(() => window.dispatchEvent(new Event('online')))
+          // The notice must reach full opacity in the old document before navigation.
+          await page.waitForFunction(() => {
+            const title = document.getElementById('connection-lost-title')
+            const dialog = title?.closest('[role="alertdialog"]')
+            return title?.textContent === 'Updating Lumiverse' && dialog && getComputedStyle(dialog).opacity === '1'
+              && document.querySelector('meta[name="lumiverse-build-id"]')?.content === 'upgrade-old'
+          }, null, { timeout: 5_000 })
           await page.waitForFunction(() => document.querySelector('meta[name="lumiverse-build-id"]')?.content === 'upgrade-new'
             && !location.search.includes('__lumiverse_build'))
           assert.equal(page.url(), deepLink)
           assert.equal(await page.evaluate(() => localStorage.getItem('upgrade-survives')), 'yes')
+          await page.getByRole('heading', { name: 'Lumiverse', exact: true }).waitFor()
+          assert.equal(await updateNotice.count(), 0)
           if (!workerEnabled) assert.equal(await page.evaluate(() => !!navigator.serviceWorker), false)
-          console.log(`${name}: network build check with ${workerEnabled ? 'a stale worker' : 'no service worker'} preserves the route and storage`)
+          console.log(`${name}: network build check with ${workerEnabled ? 'a stale worker' : 'no service worker'} shows the update notice and preserves the route and storage`)
         } finally { await context.close() }
       }
     } finally { await runtime.close() }

@@ -1,10 +1,12 @@
 import { lazy, Suspense } from 'react'
 import { Spinner } from './components/shared/Spinner'
 import { createBrowserRouter, Navigate, Outlet, useLocation, useParams } from 'react-router'
+import { MotionConfig } from 'motion/react'
 import App from './App'
 import { chatHistoryPath } from './lib/chatHistoryPath'
 import { restoreFrontendUpdateUrl } from './lib/frontendUpdate'
 import DesktopPwaTitlebar from './components/shared/DesktopPwaTitlebar'
+import ConnectionLostOverlay from './components/shared/ConnectionLostOverlay'
 import { isDesktopFloatingWidgetWindow } from './lib/desktop-floating-widget'
 import { useStore } from './store'
 import { useCharacterWidgets } from './hooks/useCharacterWidgets'
@@ -27,10 +29,16 @@ function LegacyMessageLink() {
 
 function WindowShell() {
   useCharacterWidgets(useStore(s => s.isAuthenticated ? s.user?.id ?? null : s.isAuthLoading ? undefined : null))
+  const floatingWidget = isDesktopFloatingWidgetWindow()
   return (
     <>
-      {!isDesktopFloatingWidgetWindow() && <DesktopPwaTitlebar />}
+      {!floatingWidget && <DesktopPwaTitlebar />}
       <Suspense fallback={<Spinner />}><Outlet /></Suspense>
+      {!floatingWidget && (
+        <MotionConfig reducedMotion="user">
+          <ConnectionLostOverlay />
+        </MotionConfig>
+      )}
     </>
   )
 }
