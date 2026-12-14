@@ -113,9 +113,14 @@ describe("chat stream admission lease", () => {
       metadata: { temporary: true, no_preset: true },
     });
     chats.createMessage(chat.id, { is_user: true, name: "User", content: "Hello." }, userId);
-    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async () => (
-      new Response(sseStream(), { headers: { "content-type": "text/event-stream" } })
-    )) as unknown as typeof fetch);
+    let transportTimeout: BunFetchRequestInit["timeout"];
+    const providerFetch = spyOn(globalThis, "fetch").mockImplementation(((_url: RequestInfo | URL, init?: BunFetchRequestInit) => {
+      transportTimeout = init?.timeout;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      });
+    }) as typeof fetch);
+    fetchSpy = providerFetch;
     const { generationId } = await startGeneration({
       userId, chat_id: chat.id, connection_id: connectionId, generation_type: "normal",
     });
@@ -127,13 +132,70 @@ describe("chat stream admission lease", () => {
       expect(entry.controller.signal.aborted).toBe(false);
       release();
       await holder;
-      await waitFor(hasActiveChatLease);
-      // Once admitted, a provider that stops sending tokens must still time out.
-      sweepInactiveGenerations(entry.lastTokenAt + GENERATION_IDLE_TIMEOUT_MS + 60_000);
-      expect(entry.controller.signal.aborted).toBe(true);
+      await waitFor(() => providerFetch.mock.calls.length > 0);
+      expect(hasActiveChatLease()).toBe(true);
+      expect(transportTimeout).toBe(45 * 60_000);
+      sweepInactiveGenerations(entry.lastTokenAt + GENERATION_IDLE_TIMEOUT_MS);
+      expect(entry.controller.signal.aborted).toBe(false);
+      sweepInactiveGenerations(entry.lastTokenAt + GENERATION_IDLE_TIMEOUT_MS + 1);
+      await waitFor(() => getActiveGeneration(generationId) === undefined);
+      expect(ended.filter((event) => event.generationId === generationId)).toEqual([
+        expect.objectContaining({ errorCode: "generation_timeout" }),
+      ]);
+      expect(hasActiveChatLease()).toBe(false);
     } finally {
       release();
       await holder;
+      stopGeneration(userId, generationId);
+      await waitFor(() => getActiveGeneration(generationId) === undefined);
+    }
+  });
+
+  test.each([200, 503])("reports a silent response body after HTTP %d and preserves partial text", async (status) => {
+    const chat = chats.createChat(userId, {
+      character_id: null,
+      name: "Idle response body test",
+      metadata: { temporary: true, no_preset: true },
+    });
+    chats.createMessage(chat.id, { is_user: true, name: "User", content: "Hello." }, userId);
+
+    const partial = "A partial reply.";
+    let waitingForBody = false;
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (status !== 200) return;
+        const events = [
+          { type: "message_start", message: { usage: { input_tokens: 10, output_tokens: 1 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+          { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: partial } },
+        ];
+        controller.enqueue(new TextEncoder().encode(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("")));
+      },
+      pull() { waitingForBody = true; },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(new Response(body, {
+      status,
+      headers: { "content-type": status === 200 ? "text/event-stream" : "application/json" },
+    }));
+    const { generationId } = await startGeneration({
+      userId, chat_id: chat.id, connection_id: connectionId, generation_type: "normal",
+    });
+    try {
+      await waitFor(() => waitingForBody);
+      expect(waitingForBody).toBe(true);
+      const entry = getActiveGeneration(generationId)!;
+      sweepInactiveGenerations(entry.lastTokenAt + GENERATION_IDLE_TIMEOUT_MS + 1);
+      await waitFor(() => getActiveGeneration(generationId) === undefined);
+
+      const terminalEvents = ended.filter((event) => event.generationId === generationId);
+      expect(terminalEvents).toEqual([expect.objectContaining({ errorCode: "generation_timeout" })]);
+      expect(cancelled).toBe(true);
+      if (status === 200) {
+        expect(chats.getMessage(userId, terminalEvents[0].messageId)?.content).toBe(partial);
+      }
+    } finally {
       stopGeneration(userId, generationId);
       await waitFor(() => getActiveGeneration(generationId) === undefined);
     }
@@ -173,6 +235,8 @@ describe("chat stream admission lease", () => {
     expect(stopGeneration(userId, result.generationId)).toBe(true);
     await waitFor(() => ended.some((event) => event.generationId === result.generationId));
     await waitFor(() => getActiveGeneration(result.generationId) === undefined);
+    expect(pool.getPoolEntry(result.generationId)?.status).toBe("stopped");
+    expect(ended.find((event) => event.generationId === result.generationId)?.errorCode).toBeUndefined();
 
     // The stream consumer throws while Stop is in flight (inside the
     // cooperative yielder). Without a finally around the loop the iterator is

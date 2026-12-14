@@ -181,6 +181,8 @@ export function flattenContentForDisplay(
 }
 
 export interface GenerationRequest {
+  /** Socket idle timeout for calls backed by a generation watchdog. */
+  providerIdleTimeoutMs?: number;
   /** Internal activity notification for streamed tool arguments; never serialized. */
   onResponseActivity?: () => void;
   /** Internal observer of the finalized outbound body; never serialized to a provider. */

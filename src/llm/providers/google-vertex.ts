@@ -519,6 +519,7 @@ export class GoogleVertexProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
@@ -526,7 +527,7 @@ export class GoogleVertexProvider implements LlmProvider {
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey, accessToken] });
 
-    if (!res.ok) await throwProviderResponseError("Vertex AI", "generate", res);
+    if (!res.ok) await throwProviderResponseError("Vertex AI", "generate", res, request.signal);
 
     const data = (await readJsonWithAbort<any>(res, request.signal)) as any;
     return parseGoogleResponse(data, this.displayName, request.parameters?._replay_thought_signatures === true);
@@ -571,6 +572,7 @@ export class GoogleVertexProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${accessToken}`,
@@ -578,7 +580,7 @@ export class GoogleVertexProvider implements LlmProvider {
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey, accessToken] });
 
-    if (!res.ok) await throwProviderResponseError("Vertex AI", "stream", res);
+    if (!res.ok) await throwProviderResponseError("Vertex AI", "stream", res, request.signal);
 
     yield* readGoogleStream(res, this.displayName, request.parameters?._replay_thought_signatures === true, request.signal, request.onResponseActivity);
   }

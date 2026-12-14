@@ -40,11 +40,12 @@ export class PollinationsTextProvider extends OpenAICompatibleProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers,
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "generate", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "generate", res, request.signal);
 
     const data = (await readJsonWithAbort<any>(res, request.signal)) as any;
     const choice = data.choices?.[0];
@@ -79,11 +80,12 @@ export class PollinationsTextProvider extends OpenAICompatibleProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers,
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "stream", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "stream", res, request.signal);
 
     const reader = res.body!.getReader();
     const decoder = new TextDecoder();

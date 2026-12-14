@@ -167,11 +167,12 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, GENERATE_OPERATION, res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, GENERATE_OPERATION, res, request.signal);
 
     const data = (await readJsonWithAbort<any>(res, request.signal)) as any;
     throwIfProviderError(data, this.displayName, GENERATE_OPERATION);
@@ -240,11 +241,12 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, STREAM_OPERATION, res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, STREAM_OPERATION, res, request.signal);
 
     const toolCallBuffer: { id: string; name: string; argsJson: string }[] = [];
     const reasoningDetails = new ReasoningDetailsAccumulator();

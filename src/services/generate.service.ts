@@ -177,6 +177,7 @@ import { injectConnectionMetadataFlags } from "./generation/connection-metadata"
 import {
   clearActiveChatGeneration,
   clearActiveChatGenerationById,
+  GenerationIdleTimeoutError,
   getActiveChatGeneration,
   getActiveGeneration,
   registerActiveGeneration,
@@ -3011,7 +3012,9 @@ export async function startGeneration(
 
         // User aborts and extension-requested cancels both emit stop events so
         // the frontend resets its streaming state.
-        if (abortController.signal.aborted || err instanceof GenerationCancelledByExtensionError) {
+        const reason: unknown = abortController.signal.reason;
+        const timeout = reason instanceof GenerationIdleTimeoutError ? reason : undefined;
+        if ((abortController.signal.aborted && !timeout) || err instanceof GenerationCancelledByExtensionError) {
           // Clean up staged message if one was created (sidecar council mode)
           if (stagedMessageId) {
             try {
@@ -3043,8 +3046,9 @@ export async function startGeneration(
 
         abortChatBackground(input.userId, input.chat_id);
 
-        const msg = errorMessage(err);
-        const failure = generationFailurePayload(err, msg, lifecycle.connectionName);
+        const error = timeout ?? err;
+        const msg = errorMessage(error);
+        const failure = generationFailurePayload(error, msg, lifecycle.connectionName);
         pool.errorPool(generationId, msg, failure);
         eventBus.emit(
           EventType.GENERATION_ENDED,
@@ -3739,6 +3743,10 @@ async function runGeneration(
   // Record streaming mode on the pool entry for metrics
   if (poolEntry) poolEntry.wasStreaming = useStreaming;
 
+  // Keep Bun's socket idle timer above the chat watchdog's 30-minute budget
+  // so the generation can report a timeout and save any partial output first.
+  const providerIdleTimeoutMs = 45 * 60_000;
+
   let emittedStopped = false;
   try {
     const inlineMcpTimeoutMs = tools?.length
@@ -3801,6 +3809,7 @@ async function runGeneration(
           const leasedSignal = withLeaseAbort(signal, lease);
           return useStreaming
             ? provider.generateStream(apiKey, apiUrl, {
+                providerIdleTimeoutMs,
                 onProviderRequest: lifecycle.onProviderRequest,
                 messages: prepareInlineWebSearchMessagesForProvider(generationMessages),
                 model,
@@ -3811,6 +3820,7 @@ async function runGeneration(
               })
             : (async function* () {
                 const result = await provider.generate(apiKey, apiUrl, {
+                  providerIdleTimeoutMs,
                   onProviderRequest: lifecycle.onProviderRequest,
                   messages: prepareInlineWebSearchMessagesForProvider(generationMessages),
                   model,
@@ -3866,6 +3876,7 @@ async function runGeneration(
           const receivedAt = Date.now();
 
           if (signal.aborted) {
+            if (signal.reason instanceof GenerationIdleTimeoutError) throw signal.reason;
             const persisted = await persistPartialContent();
             flushPendingStreamSegments();
             pool.stopPool(generationId);
@@ -4072,6 +4083,8 @@ async function runGeneration(
           : []),
       ];
     }
+
+    if (signal.reason instanceof GenerationIdleTimeoutError) throw signal.reason;
 
     // Clean exit after abort — the stream may have returned done:true via
     // readWithAbort without ever re-entering the for-await body, so the
@@ -4526,11 +4539,10 @@ async function runGeneration(
       fireExpressionDetection(userId, chatId, lifecycle, messageId).catch(() => {});
     }
   } catch (err: unknown) {
-    // If the stream iterator threw because the abort signal fired (rather than
-    // the in-loop `signal.aborted` branch catching it first), treat this as a
-    // user-initiated stop, not an error. On Bun for Windows the thrown value
-    // may be `null` in this case, which is why errorMessage() is used.
-    if (signal.aborted) {
+    // Inspect the signal because Bun on Windows can throw null on abort.
+    // The watchdog uses a distinct reason so the timeout reaches clients.
+    const timeout = signal.reason instanceof GenerationIdleTimeoutError ? signal.reason : undefined;
+    if (signal.aborted && !timeout) {
       // Skip if the post-loop / in-loop branch already emitted — catches
       // the case where a later .next() race threw AFTER the loop body's
       // STOPPED emission had already fired.
@@ -4563,11 +4575,12 @@ async function runGeneration(
         emittedStopped = true;
       }
     } else {
-      const msg = enrichUnauthenticatedConnectionError(errorMessage(err), err, {
+      const error = timeout ?? err;
+      const msg = enrichUnauthenticatedConnectionError(errorMessage(error), error, {
         apiKey,
         connectionName: lifecycle.connectionName,
       });
-      const failure = generationFailurePayload(err, msg, lifecycle.connectionName);
+      const failure = generationFailurePayload(error, msg, lifecycle.connectionName);
       abortChatBackground(userId, chatId);
       // Socket drops, provider 5xx mid-stream, etc. — persist whatever was
       // already streamed so the user keeps the visible content rather than
