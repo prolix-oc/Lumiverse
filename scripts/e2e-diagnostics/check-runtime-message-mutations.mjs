@@ -10,7 +10,11 @@ import { launchTestBrowser } from './browser-runtime.mjs'
 const root = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const source = ts.createSourceFile('useWebSocket.ts', readFileSync(join(root, 'frontend/src/ws/useWebSocket.ts'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
 const callbacks = new Map()
+let invalidatePresetHistoryForChange
 function visit(node) {
+  if (ts.isFunctionDeclaration(node) && node.name?.text === 'invalidatePresetHistoryForChange') {
+    invalidatePresetHistoryForChange = node.getText(source)
+  }
   if (ts.isCallExpression(node) && node.expression.getText(source) === 'wsClient.on') {
     callbacks.set(node.arguments[0].getText(source), node.arguments[1].getText(source))
   }
@@ -19,6 +23,7 @@ function visit(node) {
 visit(source)
 assert.ok(callbacks.has('EventType.MESSAGE_SENT'))
 assert.ok(callbacks.has('EventType.MESSAGE_EDITED'))
+assert.ok(invalidatePresetHistoryForChange)
 
 // Exercise the production store and WebSocket callbacks with controlled events,
 // without credentials, a live backend, or extension installation.
@@ -30,8 +35,12 @@ try {
     import { createStore } from ${JSON.stringify(join(root, 'frontend/node_modules/zustand/vanilla.js'))};
     import { createChatSlice } from ${JSON.stringify(join(root, 'frontend/src/store/slices/chat.ts'))};
     import { getHistoryBoundary } from ${JSON.stringify(join(root, 'frontend/src/lib/history-page-loader.ts'))};
+    import { selectedPresetHistorySignature } from ${JSON.stringify(join(root, 'frontend/src/lib/preset-history.ts'))};
     const store = createStore()(createChatSlice);
     const invalidateDisplayRegexCacheForMessage = () => {};
+    const historyInvalidations = [];
+    const invalidateDisplayRegexCacheForPresetHistory = chatId => historyInvalidations.push(chatId);
+    ${invalidatePresetHistoryForChange}
     const isLocalStreamPlaceholderId = id => typeof id === 'string' && /^__(stream|regen)_placeholder_/.test(id);
     const sent = ${callbacks.get('EventType.MESSAGE_SENT')};
     const edited = ${callbacks.get('EventType.MESSAGE_EDITED')};
@@ -40,7 +49,7 @@ try {
     store.subscribe(state => {
       document.querySelector('output').textContent = state.messages.map(row => row.id).join(',');
     });
-    window.fixture = { store, sent, edited, message, getHistoryBoundary };
+    window.fixture = { store, sent, edited, message, getHistoryBoundary, historyInvalidations };
   `)
   const build = spawnSync('bun', ['build', entry, '--target=browser', '--tsconfig-override=' + join(root, 'frontend/tsconfig.json'),
     '--define=import.meta.env={}', '--outfile=' + bundle], { encoding: 'utf8', cwd: root })
@@ -57,14 +66,16 @@ try {
         await page.goto('http://fixture.local/')
         await page.addScriptTag({ content: javascript })
         const result = await page.evaluate(() => {
-          const { store, sent, edited, message, getHistoryBoundary } = window.fixture
+          const { store, sent, edited, message, getHistoryBoundary, historyInvalidations } = window.fixture
           store.setState({ activeChatId: 'chat', messages: [message('user', 0, true), message('assistant', 1)], totalChatLength: 2 })
           let state = store.getState()
           state.beginStreaming(undefined, 'continue')
           state.startStreaming('generation', undefined, 'continue')
           store.setState({ streamingContent: 'continuation buffer' })
           sent({ chatId: 'chat', authored: true, inserted: true, message: message('inserted', 1, true) })
-          sent({ chatId: 'chat', message: message('generated-completion', 3) })
+          const generated = message('generated-completion', 3)
+          generated.extra = { generationMetrics: { presetId: 'preset', presetName: 'Recorded preset' } }
+          sent({ chatId: 'chat', message: generated })
           state = store.getState()
           const duringStream = { ids: state.messages.map(row => row.id), indexes: state.messages.map(row => row.index_in_chat),
             content: state.streamingContent, streaming: state.isStreaming }
@@ -86,12 +97,13 @@ try {
           const pagination = { id: boundary.id, index: boundary.index_in_chat, loaded: state.messages.length, total: state.totalChatLength }
           state.prependMessages([message('offscreen', 0, true), ...Array.from({ length: 50 }, (_, index) => message('row-' + index, index + 1))])
           state = store.getState()
-          return { duringStream, roleEdit, pagination, loaded: state.messages.length, unique: new Set(state.messages.map(row => row.id)).size }
+          return { duringStream, roleEdit, pagination, loaded: state.messages.length, unique: new Set(state.messages.map(row => row.id)).size, historyInvalidations }
         })
         assert.deepEqual(result, {
           duringStream: { ids: ['user', 'inserted', 'assistant'], indexes: [0, 1, 2], content: 'continuation buffer', streaming: true },
           roleEdit: { role: true, content: 'Edited speaker', total: 3 },
           pagination: { id: 'row-50', index: 51, loaded: 50, total: 101 }, loaded: 101, unique: 101,
+          historyInvalidations: ['chat'],
         })
         assert.equal((await page.locator('output').textContent()).split(',').length, 101)
         assert.deepEqual(errors, [])

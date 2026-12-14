@@ -32,6 +32,8 @@ export function watchImportJob(userId: string, refresh: (jobId: string) => Promi
   let polling = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const current = () => !stopped && useStore.getState().isAuthenticated && useStore.getState().user?.id === userId
+  // A visibility change also fires as the outgoing page is hidden during navigation.
+  const canPoll = () => document.visibilityState === 'visible' && current()
   // The Android restore notification reconnects to the local server first.
   // Open its controls after authentication, including after a process restart.
   const location = new URL(window.location.href)
@@ -41,7 +43,7 @@ export function watchImportJob(userId: string, refresh: (jobId: string) => Promi
     useStore.getState().openSettings('dataPortability')
   }
   const poll = async () => {
-    if (polling || !current()) return
+    if (polling || !canPoll()) return
     clearTimeout(timer)
     let jobId = pendingImportJob(userId)
     polling = true
@@ -49,13 +51,13 @@ export function watchImportJob(userId: string, refresh: (jobId: string) => Promi
       // A restarted Android backend can have a new origin and no localStorage.
       if (!jobId) {
         const { jobs } = await userDataApi.getImportJobs()
-        if (!current()) return
+        if (!canPoll()) return
         jobId = pendingImportJob(userId) ?? jobs[0]?.jobId
         if (!jobId) return
         trackImportJob(userId, jobId)
       }
       const job = await userDataApi.getImportStatus(jobId)
-      if (!current() || pendingImportJob(userId) !== jobId) return
+      if (!canPoll() || pendingImportJob(userId) !== jobId) return
       if (job.status === 'complete' || job.status === 'failed' || job.status === 'cancelled') {
         // Imports commit batches. Even a cancelled job may have restored rows.
         await refresh(jobId)
@@ -64,7 +66,7 @@ export function watchImportJob(userId: string, refresh: (jobId: string) => Promi
     } catch (error) {
       // A backend restart discards in-memory jobs but can retain committed
       // batches. Refresh those too, then stop tracking the vanished job.
-      if (current() && (error as { status?: number }).status === 404) {
+      if (canPoll() && (error as { status?: number }).status === 404) {
         try {
           await refresh(jobId)
           if (current()) forgetImportJob(userId, jobId)
@@ -72,7 +74,7 @@ export function watchImportJob(userId: string, refresh: (jobId: string) => Promi
       }
     } finally {
       polling = false
-      if (current() && pendingImportJob(userId)) timer = setTimeout(poll, 2000)
+      if (canPoll() && pendingImportJob(userId)) timer = setTimeout(poll, 2000)
     }
   }
   const wake = () => { void poll() }

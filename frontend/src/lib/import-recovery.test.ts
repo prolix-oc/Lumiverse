@@ -13,7 +13,7 @@ let previous: Record<string, unknown>
 const refresh = mock(async () => {})
 const openSettings = mock()
 beforeEach(() => {
-  dom = new JSDOM('', { url: 'http://localhost/' })
+  dom = new JSDOM('', { url: 'http://localhost/', pretendToBeVisual: true })
   previous = Object.fromEntries(['window', 'document', 'localStorage'].map(key => [key, Reflect.get(globalThis, key)]))
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage })
   user = 'owner'
@@ -31,6 +31,42 @@ afterEach(() => {
 })
 async function settle() { for (let i = 0; i < 8; i++) await Promise.resolve() }
 async function tick() { jest.advanceTimersByTime(2000); await settle() }
+function setVisibility(value: 'hidden' | 'visible') {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+  document.dispatchEvent(new dom.window.Event('visibilitychange'))
+}
+
+test('does not start import discovery as the document becomes hidden', async () => {
+  stop = watchImportJob(user, refresh)
+  await settle()
+  expect(getImportJobs).toHaveBeenCalledTimes(1)
+
+  setVisibility('hidden')
+  await settle()
+  expect(getImportJobs).toHaveBeenCalledTimes(1)
+
+  setVisibility('visible')
+  await settle()
+  expect(getImportJobs).toHaveBeenCalledTimes(2)
+})
+
+test('resumes a known import after a hidden polling tick', async () => {
+  getImportStatus.mockResolvedValueOnce({ status: 'running' }).mockResolvedValue({ status: 'complete' })
+  trackImportJob(user, 'job')
+  stop = watchImportJob(user, refresh)
+  await settle()
+  expect(getImportStatus).toHaveBeenCalledTimes(1)
+
+  setVisibility('hidden')
+  await tick()
+  expect(getImportStatus).toHaveBeenCalledTimes(1)
+  expect(pendingImportJob(user)).toBe('job')
+
+  setVisibility('visible')
+  await settle()
+  expect(refresh).toHaveBeenCalledWith('job')
+  expect(pendingImportJob(user)).toBeNull()
+})
 
 test('recovers completion with the settings panel closed and no WebSocket', async () => {
   getImportStatus.mockResolvedValueOnce({ status: 'running' }).mockResolvedValue({ status: 'complete' })
