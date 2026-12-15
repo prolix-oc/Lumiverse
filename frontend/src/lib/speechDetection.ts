@@ -167,8 +167,15 @@ function protectMarkers(text: string, pattern: RegExp) {
 /** Tag names users can add: the same shape the tag sweeps recognize. */
 const TTS_TAG_INPUT_RE = new RegExp(String.raw`^(${TAG_NAME})$|^<\s*(?:\/\s*(${TAG_NAME})\s*|(${TAG_NAME})\s*\/?\s*)>$`, 'i')
 
-/** A bare base tag name, after any delimiters and modifiers are removed. */
-const TTS_TAG_NAME_RE = /^[a-z][\w-]*$/
+/**
+ * Accepted ignored-tag input: a bare name, a `[[name]]` / `[name]` wrapper
+ * (open or close), or an `<name>` / `</name>` / `<name/>` tag. The whole
+ * entry must be valid; malformed modifiers or trailing text are rejected.
+ */
+const TTS_IGNORED_TAG_INPUT_RE = new RegExp(
+  String.raw`^(?:(${TAG_NAME})|\[\[\s*\/?\s*(${TAG_NAME})\s*\]\]|\[\s*\/?\s*(${TAG_NAME})\s*\]|<\/\s*(${TAG_NAME})\s*>|<(${TAG_NAME})\s*\/?\s*>)$`,
+  'i',
+)
 
 /**
  * Normalize input such as `State`, `[[state]]`, `[/ooc]`, `</ooc>` or
@@ -177,12 +184,8 @@ const TTS_TAG_NAME_RE = /^[a-z][\w-]*$/
  * Returns null when the input can't be a tag name.
  */
 export function normalizeTtsIgnoredTagName(input: string): string | null {
-  const name = input.trim()
-    .replace(/^(?:<|\[{1,2})\s*\/?\s*/, '')
-    .replace(/\s*\/?\s*(?:>|\]{1,2})$/, '')
-    .split(':', 1)[0]
-    .toLowerCase()
-  return TTS_TAG_NAME_RE.test(name) ? name : null
+  const match = TTS_IGNORED_TAG_INPUT_RE.exec(input.trim())
+  return match ? baseTagName(match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5]) : null
 }
 
 /** Normalized, de-duplicated ignored tags; invalid names are dropped. */

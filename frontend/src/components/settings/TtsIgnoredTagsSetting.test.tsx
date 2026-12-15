@@ -51,7 +51,8 @@ mock.module('./VoiceSettings.module.css', () => ({
 
 // react-dom picks its input-event strategy at load time, so load it after the DOM exists.
 const { createRoot } = await import('react-dom/client')
-const { default: TtsIgnoredTagsSetting, parseTtsIgnoredTagDraft, COPY_FEEDBACK_MS } = await import('./TtsIgnoredTagsSetting')
+const { default: TtsIgnoredTagsSetting, parseTtsIgnoredTagDraft } = await import('./TtsIgnoredTagsSetting')
+const { COPY_FEEDBACK_MS } = await import('./TtsTagListSetting')
 
 let root: Root | null = null
 let host: HTMLDivElement | null = null
@@ -121,6 +122,14 @@ describe('parseTtsIgnoredTagDraft', () => {
     const parsed = parseTtsIgnoredTagDraft('internal_states, state, ct, loc, time, date,\nweather, room, user_pos, entries, obstacles, audio, pacing.', [])
     expect(parsed.added).toEqual(['internal_states', 'state', 'ct', 'loc', 'time', 'date', 'weather', 'room', 'user_pos', 'entries', 'obstacles', 'audio', 'pacing'])
     expect(parsed).toMatchObject({ invalid: [], duplicate: [] })
+  })
+
+  test('keeps URLs and malformed markers intact instead of splitting them into tags', () => {
+    expect(parseTtsIgnoredTagDraft('olive.moss. https://example.test <denim:bad/tone>', [])).toEqual({
+      added: ['olive', 'moss'],
+      invalid: ['https://example.test', '<denim:bad/tone>'],
+      duplicate: [],
+    })
   })
 })
 
@@ -266,6 +275,7 @@ describe('TtsIgnoredTagsSetting', () => {
     expect(host!.querySelector('[role="dialog"]')).toBeNull()
     expect(saved).toEqual([])
     expect(chips()).toEqual(['state', 'ooc'])
+    expect(document.activeElement).toBe(buttonByText('voice.ignoredTagsClearAll')!)
   })
 
   test('confirming Clear all empties the list and returns focus to the input', () => {

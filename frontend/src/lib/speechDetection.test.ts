@@ -310,9 +310,10 @@ describe('user-ignored TTS tags', () => {
   })
 
   test('normalizes names typed in any delimiter style', () => {
-    expect(['[[Internal_States]]', '[/ooc]', '</loc>', 'state:world', ' <ct> '].map(normalizeTtsIgnoredTagName))
-      .toEqual(['internal_states', 'ooc', 'loc', 'state', 'ct'])
-    expect(['', '1st', 'not valid', '[[]]'].map(normalizeTtsIgnoredTagName)).toEqual([null, null, null, null])
+    expect(['[[Internal_States]]', '[/ooc]', '</loc>', 'state:world', ' <ct> ', '<ooc/>'].map(normalizeTtsIgnoredTagName))
+      .toEqual(['internal_states', 'ooc', 'loc', 'state', 'ct', 'ooc'])
+    expect(['', '1st', 'not valid', '[[]]', '[state', 'state>', 'https://example.test', '<denim:bad/tone>', 'state:world/foo']
+      .map(normalizeTtsIgnoredTagName)).toEqual([null, null, null, null, null, null, null, null, null])
     expect(normalizeTtsIgnoredTags(['OOC', '[ooc]', 'bad name', 7, 'loc'])).toEqual(['ooc', 'loc'])
     expect(normalizeTtsIgnoredTags(undefined)).toEqual([])
   })
