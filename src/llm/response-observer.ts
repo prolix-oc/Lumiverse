@@ -85,8 +85,9 @@ export function observeProviderResponse(response: Response, observer: ProviderRe
 }
 
 export function observeProviderFailure(observer: ProviderResponseObserver | void, error: unknown, signal?: AbortSignal): void {
+  if (!observer) return;
   try {
-    if (observer?.isActive()) observer.complete({
+    if (observer.isActive()) observer.complete({
       body: null, bodyBytes: 0, outcome: signal?.aborted ? "cancelled" : "failed",
       ...(error instanceof Error ? { error: error.message } : {}),
     });
