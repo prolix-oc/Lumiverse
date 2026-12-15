@@ -76,11 +76,26 @@
   }
 }
 
-/* Fixed-position descendants can escape a root-element overflow clip in
-   WebKit. Clip the actual full-window app compositor layer as well. */
+/* Desktop webviews own the viewport and never scroll. Keep both full-window
+   wrappers out of the fixed-position compositor path; WebKit otherwise backs
+   each one with a full-viewport compositor layer. */
 :global(html[data-tauri-desktop]) .appFrame {
+  position: absolute;
   border-radius: var(--desktop-window-corner-radius);
   clip-path: inset(0 round var(--desktop-window-corner-radius));
+}
+
+:global(html[data-tauri-desktop]) .app {
+  position: absolute;
+}
+
+/* macOS masks the WKWebView content layer to the same corner radius natively
+   (see enforce_frontend_content_corner_radius in frontend.rs), including fixed
+   descendants and the backing layer. Hosts advertising that capability can
+   drop the CSS clip-path, which otherwise promotes the frame to another
+   full-window compositor layer. */
+:global(html[data-tauri-desktop][data-platform='macos'][data-desktop-native-corners]) .appFrame {
+  clip-path: none;
 }
 
 /* Older desktop hosts inject an important native fill on the foreground root. */

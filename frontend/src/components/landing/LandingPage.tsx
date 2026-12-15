@@ -1925,7 +1925,6 @@ function LandingPageNative() {
 
   return (
     <div className={styles.page}>
-      <div className={styles.container} ref={scrollRef} data-component="LandingPage">
       {!hasGlobalWallpaper && (
         <>
           <div className={styles.bg}>
@@ -1938,6 +1937,7 @@ function LandingPageNative() {
         </>
       )}
 
+      <div className={styles.container} ref={scrollRef} data-component="LandingPage">
       <motion.div
         className={clsx(
           styles.content,

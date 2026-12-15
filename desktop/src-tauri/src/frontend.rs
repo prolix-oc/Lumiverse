@@ -593,6 +593,7 @@ fn frontend_startup_shell_script(
         "square" => 0,
         _ => FRONTEND_CORNER_RADIUS,
     };
+    let native_corners = cfg!(target_os = "macos");
     format!(
         r#"(() => {{
   // WKWebView popup configurations inherit the opener's user scripts. Keep
@@ -609,6 +610,7 @@ fn frontend_startup_shell_script(
   set('--lumiverse-startup-primary', snapshot.primary);
   root.setAttribute('data-tauri-desktop', '');
   if (snapshot.surfaceMode) root.setAttribute('data-desktop-surface', snapshot.surfaceMode);
+  if ({native_corners}) root.setAttribute('data-desktop-native-corners', '');
   if (snapshot.surfaceMode === 'opaque') {{
     const rgb = snapshot.nativeColor || [10, 8, 18];
     const color = `rgb(${{rgb.join(',')}})`;

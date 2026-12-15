@@ -2,6 +2,7 @@
 
 .wrapper {
   --drawer-tab-w: 48px;
+  --drawer-slide-duration: 0.35s;
   position: fixed;
   top: var(--app-interactive-safe-top, env(safe-area-inset-top, 0px));
   /* The `bottom: calc(0 - var(--ios-viewport-offset))` pattern used on pure
@@ -15,7 +16,7 @@
   display: flex;
   align-items: stretch;
   pointer-events: none;
-  transition: transform 0.35s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: transform var(--drawer-slide-duration) cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .wrapperCompact {
@@ -38,6 +39,21 @@
 
 .wrapperOpen {
   transform: translateX(0);
+}
+
+/* Keep the off-screen panel mounted for its state and layout width, but hide
+   it once the slide-out finishes. A fixed translated wrapper with a visible
+   full-height panel otherwise keeps a full-panel WebKit compositor backing
+   off-screen; visibility also keeps closed controls out of the tab order. */
+.wrapper:not(.wrapperOpen):not(.wrapperPinned) .drawer {
+  visibility: hidden;
+  transition: visibility 0s linear var(--drawer-slide-duration);
+}
+
+.wrapperOpen .drawer,
+.wrapperPinned .drawer {
+  visibility: visible;
+  transition: visibility 0s linear 0s;
 }
 
 .wrapper.wrapperPinned {
