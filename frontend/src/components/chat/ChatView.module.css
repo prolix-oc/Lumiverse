@@ -515,6 +515,17 @@
   background: color-mix(in srgb, var(--lcs-liquid-specular, transparent) 16%, transparent);
 }
 
+.chatToolbar[data-native-action-side] {
+  justify-content: flex-start;
+  padding: 6px 8px;
+  gap: 6px;
+}
+
+.chatToolbar[data-dock-request='strip'],
+.chatToolbar[data-spindle-occupied] {
+  min-height: 41px;
+}
+
 /* Native-only top dock: the strip is gone, the action capsule floats over the
    conversation, and the message list starts at the top of the page. Extensions
    or a docked Quick Toolbar still need the rail, so those keep the bar. */
@@ -537,17 +548,6 @@
 
 :global(html[data-floating-chat-toolbar]) .chatColumnInner > .chatToolbar[data-dock-request='strip']:not([data-spindle-occupied]):not(:has(> [data-component='QuickToolbar'])) .nativeDockActions {
   pointer-events: auto;
-}
-
-.chatToolbar[data-native-action-side] {
-  justify-content: flex-start;
-  padding: 6px 8px;
-  gap: 6px;
-}
-
-.chatToolbar[data-dock-request='strip'],
-.chatToolbar[data-spindle-occupied] {
-  min-height: 41px;
 }
 
 /* A retained host may remain mounted while its canonical workspace is empty

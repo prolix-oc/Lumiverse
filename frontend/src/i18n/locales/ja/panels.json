@@ -2748,6 +2748,45 @@
       "hint": "サーフェス背面の背景を屈折・ぼかします。ガラス効果が必要です。",
       "requiresGlass": "先にガラス効果を有効にしてください"
     },
+    "floatingTopBar": {
+      "label": "フローティングチャットバー",
+      "hint": "チャットの操作をガラスのピルとして表示し、メッセージを上部から開始できるようにします。オフにすると幅いっぱいの上部ドックに戻ります。"
+    },
+    "liquidGlassStudio": {
+      "title": "マテリアル",
+      "hint": "すべての値はテーマと共に保存されます。スライダーをドラッグするか、プリセットから始めてください。",
+      "reset": "マテリアルをリセット",
+      "presets": "マテリアルプリセット",
+      "preset": {
+        "subtle": "控えめ",
+        "balanced": "バランス",
+        "bold": "大胆",
+        "crystal": "クリスタル"
+      },
+      "group": {
+        "lens": "レンズ",
+        "edge": "エッジ",
+        "body": "本体",
+        "highlights": "ハイライト"
+      },
+      "refraction": "屈折",
+      "cornerRadius": "丸み",
+      "blurRadius": "ぼかし",
+      "saturation": "色",
+      "edgeIntensity": "エッジの強さ",
+      "edgeDistance": "エッジの減衰",
+      "rimIntensity": "リムの強さ",
+      "rimDistance": "リムの減衰",
+      "cornerBoost": "コーナーの光",
+      "baseIntensity": "中央の強さ",
+      "baseDistance": "中央の減衰",
+      "rippleEffect": "波紋",
+      "tintOpacity": "色合い",
+      "specularStrength": "スペキュラ",
+      "rimStrength": "リムハイライト",
+      "warp": "中央ワープ",
+      "warpHint": "拡大レンズのようにサーフェスの中央を屈折させます。"
+    },
     "renderingMode": {
       "label": "描画",
       "hint": "省電力ではぼかしを無効にします。高品質ではデスクトップウィンドウの再起動後、対応する macOS ディスプレイで高リフレッシュレート描画を有効にします。",

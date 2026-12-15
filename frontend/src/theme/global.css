@@ -160,17 +160,6 @@ html[data-liquid-glass] [data-liquid-glass-surface] {
   -webkit-backdrop-filter: blur(max(var(--lcs-liquid-min-blur, 0px), var(--lcs-liquid-blur, 10px))) saturate(var(--lcs-liquid-saturation, 1.35));
 }
 
-/* Surfaces that already paint a translucent glass fill but were never given a
-   backdrop filter — the chat toolbar and find bar, the drawer handle, and
-   similar chrome — opt in with `data-liquid-glass-blur`. They keep their own
-   paint, get the same blur + refraction, and must not also carry
-   `data-liquid-glass-surface`: the full-pane rule above already supplies both,
-   and two rules would stack two displacement passes on one element. */
-html[data-liquid-glass] [data-liquid-glass-blur]:not([data-liquid-glass-surface]) {
-  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
-  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
-}
-
 /* Engines disagree on whether an SVG filter may appear inside backdrop-filter:
    Chromium renders the displacement, others reject the function or accept it
    without rendering (Chromium reports no support for the `-webkit-` form).

@@ -29,24 +29,6 @@ const GROUPS: readonly ControlGroup[] = [
   { id: 'highlights', keys: ['specularStrength', 'rimStrength'] },
 ]
 
-const CONTROL_LABEL_KEYS: Record<LiquidGlassNumberControl, string> = {
-  refraction: 'refraction',
-  cornerRadius: 'cornerRadius',
-  blurRadius: 'blurRadius',
-  saturation: 'saturation',
-  edgeIntensity: 'edgeIntensity',
-  edgeDistance: 'edgeDistance',
-  rimIntensity: 'rimIntensity',
-  rimDistance: 'rimDistance',
-  cornerBoost: 'cornerBoost',
-  baseIntensity: 'baseIntensity',
-  baseDistance: 'baseDistance',
-  rippleEffect: 'rippleEffect',
-  tintOpacity: 'tintOpacity',
-  specularStrength: 'specularStrength',
-  rimStrength: 'rimStrength',
-}
-
 /** Write frames are coalesced; a drag should not rebuild the normal map per pixel. */
 const COMMIT_DELAY_MS = 90
 
@@ -209,7 +191,7 @@ export default function LiquidGlassStudio({
             const value = draft[key] as number
             return (
               <label key={key} className={styles.row}>
-                <span className={styles.label}>{t(CONTROL_LABEL_KEYS[key])}</span>
+                <span className={styles.label}>{t(key)}</span>
                 <input
                   type="range"
                   min={min}
@@ -217,7 +199,7 @@ export default function LiquidGlassStudio({
                   step={step}
                   value={value}
                   disabled={disabled}
-                  aria-label={t(CONTROL_LABEL_KEYS[key])}
+                  aria-label={t(key)}
                   aria-valuetext={formatValue(key, value)}
                   // React treats a controlled input with no `onChange` as
                   // read-only and warns; the store write itself is coalesced,

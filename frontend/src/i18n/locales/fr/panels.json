@@ -2752,6 +2752,45 @@
       "hint": "Réfracte et floute l'arrière-plan derrière les surfaces. Nécessite les effets de verre.",
       "requiresGlass": "Activez d'abord les effets de verre"
     },
+    "floatingTopBar": {
+      "label": "Barre de chat flottante",
+      "hint": "Garde les actions du chat dans une pastille de verre et laisse les messages commencer en haut. Désactivé restaure le dock supérieur complet."
+    },
+    "liquidGlassStudio": {
+      "title": "Matériau",
+      "hint": "Chaque valeur est enregistrée avec le thème. Faites glisser un curseur ou partez d'un préréglage.",
+      "reset": "Réinitialiser le matériau",
+      "presets": "Préréglages du matériau",
+      "preset": {
+        "subtle": "Subtil",
+        "balanced": "Équilibré",
+        "bold": "Audacieux",
+        "crystal": "Cristal"
+      },
+      "group": {
+        "lens": "Lentille",
+        "edge": "Bord",
+        "body": "Corps",
+        "highlights": "Reflets"
+      },
+      "refraction": "Réfraction",
+      "cornerRadius": "Arrondi",
+      "blurRadius": "Flou",
+      "saturation": "Couleur",
+      "edgeIntensity": "Intensité du bord",
+      "edgeDistance": "Atténuation du bord",
+      "rimIntensity": "Intensité du rebord",
+      "rimDistance": "Atténuation du rebord",
+      "cornerBoost": "Lueur des coins",
+      "baseIntensity": "Intensité centrale",
+      "baseDistance": "Atténuation centrale",
+      "rippleEffect": "Ondulation",
+      "tintOpacity": "Teinte",
+      "specularStrength": "Spéculaire",
+      "rimStrength": "Reflet du rebord",
+      "warp": "Déformation centrale",
+      "warpHint": "Réfracte le centre d'une surface comme une lentille grossissante."
+    },
     "renderingMode": {
       "label": "Rendu",
       "hint": "Économie désactive le flou ; Qualité active le taux de rafraîchissement élevé sur les écrans macOS compatibles après le redémarrage de la fenêtre.",

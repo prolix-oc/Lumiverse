@@ -2756,6 +2756,45 @@
       "hint": "Rifrange e sfoca lo sfondo dietro le superfici. Richiede gli effetti vetro.",
       "requiresGlass": "Attiva prima gli effetti vetro"
     },
+    "floatingTopBar": {
+      "label": "Barra chat flottante",
+      "hint": "Mantiene le azioni della chat come una pillola di vetro e fa iniziare i messaggi dall'alto. Disattivato ripristina il dock superiore completo."
+    },
+    "liquidGlassStudio": {
+      "title": "Materiale",
+      "hint": "Ogni valore viene salvato con il tema. Trascina un cursore o parti da una preimpostazione.",
+      "reset": "Reimposta materiale",
+      "presets": "Preimpostazioni materiale",
+      "preset": {
+        "subtle": "Sottile",
+        "balanced": "Bilanciato",
+        "bold": "Deciso",
+        "crystal": "Cristallo"
+      },
+      "group": {
+        "lens": "Lente",
+        "edge": "Bordo",
+        "body": "Corpo",
+        "highlights": "Riflessi"
+      },
+      "refraction": "Rifrazione",
+      "cornerRadius": "Arrotondamento",
+      "blurRadius": "Sfocatura",
+      "saturation": "Colore",
+      "edgeIntensity": "Intensità bordo",
+      "edgeDistance": "Caduta bordo",
+      "rimIntensity": "Intensità orlo",
+      "rimDistance": "Caduta orlo",
+      "cornerBoost": "Bagliore angoli",
+      "baseIntensity": "Intensità centro",
+      "baseDistance": "Caduta centro",
+      "rippleEffect": "Increspatura",
+      "tintOpacity": "Tinta",
+      "specularStrength": "Speculare",
+      "rimStrength": "Riflesso orlo",
+      "warp": "Distorsione centrale",
+      "warpHint": "Rifrange il centro di una superficie come una lente d'ingrandimento."
+    },
     "renderingMode": {
       "label": "Rendering",
       "hint": "Risparmio disattiva la sfocatura; Qualità abilita l'alta frequenza di aggiornamento sui display macOS supportati dopo il riavvio della finestra.",

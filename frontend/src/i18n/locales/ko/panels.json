@@ -3097,6 +3097,45 @@
       "hint": "표면 뒤의 배경을 굴절시키고 흐리게 합니다. 글래스 효과가 필요합니다.",
       "requiresGlass": "먼저 글래스 효과를 켜세요"
     },
+    "floatingTopBar": {
+      "label": "플로팅 채팅 바",
+      "hint": "채팅 작업을 유리 알약 형태로 유지하고 메시지가 맨 위에서 시작하도록 합니다. 끄면 전체 상단 도크로 돌아갑니다."
+    },
+    "liquidGlassStudio": {
+      "title": "재질",
+      "hint": "모든 값이 테마와 함께 저장됩니다. 슬라이더를 드래그하거나 프리셋에서 시작하세요.",
+      "reset": "재질 초기화",
+      "presets": "재질 프리셋",
+      "preset": {
+        "subtle": "은은함",
+        "balanced": "균형",
+        "bold": "강렬함",
+        "crystal": "크리스털"
+      },
+      "group": {
+        "lens": "렌즈",
+        "edge": "가장자리",
+        "body": "본체",
+        "highlights": "하이라이트"
+      },
+      "refraction": "굴절",
+      "cornerRadius": "둥글기",
+      "blurRadius": "흐림",
+      "saturation": "색상",
+      "edgeIntensity": "가장자리 강도",
+      "edgeDistance": "가장자리 감쇠",
+      "rimIntensity": "테두리 강도",
+      "rimDistance": "테두리 감쇠",
+      "cornerBoost": "모서리 광택",
+      "baseIntensity": "중앙 강도",
+      "baseDistance": "중앙 감쇠",
+      "rippleEffect": "물결",
+      "tintOpacity": "색조",
+      "specularStrength": "스페큘러",
+      "rimStrength": "테두리 하이라이트",
+      "warp": "중앙 왜곡",
+      "warpHint": "돋보기처럼 표면 중앙을 굴절시킵니다."
+    },
     "renderingMode": {
       "label": "렌더링",
       "hint": "효율 모드는 흐림 효과를 제거하며, 품질 모드는 데스크톱 창을 다시 시작한 후 지원되는 macOS 디스플레이에서 고주사율 렌더링을 활성화합니다.",
