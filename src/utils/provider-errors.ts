@@ -1,4 +1,4 @@
-import { closeConnection, readWithAbort } from "../llm/stream-utils";
+import { closeConnection, fetchWithPreflightAbort, readJsonWithAbort, readWithAbort } from "../llm/stream-utils";
 
 export interface ParsedProviderErrorBody {
   code?: string;
@@ -256,9 +256,11 @@ export async function throwProviderResponseError(provider: string, operation: st
 }
 
 export async function fetchProviderJson<T>(provider: string, operation: string, input: RequestInfo | URL, init?: RequestInit): Promise<T> {
+  const { signal: rawSignal, ...requestInit } = init ?? {};
+  const signal = rawSignal ?? undefined;
   let res: Response;
   try {
-    res = await fetch(input, init);
+    res = await fetchWithPreflightAbort(input, requestInit as BunFetchRequestInit, signal);
   } catch (err) {
     throw new ProviderRequestError({
       provider,
@@ -268,9 +270,9 @@ export async function fetchProviderJson<T>(provider: string, operation: string, 
     });
   }
 
-  if (!res.ok) await throwProviderResponseError(provider, operation, res);
+  if (!res.ok) await throwProviderResponseError(provider, operation, res, signal);
   try {
-    return await res.json() as T;
+    return await readJsonWithAbort<T>(res, signal);
   } catch (err) {
     if (err instanceof ProviderRequestError) throw err;
     throw new ProviderRequestError({

@@ -66,4 +66,17 @@ describe('long message expansion session state', () => {
     store.getState().setLongMessageExpanded('chat-1', 'message-1', false)
     expect(store.getState().expandedLongMessageKeys).toEqual([secondKey])
   })
+
+  test('bounds retained expansion keys across a long session', () => {
+    const store = createStore<UISlice>()(createUISlice)
+
+    for (let index = 0; index < 700; index += 1) {
+      store.getState().setLongMessageExpanded('chat-1', `message-${index}`, true)
+    }
+
+    const keys = store.getState().expandedLongMessageKeys
+    expect(keys.length).toBeLessThanOrEqual(500)
+    expect(keys).not.toContain(longMessageExpansionKey('chat-1', 'message-0'))
+    expect(keys).toContain(longMessageExpansionKey('chat-1', 'message-699'))
+  })
 })

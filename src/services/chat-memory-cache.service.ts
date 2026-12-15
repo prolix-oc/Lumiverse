@@ -568,7 +568,9 @@ class ChatMemoryRefreshQueue {
     if (this.timer) return;
     this.timer = setTimeout(() => {
       this.timer = null;
-      void this.process();
+      void this.process().catch((err) => {
+        console.error("[chat-memory-cache] Background refresh queue failed:", err);
+      });
     }, REFRESH_DEBOUNCE_MS);
   }
 
@@ -579,7 +581,11 @@ class ChatMemoryRefreshQueue {
     try {
       while (this.queue.length > 0) {
         const job = this.queue.shift()!;
-        await refreshChatMemoryCache(job.userId, job.chatId);
+        try {
+          await refreshChatMemoryCache(job.userId, job.chatId);
+        } catch (err) {
+          console.error(`[chat-memory-cache] Background refresh failed for chat ${job.chatId}:`, err);
+        }
       }
     } finally {
       this.processing = false;

@@ -3067,7 +3067,17 @@ export async function startGeneration(
       } finally {
         resolveCompletion();
       }
-    })();
+    })().catch((err) => {
+      console.error("[generate] Detached generation continuation failed:", err);
+      try {
+        removeActiveGeneration(generationId);
+        clearActiveChatGeneration(input.userId, input.chat_id, generationId);
+      } catch { /* best-effort cleanup */ }
+      try {
+        pool.errorPool(generationId, errorMessage(err));
+      } catch { /* best-effort cleanup */ }
+      resolveCompletion();
+    });
 
     return { generationId, status: "streaming" };
   } catch (err: any) {

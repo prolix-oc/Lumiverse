@@ -167,7 +167,9 @@ class VectorizationQueue {
     const delayMs = nextProcessDelayMs(this.queue, Date.now());
     this.processingTimer = setTimeout(() => {
       this.processingTimer = null;
-      this.processQueue();
+      void this.processQueue().catch((err) => {
+        console.error("[vectorization] Queue processing failed:", err);
+      });
     }, delayMs);
   }
 
@@ -217,6 +219,7 @@ class VectorizationQueue {
       }
     } finally {
       this.processing = false;
+      if (this.queue.length > 0 && !this.processingTimer) this.scheduleProcessing();
     }
   }
 

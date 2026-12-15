@@ -9,7 +9,7 @@ import {
   type ProviderRegistryChangedPayload,
 } from "./events";
 
-type Listener = (event: EventMessage) => void;
+type Listener = (event: EventMessage) => unknown;
 
 export type BufferedEvent = { event: EventType; payload: any; userId?: string; options?: { topic?: string } };
 export type BufferedEventRun<T> = { value: T; events: readonly BufferedEvent[] };
@@ -534,7 +534,17 @@ class EventBus {
       for (const listener of eventListeners) {
         this.scheduleListenerDispatch(() => {
           try {
-            listener(message);
+            const result = listener(message);
+            if (
+              result !== null
+              && (typeof result === "object" || typeof result === "function")
+              && "then" in result
+              && typeof result.then === "function"
+            ) {
+              void Promise.resolve(result).catch((err) => {
+                console.error(`Event listener error for ${event}:`, err);
+              });
+            }
           } catch (err) {
             console.error(`Event listener error for ${event}:`, err);
           }

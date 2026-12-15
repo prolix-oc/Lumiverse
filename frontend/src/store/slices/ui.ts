@@ -6,6 +6,7 @@ import { councilViewForTab, resolveCouncilTabId } from '@/lib/council-navigation
 
 let toastCounter = 0
 let settingsScrollCounter = 0
+const EXPANDED_LONG_MESSAGE_KEY_LIMIT = 500
 
 export const SETTINGS_ACTIVE_VIEW_STORAGE_KEY = 'lumiverse:settings-active-view'
 
@@ -186,10 +187,15 @@ export const createUISlice: StateCreator<UISlice> = (set) => ({
       const key = longMessageExpansionKey(chatId, messageId)
       const alreadyExpanded = state.expandedLongMessageKeys.includes(key)
       if (alreadyExpanded === expanded) return state
-      return {
-        expandedLongMessageKeys: expanded
-          ? [...state.expandedLongMessageKeys, key]
-          : state.expandedLongMessageKeys.filter((entry) => entry !== key),
+      if (!expanded) {
+        return {
+          expandedLongMessageKeys: state.expandedLongMessageKeys.filter((entry) => entry !== key),
+        }
       }
+      const next = [...state.expandedLongMessageKeys, key]
+      if (next.length > EXPANDED_LONG_MESSAGE_KEY_LIMIT) {
+        next.splice(0, next.length - EXPANDED_LONG_MESSAGE_KEY_LIMIT)
+      }
+      return { expandedLongMessageKeys: next }
     }),
 })

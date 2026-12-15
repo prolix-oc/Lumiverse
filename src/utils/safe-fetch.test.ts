@@ -284,11 +284,45 @@ describe("safeFetch User-Agent", () => {
       return new Response("ok");
     }) as typeof fetch;
     try {
-      await safeFetch("http://93.184.216.34/model", { signal: controller.signal });
+      const response = await safeFetch("http://93.184.216.34/model", { signal: controller.signal });
       expect(receivedSignal?.aborted).toBe(false);
+      const bodyRead = response.text().catch((error) => error);
       controller.abort();
+      // The raw fetch signal is closed only after user-space reader.cancel()
+      // settles; this avoids Bun aborting a live native read.
+      expect(await bodyRead).toBeInstanceOf(Error);
       expect(receivedSignal?.aborted).toBe(true);
       await expect(safeFetch("http://93.184.216.34/model", { signal: controller.signal })).rejects.toThrow();
+    } finally { globalThis.fetch = originalFetch; }
+  });
+
+  test("times out stalled response bodies via user-space teardown", async () => {
+    const originalFetch = globalThis.fetch;
+    let cancelled = false;
+    let receivedSignal: AbortSignal | null | undefined;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      receivedSignal = init?.signal;
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (!sent) {
+            sent = true;
+            controller.enqueue(new Uint8Array([1]));
+            return;
+          }
+          return new Promise<void>(() => {});
+        },
+        cancel() { cancelled = true; },
+      });
+      return new Response(body);
+    }) as typeof fetch;
+    try {
+      const response = await safeFetch("http://93.184.216.34/slow", { timeoutMs: 25 });
+      const result = await response.text().catch((error) => error);
+      expect(result).toBeInstanceOf(SSRFError);
+      if (result instanceof Error) expect(result.message).toContain("timed out");
+      expect(cancelled).toBe(true);
+      expect(receivedSignal?.aborted).toBe(true);
     } finally { globalThis.fetch = originalFetch; }
   });
   test("sends a product/version User-Agent when the caller omitted one", async () => {

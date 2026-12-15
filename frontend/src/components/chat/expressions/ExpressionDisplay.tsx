@@ -33,6 +33,21 @@ interface ExpressionDisplayProps {
   onSideDockChange?: (side: 'left' | 'right' | null) => void
 }
 
+const EXPRESSION_IMAGE_URL_LIMIT = 64
+
+/** Drop the oldest entries from a Set while preserving currently visible URLs. */
+function trimUrlSet(set: Set<string>, limit: number, protectedUrls: ReadonlySet<string>): string[] {
+  const removed: string[] = []
+  if (set.size <= limit) return removed
+  for (const url of set) {
+    if (protectedUrls.has(url)) continue
+    set.delete(url)
+    removed.push(url)
+    if (set.size <= limit) break
+  }
+  return removed
+}
+
 export default function ExpressionDisplay({ isMobile = false, onSideDockChange }: ExpressionDisplayProps) {
   const { t } = useTranslation('chat')
   const activeCharacterId = useStore((s) => s.activeCharacterId)
@@ -327,33 +342,54 @@ export default function ExpressionDisplay({ isMobile = false, onSideDockChange }
     ? expressionsApi.imageUrl(currentExpressionImageId)
     : null
 
-  // Preload images and track readiness so we never show a partially-scanned image
+  // Preload images and track readiness so we never show a partially-scanned image.
+  // Both sets are bounded LRU-style lists so a long-lived display that cycles
+  // through many expressions does not retain every URL it has ever shown.
   const [readyUrls, setReadyUrls] = useState<Set<string>>(() => new Set())
+  const readyUrlsRef = useRef<Set<string>>(new Set())
   const preloadedRef = useRef<Set<string>>(new Set())
+  const activeImageUrlsRef = useRef<Set<string>>(new Set())
 
   const preloadImage = useCallback((url: string) => {
     if (!url || preloadedRef.current.has(url)) return
     preloadedRef.current.add(url)
+    const evictedPreloaded = trimUrlSet(preloadedRef.current, EXPRESSION_IMAGE_URL_LIMIT, activeImageUrlsRef.current)
+    if (evictedPreloaded.length > 0) {
+      const nextReady = new Set(readyUrlsRef.current)
+      let changed = false
+      for (const evicted of evictedPreloaded) {
+        if (nextReady.delete(evicted)) changed = true
+      }
+      if (changed) {
+        readyUrlsRef.current = nextReady
+        setReadyUrls(nextReady)
+      }
+    }
     const img = new Image()
-    img.onload = () => setReadyUrls(prev => {
-      const next = new Set(prev)
+    img.onload = () => {
+      if (!preloadedRef.current.has(url) || readyUrlsRef.current.has(url)) return
+      const next = new Set(readyUrlsRef.current)
       next.add(url)
-      return next
-    })
+      const evictedReady = trimUrlSet(next, EXPRESSION_IMAGE_URL_LIMIT, activeImageUrlsRef.current)
+      for (const evicted of evictedReady) preloadedRef.current.delete(evicted)
+      readyUrlsRef.current = next
+      setReadyUrls(next)
+    }
     img.src = url
   }, [])
 
   useEffect(() => {
-    if (currentImageUrl) preloadImage(currentImageUrl)
-  }, [currentImageUrl, preloadImage])
-
-  useEffect(() => {
-    if (!isStackedExpressionMode) return
-    for (const key of stackedExpressionKeys) {
-      const url = getStackedImageUrl(key)
-      if (url) preloadImage(url)
+    const activeUrls = new Set<string>()
+    if (currentImageUrl) activeUrls.add(currentImageUrl)
+    if (isStackedExpressionMode) {
+      for (const key of stackedExpressionKeys) {
+        const url = getStackedImageUrl(key)
+        if (url) activeUrls.add(url)
+      }
     }
-  }, [isStackedExpressionMode, stackedExpressionKeys, multiCharacterExpressions, groupExpressions, groupConfigs, preloadImage, getStackedImageUrl])
+    activeImageUrlsRef.current = activeUrls
+    for (const url of activeUrls) preloadImage(url)
+  }, [currentImageUrl, isStackedExpressionMode, stackedExpressionKeys, multiCharacterExpressions, groupExpressions, groupConfigs, preloadImage, getStackedImageUrl])
 
   const dragStartPos = useRef({ x: 0, y: 0 })
   const DRAG_THRESHOLD = 5
