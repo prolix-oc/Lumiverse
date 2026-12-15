@@ -34,7 +34,7 @@ import { createDiscordPresenceRefreshQueue } from "./discord-presence";
 import { restoreDesktopSession, type DesktopUpdateResume } from "./update-resume";
 import { installDesktopRelease, type DesktopUpdateChannel, type DesktopUpdateInfo, type DesktopReleaseUpdate } from "./desktop-updates";
 import { type InstanceConnection, type InstanceConnectionChange, LOCAL_INSTANCE_CONNECTION } from "./instance-connection";
-import { frontendMenuState, type FrontendWindowState } from "./frontend-menu";
+import { frontendMenuState, frontendWindowOpen, type FrontendWindowState } from "./frontend-menu";
 import {
   pendingRemoteSnapshot,
   type RemoteInstanceSnapshot,
@@ -158,8 +158,7 @@ let discordRpcItem: CheckMenuItem;
 let systemAudioItem: CheckMenuItem;
 let trayIcon: TrayIcon;
 let loginItem: CheckMenuItem;
-let openIntegratedBrowserItem: MenuItem;
-let closeIntegratedBrowserItem: MenuItem;
+let browserToggleItem: MenuItem;
 let openDefaultBrowserItem: MenuItem;
 let reloadIntegratedBrowserItem: MenuItem;
 let remoteAuthItem: MenuItem;
@@ -255,6 +254,11 @@ function formatElapsed(elapsedMs: number | null | undefined): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
+function queryFrontendWindowState(): Promise<FrontendWindowState> {
+  return invoke<FrontendWindowState>("frontend_window_state")
+    .catch((): FrontendWindowState => ({ exists: false, visible: false, minimized: false }));
+}
+
 // Serialize menu reconciliation so overlapping native state events and menu
 // actions cannot apply an older snapshot after a newer one.
 let frontendMenuUpdate = Promise.resolve();
@@ -263,12 +267,11 @@ function updateFrontendMenu(): Promise<void> {
   const task = frontendMenuUpdate.then(async () => {
     const running = serverState === "running" || externalRunning;
     const frontendAvailable = running || isRemoteMode();
-    const windowState = await invoke<FrontendWindowState>("frontend_window_state")
-      .catch((): FrontendWindowState => ({ exists: false, visible: false }));
+    const windowState = await queryFrontendWindowState();
     const menu = frontendMenuState(frontendAvailable, windowState);
 
-    await openIntegratedBrowserItem.setEnabled(menu.open);
-    await closeIntegratedBrowserItem.setEnabled(menu.close);
+    await browserToggleItem.setText(menu.toggleText);
+    await browserToggleItem.setEnabled(menu.toggleEnabled);
     await openDefaultBrowserItem.setEnabled(menu.defaultBrowser);
     await reloadIntegratedBrowserItem.setEnabled(menu.reload);
   });
@@ -1180,20 +1183,17 @@ async function loadTrayImage(): Promise<Image> {
 async function buildTray(): Promise<void> {
   statusItem = await MenuItem.new({ text: statusText(), enabled: false });
   startStopItem = await MenuItem.new({ text: "Start Server", action: action(toggleServer) });
-  openIntegratedBrowserItem = await MenuItem.new({
+  browserToggleItem = await MenuItem.new({
     text: "Open Integrated Browser",
     enabled: false,
     action: action(async () => {
-      await showIntegratedBrowser();
-      await updateFrontendMenu();
-    }),
-  });
-  closeIntegratedBrowserItem = await MenuItem.new({
-    text: "Close Integrated Browser",
-    enabled: false,
-    action: action(async () => {
-      openIntegratedBrowserWhenReady = false;
-      await operateBrowser(() => invoke("close_frontend"));
+      const windowState = await queryFrontendWindowState();
+      if (frontendWindowOpen(windowState)) {
+        openIntegratedBrowserWhenReady = false;
+        await operateBrowser(() => invoke("close_frontend"));
+      } else {
+        await showIntegratedBrowser();
+      }
       await updateFrontendMenu();
     }),
   });
@@ -1249,9 +1249,8 @@ async function buildTray(): Promise<void> {
   frontendItem = await Submenu.new({
     text: "Browser",
     items: [
-      openIntegratedBrowserItem,
+      browserToggleItem,
       reloadIntegratedBrowserItem,
-      closeIntegratedBrowserItem,
       openDefaultBrowserItem,
       remoteAuthItem,
       remoteDisconnectItem,

@@ -373,12 +373,14 @@ pub fn emit_frontend_presence<R: tauri::Runtime>(
 pub struct FrontendWindowState {
     exists: bool,
     visible: bool,
+    minimized: bool,
 }
 
 impl FrontendWindowState {
     const CLOSED: Self = Self {
         exists: false,
         visible: false,
+        minimized: false,
     };
 }
 
@@ -387,6 +389,7 @@ fn frontend_window_state_for<R: tauri::Runtime>(app: &AppHandle<R>) -> FrontendW
         Some(window) => FrontendWindowState {
             exists: true,
             visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
         },
         None => FrontendWindowState::CLOSED,
     }

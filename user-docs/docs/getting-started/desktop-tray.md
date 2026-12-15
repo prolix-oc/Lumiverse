@@ -136,10 +136,11 @@ are disabled while a remote instance is selected.
 ## Menu and updates
 
 - **Start Server / Stop Server** controls Desktop's local server.
-- **Browser** has separate controls to open, reload and close the integrated
-  browser. **Reload Integrated Browser** refreshes the current page and brings
-  its window forward. The menu also opens the system browser, changes the
-  connection and manages desktop authorization.
+- **Browser** opens or closes the integrated browser; the first control switches
+  between **Open Integrated Browser** and **Close Integrated Browser** to match
+  whether its window is open or minimized. **Reload Integrated Browser**
+  refreshes the current page and brings its window forward. The menu also opens
+  the system browser, changes the connection and manages desktop authorization.
 - **Serving Stats** reports the port, PID, uptime, branch and version when allowed.
 - **Serving Stats → Allow Remote Access** lets other devices connect directly
   to the built-in server. Changing it restarts a running server; a stopped

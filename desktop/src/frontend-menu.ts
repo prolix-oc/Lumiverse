@@ -1,29 +1,37 @@
 export interface FrontendWindowState {
   exists: boolean;
   visible: boolean;
+  minimized: boolean;
 }
 
 export interface FrontendMenuState {
-  open: boolean;
+  windowOpen: boolean;
+  toggleText: string;
+  toggleEnabled: boolean;
   reload: boolean;
-  close: boolean;
   defaultBrowser: boolean;
 }
 
 /**
- * The native frontend window outlives its visible presence because the title
- * bar's close button hides it to the tray. Open/closed controls therefore
- * follow `visible`, not the hidden shell's existence. `exists` only keeps Open
- * available so a hidden browser can be revealed even after its server stops.
+ * The title bar's close button hides the frontend to the tray instead of
+ * destroying it, so a hidden shell is not an open browser. A minimized window
+ * is still open: closing it destroys the window, whereas minimizing or hiding
+ * keeps the live page available to reopen.
  */
+export function frontendWindowOpen(window: FrontendWindowState): boolean {
+  return window.exists && (window.visible || window.minimized);
+}
+
 export function frontendMenuState(
   frontendAvailable: boolean,
   window: FrontendWindowState,
 ): FrontendMenuState {
+  const windowOpen = frontendWindowOpen(window);
   return {
-    open: frontendAvailable || window.exists,
-    reload: window.visible,
-    close: window.visible,
+    windowOpen,
+    toggleText: windowOpen ? "Close Integrated Browser" : "Open Integrated Browser",
+    toggleEnabled: frontendAvailable || window.exists,
+    reload: windowOpen,
     defaultBrowser: frontendAvailable,
   };
 }
