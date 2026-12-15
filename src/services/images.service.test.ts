@@ -222,6 +222,28 @@ describe("images.service ownership filters", () => {
     expect(getDb().query("SELECT COUNT(*) AS count FROM images").get()).toEqual({ count: 0 });
   });
 
+  test.each([false, true])("persists a staged image across devices=%s", async acrossDevices => {
+    const stagedPath = join(testDataDir, "staged-image");
+    const bytes = animatedPng();
+    writeFileSync(stagedPath, bytes);
+    const original = statSync(stagedPath);
+    const renameSpy = acrossDevices
+      ? spyOn(fsPromises, "rename").mockRejectedValue(Object.assign(new Error("cross-device move"), { code: "EXDEV" }))
+      : null;
+    try {
+      const [result] = await uploadImages("u1", [{
+        data: { stagedPath, byteLength: original.size }, filename: "staged.png", mime_type: "image/png",
+      }], { deferProcessing: false });
+      expect(result?.error).toBeUndefined();
+      const savedPath = join(testDataDir, "images", result!.image!.filename);
+      expect(await Bun.file(savedPath).bytes()).toEqual(new Uint8Array(bytes));
+      expect(existsSync(stagedPath)).toBe(acrossDevices);
+      if (!acrossDevices) expect(statSync(savedPath).ino).toBe(original.ino);
+    } finally {
+      renameSpy?.mockRestore();
+    }
+  });
+
   test("lists only extension-owned images and returns specificity-aware URLs", () => {
     seedImage("img-1", 300, { owner_extension_identifier: "ext.gallery", owner_chat_id: "chat-1" });
     seedImage("img-2", 200, { owner_extension_identifier: "ext.gallery", owner_character_id: "char-1" });

@@ -43,7 +43,7 @@ expressions.zip
 
 The filenames (minus the extension) become the expression labels.
 
-A ZIP can be up to 2 GiB with up to 1,024 entries, including folders. PNG, JPEG, GIF, and WebP images can be up to 50 MiB each and 2 GiB combined after extraction. These limits also apply when importing into an expression group.
+A ZIP can be up to 2 GiB. The ZIP's central directory, which lists the files, can be up to 2 MiB. PNG, JPEG, GIF, and WebP images can be up to 50 MiB each and 2 GiB combined after extraction. These limits also apply when importing into an expression group.
 
 ### Map from Gallery
 

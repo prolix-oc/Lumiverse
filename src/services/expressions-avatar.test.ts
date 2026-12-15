@@ -1,5 +1,5 @@
 import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
@@ -157,11 +157,48 @@ describe("expression ZIP import", () => {
     expect(await response.json()).toEqual({ error: "Expression ZIP too large", maxBytes: MAX_EXPRESSION_ZIP_BYTES });
   });
 
-  test("counts ignored archive entries toward the entry limit", async () => {
+  test("imports more than 1,024 images and ignores extra entries", async () => {
+    spyOn(images, "uploadImages").mockRestore();
+    const entries: Record<string, Uint8Array> = {};
+    for (let i = 0; i < 1025; i++) {
+      entries[`sprites/sprite-${i}.png`] = pngBytes;
+      entries[`notes/${i}.txt`] = Uint8Array.of(1);
+    }
+    const response = await zipUpload(entries);
+    expect(response.status).toBe(201);
+    const { mappings } = await response.json() as expressions.ExpressionConfig;
+    expect(Object.keys(mappings)).toHaveLength(1026); // includes the existing neutral expression
+    expect(getDb().query("SELECT count(*) AS count FROM images").get()).toEqual({ count: 1025 });
+    const image = images.getImage(userId, mappings["sprite-1024"]!);
+    expect(image).toMatchObject({ width: 2, height: 2, owner_character_id: characterId });
+    expect(await Bun.file(join(dataDir, "images", image!.filename)).bytes()).toEqual(new Uint8Array(pngBytes));
+    expect(getDb().query("SELECT count(*) AS count FROM image_processing_queue").get()).toEqual({ count: 0 });
+    expect(await images.getImageFilePath(userId, image!.id, "sm")).toEndWith("_thumb_sm_v3.webp");
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
+  });
+
+  test("rejects a ZIP whose central directory exceeds 2 MiB", async () => {
+    const path = "sidecar/".repeat(125);
     const response = await zipUpload(Object.fromEntries(
-      Array.from({ length: 1025 }, (_, i) => [`notes/${i}.txt`, Uint8Array.of(1)]),
+      Array.from({ length: 2100 }, (_, i) => [`${path}${i}.txt`, new Uint8Array()]),
     ));
     expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "ZIP central directory is too large" });
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
+  });
+
+  test("cleans up promoted originals and leaves mappings intact when the batch insert fails", async () => {
+    spyOn(images, "uploadImages").mockRestore();
+    const imagesDir = join(dataDir, "images");
+    mkdirSync(imagesDir, { recursive: true });
+    const filesBefore = readdirSync(imagesDir).sort();
+    getDb().run(`CREATE TRIGGER reject_image BEFORE INSERT ON images WHEN NEW.original_filename = 'sad.png'
+      BEGIN SELECT RAISE(ABORT, 'test insert failure'); END`);
+    const response = await zipUpload({ "happy.png": pngBytes, "sad.png": pngBytes });
+    expect(response.status).toBe(500);
+    expect(read()).toMatchObject(legacy);
+    expect(getDb().query("SELECT count(*) AS count FROM images").get()).toEqual({ count: 0 });
+    expect(readdirSync(imagesDir).sort()).toEqual(filesBefore);
     expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
   });
 

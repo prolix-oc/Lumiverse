@@ -1239,13 +1239,16 @@ function assertExtractionDiskCapacity(
   stagingDir: string,
   stagedBytes: number,
   binaryBytes: number,
+  stagedEntries = 0,
 ): void {
   try {
     const fs = statfsSync(stagingDir);
-    // Binary files are staged first and copied into their final locations
-    // before staging is removed, so their bytes are briefly present twice.
-    const required = BigInt(stagedBytes) + BigInt(binaryBytes) + BigInt(IMPORT_DISK_HEADROOM_BYTES);
-    const available = BigInt(fs.bavail) * BigInt(fs.bsize);
+    const blockSize = BigInt(fs.bsize);
+    // Allow for partially filled blocks when a ZIP contains many small files.
+    const blockPadding = BigInt(stagedEntries) * (blockSize - 1n);
+    // Account restore briefly stores binary files in both staging and final locations.
+    const required = BigInt(stagedBytes) + BigInt(binaryBytes) + blockPadding + BigInt(IMPORT_DISK_HEADROOM_BYTES);
+    const available = BigInt(fs.bavail) * blockSize;
     if (available < required) {
       throw new Error(
         `insufficient free disk for import (need ${required} bytes, have ${available} bytes)`,
@@ -1306,10 +1309,10 @@ async function copyStoredEntry(
   archiveFd: number,
   dataStart: number,
   compressedSize: number,
+  buffer: Uint8Array,
   onChunk: (chunk: Uint8Array) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const buffer = new Uint8Array(ARCHIVE_READ_BYTES);
   let offset = 0;
   let bytesSinceYield = 0;
   while (offset < compressedSize) {
@@ -1504,12 +1507,13 @@ export async function extractSelectedZipEntries(
   if (selectedByName.size === 0) {
     return { selectedEntries: 0, decompressedBytes: 0 };
   }
-  assertExtractionDiskCapacity(options.destinationDir, declaredBytes, 0);
+  assertExtractionDiskCapacity(options.destinationDir, declaredBytes, 0, selectedTargets.size);
 
   const archiveFd = openSync(options.archivePath, "r");
+  const storedEntryBuffer = new Uint8Array(ARCHIVE_READ_BYTES);
   let decompressedBytes = 0;
   let extractedEntries = 0;
-  const extractedHashes = new Map<string, string>();
+  const extractedHashes = options.allowIdenticalDuplicate ? new Map<string, string>() : null;
   try {
     for await (const centralEntry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
       const selected = selectedByName.get(centralEntry.name);
@@ -1524,9 +1528,9 @@ export async function extractSelectedZipEntries(
 
       ensureDir(dirname(selected.outputPath));
       const dataStart = getLocalDataOffset(archiveFd, cdOffset, centralEntry, options.archiveOffset);
-      const previousHash = extractedHashes.get(centralEntry.name);
+      const previousHash = extractedHashes?.get(centralEntry.name);
       const outputFd = previousHash === undefined ? openSync(selected.outputPath, "wx") : null;
-      const contentHash = createHash("sha256");
+      const contentHash = extractedHashes ? createHash("sha256") : null;
       let entryBytes = 0;
       let crcState = 0xffffffff;
       let complete = false;
@@ -1545,7 +1549,7 @@ export async function extractSelectedZipEntries(
             );
           }
           if (outputFd !== null) writeAllSync(outputFd, chunk);
-          contentHash.update(chunk);
+          contentHash?.update(chunk);
           crcState = updateCrc32(crcState, chunk);
           entryBytes += chunk.byteLength;
           decompressedBytes += chunk.byteLength;
@@ -1555,6 +1559,7 @@ export async function extractSelectedZipEntries(
             archiveFd,
             dataStart,
             centralEntry.compressedSize,
+            storedEntryBuffer,
             onChunk,
             signal,
           );
@@ -1580,11 +1585,13 @@ export async function extractSelectedZipEntries(
             `entry CRC32 disagrees with central directory (${centralEntry.name})`,
           );
         }
-        const hash = contentHash.digest("hex");
-        if (previousHash !== undefined && previousHash !== hash) {
-          throw new ArchiveValidationError("not_zip", `duplicate ZIP entry contains different data: ${centralEntry.name}`);
+        if (extractedHashes && contentHash) {
+          const hash = contentHash.digest("hex");
+          if (previousHash !== undefined && previousHash !== hash) {
+            throw new ArchiveValidationError("not_zip", `duplicate ZIP entry contains different data: ${centralEntry.name}`);
+          }
+          extractedHashes.set(centralEntry.name, hash);
         }
-        extractedHashes.set(centralEntry.name, hash);
         complete = true;
         extractedEntries++;
       } finally {
@@ -1675,6 +1682,7 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
   reportExtraction(true);
 
   const archiveFd = openSync(job.archivePath, "r");
+  const storedEntryBuffer = new Uint8Array(ARCHIVE_READ_BYTES);
   const journalFd = openSync(binaryJournalPath, "w");
   const encoder = new TextEncoder();
   const settingValueNames = new Set<string>();
@@ -1772,6 +1780,7 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
             archiveFd,
             dataStart,
             centralEntry.compressedSize,
+            storedEntryBuffer,
             onChunk,
             job.abort.signal,
           );

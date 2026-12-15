@@ -3,7 +3,7 @@ import { unlink } from "node:fs/promises";
 import { ArchiveUploadError, MAX_PORTABLE_ARCHIVE_BYTES, stageMultipartFiles, withArchiveUpload } from "./archive-upload.service";
 import { validateImageMagicBytes } from "../utils/image-signature";
 import sharp from "../utils/sharp-config";
-import { deleteImagesBulk, uploadImage } from "./images.service";
+import { deleteImagesBulk, uploadImages, type UploadImagesItem } from "./images.service";
 import { ArchiveValidationError, extractSelectedZipEntries } from "./user-data/import.service";
 
 const MIB = 1024 * 1024;
@@ -12,7 +12,7 @@ const MAX_EXPANDED_BYTES = MAX_PORTABLE_ARCHIVE_BYTES;
 const MAX_IMAGE_BYTES = 50 * MIB;
 const MAX_IMAGE_PIXELS = 32 * MIB;
 const MAX_ANIMATED_PIXELS = 128 * MIB;
-const MAX_ENTRIES = 1024;
+// Bound directory scanning independently of the compressed and expanded image bytes.
 const MAX_CENTRAL_DIRECTORY_BYTES = 2 * MIB;
 
 export class ExpressionZipError extends Error {
@@ -65,9 +65,10 @@ interface ExpressionImage {
   path: string;
   filename: string;
   mimeType: string;
+  byteLength: number;
 }
 
-async function validateImage(image: ExpressionImage): Promise<void> {
+async function validateImage(image: ExpressionImage): Promise<{ width: number; height: number }> {
   const prefix = new Uint8Array(await Bun.file(image.path).slice(0, 16).arrayBuffer());
   if (!validateImageMagicBytes(prefix, image.mimeType)) {
     throw new ExpressionZipError(400, "Expression ZIP contains a file that does not match its image extension");
@@ -80,6 +81,7 @@ async function validateImage(image: ExpressionImage): Promise<void> {
   if (framePixels > MAX_IMAGE_PIXELS || framePixels * (metadata.pages ?? 1) > MAX_ANIMATED_PIXELS) {
     throw new ExpressionZipError(413, "Expression image dimensions are too large");
   }
+  return { width: metadata.width, height: metadata.height };
 }
 
 export async function importZipImages<T>(
@@ -95,7 +97,6 @@ export async function importZipImages<T>(
     await extractSelectedZipEntries({
       archivePath: archive.path,
       destinationDir,
-      maxEntries: MAX_ENTRIES,
       maxCentralDirectoryBytes: MAX_CENTRAL_DIRECTORY_BYTES,
       maxCompressedBytes: Bun.file(archive.path).size,
       maxDecompressedBytes: MAX_EXPANDED_BYTES,
@@ -117,7 +118,7 @@ export async function importZipImages<T>(
         }
         // Use generated filenames so archive paths never become disk paths.
         const stagedName = String(nextFile++);
-        images.set(label, { path: join(destinationDir, stagedName), filename, mimeType });
+        images.set(label, { path: join(destinationDir, stagedName), filename, mimeType, byteLength: size });
         return stagedName;
       },
     });
@@ -128,19 +129,31 @@ export async function importZipImages<T>(
   }
   await unlink(archive.path);
 
-  for (const image of images.values()) {
+  const labels: string[] = [];
+  const items: UploadImagesItem[] = [];
+  for (const [label, image] of images) {
     archive.signal.throwIfAborted();
-    await validateImage(image);
+    const dimensions = await validateImage(image);
+    labels.push(label);
+    items.push({
+      data: { stagedPath: image.path, byteLength: image.byteLength },
+      filename: image.filename,
+      mime_type: image.mimeType,
+      dimensions,
+      owner_character_id: characterId,
+    });
   }
 
   const uploaded = new Map<string, string>();
   try {
-    for (const [label, image] of images) {
-      archive.signal.throwIfAborted();
-      const file = new File([Bun.file(image.path)], image.filename, { type: image.mimeType });
-      const saved = await uploadImage(userId, file, { owner_character_id: characterId });
-      uploaded.set(label, saved.id);
-      await unlink(image.path);
+    // The dimensions are already known. Generate thumbnails through the lazy read path.
+    const results = await uploadImages(userId, items, { signal: archive.signal, deferProcessing: false });
+    for (const [index, label] of labels.entries()) {
+      const id = results[index]?.id;
+      if (id) uploaded.set(label, id);
+    }
+    if (uploaded.size !== labels.length) {
+      throw new Error("Could not save all expression images", { cause: results.find(result => result.error)?.error });
     }
     archive.signal.throwIfAborted();
     return commit(Object.fromEntries(uploaded));

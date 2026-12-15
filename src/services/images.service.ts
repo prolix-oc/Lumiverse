@@ -23,7 +23,7 @@ import {
 } from "./sharp-settings.service";
 import type { Image } from "../types/image";
 import { createWriteStream, mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
-import { unlink } from "fs/promises";
+import { lstat, rename, unlink } from "fs/promises";
 import { join, extname } from "path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -234,13 +234,31 @@ function getImagesDir(): string {
  * its database record can be created. Stream file-backed inputs so a batch of
  * large archive assets does not need one in-memory buffer per image.
  */
-async function writeImageFile(filepath: string, data: Uint8Array | Blob): Promise<number> {
+async function writeImageFile(filepath: string, data: UploadImagesItem["data"], signal?: AbortSignal): Promise<number> {
   const expectedBytes = data instanceof Blob ? data.size : data.byteLength;
+  if (!expectedBytes) throw new Error("Image data must be non-empty");
+
+  if (!(data instanceof Uint8Array || data instanceof Blob)) {
+    const staged = await lstat(data.stagedPath);
+    if (!staged.isFile() || staged.size !== expectedBytes) {
+      throw new Error("Staged image does not match its expected size");
+    }
+    signal?.throwIfAborted();
+    try {
+      await rename(data.stagedPath, filepath);
+      return expectedBytes;
+    } catch (error) {
+      // Some operators mount the gallery on a separate filesystem.
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      data = Bun.file(data.stagedPath);
+    }
+  }
+
   let bytesWritten = expectedBytes;
   try {
     if (data instanceof Blob) {
       const source = Readable.fromWeb(data.stream() as unknown as Parameters<typeof Readable.fromWeb>[0]);
-      await pipeline(source, createWriteStream(filepath));
+      await pipeline(source, createWriteStream(filepath), { signal });
     } else {
       bytesWritten = await Bun.write(filepath, data);
     }
@@ -756,9 +774,11 @@ export async function saveImageFromDataUrl(
 }
 
 export interface UploadImagesItem {
-  data: Uint8Array | Blob;
+  /** A staged path is a private, validated file owned by the calling service. */
+  data: Uint8Array | Blob | { stagedPath: string; byteLength: number };
   filename: string;
   mime_type: string;
+  dimensions?: { width: number; height: number };
   owner_character_id?: string;
   owner_chat_id?: string;
   skip_thumbnail_processing?: boolean;
@@ -778,6 +798,7 @@ export async function uploadImages(
     concurrency?: number;
     /** Leave metadata/thumbnails to the existing lazy read path. */
     deferProcessing?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<UploadImagesResult[]> {
   if (items.length === 0) return [];
@@ -798,14 +819,11 @@ export async function uploadImages(
 
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (true) {
+    while (!options?.signal?.aborted) {
       const i = next++;
       if (i >= items.length) return;
       const item = items[i]!;
       try {
-        if (!(item.data instanceof Uint8Array ? item.data.byteLength : item.data instanceof Blob && item.data.size)) {
-          throw new Error("Image data must be a non-empty byte array or Blob");
-        }
         const id = uuidv4();
         // Active content (HTML/XHTML) is stored inert: strip the executable
         // extension and demote the mime so no serving path can render it
@@ -816,7 +834,7 @@ export async function uploadImages(
         const ext = isActiveContent ? ".bin" : (extname(item.filename || "") || ".bin");
         const filename = `${id}${ext}`;
         const filepath = join(dir, filename);
-        const byteSize = await writeImageFile(filepath, item.data);
+        const byteSize = await writeImageFile(filepath, item.data, options?.signal);
         prepared[i] = {
           id,
           filename,
@@ -835,38 +853,45 @@ export async function uploadImages(
   await Promise.all(pool);
 
   const now = Math.floor(Date.now() / 1000);
-  const db = getDb();
-  const insertStmt = db.query(
-    `INSERT INTO images (
-       id, user_id, filename, original_filename, mime_type,
-       byte_size, width, height, has_thumbnail,
-       owner_extension_identifier, owner_character_id, owner_chat_id,
-       skip_thumbnail_processing,
-       created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  db.transaction(() => {
-    for (let i = 0; i < prepared.length; i++) {
-      const p = prepared[i];
-      if (!p) continue;
-      insertStmt.run(
-        p.id,
-        userId,
-        p.filename,
-        p.item.filename || "",
-        p.item.mime_type || "",
-        p.byteSize,
-        null,
-        null,
-        0,
-        ownerExtensionIdentifier,
-        normalizeOwnershipValue(p.item.owner_character_id),
-        normalizeOwnershipValue(p.item.owner_chat_id),
-        p.item.skip_thumbnail_processing ? 1 : 0,
-        now,
-      );
-    }
-  })();
+  try {
+    options?.signal?.throwIfAborted();
+    const db = getDb();
+    const insertStmt = db.query(
+      `INSERT INTO images (
+         id, user_id, filename, original_filename, mime_type,
+         byte_size, width, height, has_thumbnail,
+         owner_extension_identifier, owner_character_id, owner_chat_id,
+         skip_thumbnail_processing,
+         created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    db.transaction(() => {
+      for (const p of prepared) {
+        if (!p) continue;
+        insertStmt.run(
+          p.id,
+          userId,
+          p.filename,
+          p.item.filename || "",
+          p.item.mime_type || "",
+          p.byteSize,
+          p.item.dimensions?.width ?? null,
+          p.item.dimensions?.height ?? null,
+          0,
+          ownerExtensionIdentifier,
+          normalizeOwnershipValue(p.item.owner_character_id),
+          normalizeOwnershipValue(p.item.owner_chat_id),
+          p.item.skip_thumbnail_processing ? 1 : 0,
+          now,
+        );
+      }
+    })();
+  } catch (error) {
+    await unlinkPaths(prepared.flatMap(p => p ? [p.filepath] : [])).catch(cleanupError => {
+      console.warn("[images] could not remove files after batch upload failed:", cleanupError);
+    });
+    throw error;
+  }
 
   const results: UploadImagesResult[] = new Array(items.length);
   for (let i = 0; i < items.length; i++) {
@@ -881,8 +906,8 @@ export async function uploadImages(
       original_filename: p.item.filename || "",
       mime_type: p.item.mime_type || "",
       byte_size: p.byteSize,
-      width: null,
-      height: null,
+      width: p.item.dimensions?.width ?? null,
+      height: p.item.dimensions?.height ?? null,
       has_thumbnail: false,
       skip_thumbnail_processing: !!p.item.skip_thumbnail_processing,
       url: buildImageUrl(p.id, "full"),
