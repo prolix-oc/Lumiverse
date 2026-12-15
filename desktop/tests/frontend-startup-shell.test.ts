@@ -8,6 +8,7 @@ const script = (snapshot: object) => template
   .replaceAll('{frontend_origin}', '"https://lumiverse.example:8444"')
   .replaceAll('{snapshot}', JSON.stringify(snapshot))
   .replaceAll('{windows_corners}', '')
+  .replaceAll('{native_corners}', 'false')
   .replaceAll('{titlebar_height}', '36')
   .replaceAll('{corner_radius}', '12')
   .replaceAll('{{', '{').replaceAll('}}', '}');

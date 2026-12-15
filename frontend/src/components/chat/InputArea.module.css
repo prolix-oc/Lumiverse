@@ -123,6 +123,9 @@
   color: var(--lumiverse-text, rgba(255, 255, 255, 0.92));
   font-size: 13px;
   font-weight: 600;
+}
+
+:global([data-glass]) .dropOverlay {
   backdrop-filter: blur(2px) var(--lcs-liquid-filter, );
 }
 

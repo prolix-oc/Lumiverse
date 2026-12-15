@@ -1178,6 +1178,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   pointer-events: none;
+}
+
+:global([data-glass]) .galleryReferenceBadge {
   backdrop-filter: blur(5px) var(--lcs-liquid-filter, );
 }
 

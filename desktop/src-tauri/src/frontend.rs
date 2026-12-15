@@ -34,6 +34,7 @@ fn high_refresh_webview_configuration(
     use objc2_web_kit::WKWebViewConfiguration;
 
     const FPS_LIMIT_FEATURE: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+    const MULTIPLE_COMMIT_FEATURE: &str = "AllowMultipleCommitLayerTreePending";
 
     let main_thread = MainThreadMarker::new()?;
 
@@ -42,9 +43,15 @@ fn high_refresh_webview_configuration(
     // instead of using the display's refresh rate. Safari overrides WebKit
     // preferences internally, but an embedded WKWebView inherits the default.
     //
-    // Apple does not expose this switch through public WKPreferences API. The
+    // High-refresh page updates can overlap one layer-tree commit with the
+    // previous commit's CoreGraphics flush. During async scrolling that
+    // pipelining can leave tile updates behind the presented scroll position,
+    // blacking out parts of the page, so serialize commits while keeping the
+    // display-rate rendering cadence.
+    //
+    // Apple does not expose either switch through public WKPreferences API. The
     // generic feature API below is declared in WKPreferencesPrivate.h. Keep the
-    // lookup defensive so a future WebKit version that removes or renames the
+    // lookups defensive so a future WebKit version that removes or renames a
     // feature falls back to the stock WKWebView configuration.
     unsafe {
         let configuration = WKWebViewConfiguration::new(main_thread);
@@ -58,13 +65,32 @@ fn high_refresh_webview_configuration(
         let features: objc2::rc::Retained<NSArray<AnyObject>> =
             msg_send![preferences_class, _features];
 
+        let mut fps_limit_configured = false;
+        let mut multiple_commit_configured = false;
         for index in 0..features.count() {
             let feature = features.objectAtIndex(index);
             let key: objc2::rc::Retained<NSString> = msg_send![&*feature, key];
-            if key.to_string() == FPS_LIMIT_FEATURE {
-                let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
-                return Some(configuration);
+            let key = key.to_string();
+            match key.as_str() {
+                FPS_LIMIT_FEATURE => {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                    fps_limit_configured = true;
+                }
+                MULTIPLE_COMMIT_FEATURE => {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                    multiple_commit_configured = true;
+                }
+                _ => {}
             }
+        }
+
+        if fps_limit_configured {
+            if !multiple_commit_configured {
+                eprintln!(
+                    "WebKit feature {MULTIPLE_COMMIT_FEATURE} was unavailable; leaving the default commit pipelining"
+                );
+            }
+            return Some(configuration);
         }
     }
 

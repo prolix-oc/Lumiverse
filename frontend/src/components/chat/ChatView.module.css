@@ -540,12 +540,16 @@
   max-width: 100% !important;
   z-index: 9999 !important;
   background: rgba(24, 24, 27, 0.94) !important;
-  backdrop-filter: blur(12px) var(--lcs-liquid-filter, ) !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.12) !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.45) !important;
   box-sizing: border-box !important;
   padding: 0 4px !important;
   margin: 0 !important;
+}
+
+:global([data-glass]) .chatToolbar:has([data-component='QuickToolbar'][data-fill-top-dock='1']),
+:global([data-glass]) .chatColumnInner > [data-spindle-mount='chat_top_dock']:has([data-component='QuickToolbar'][data-fill-top-dock='1']) {
+  backdrop-filter: blur(12px) var(--lcs-liquid-filter, ) !important;
 }
 
 /* Fill dock is `position: fixed`: reserve its strip on the shared `.body` row that
