@@ -183,3 +183,138 @@ test("keeps the current sprite in a smaller request after a provider context rej
   });
   expect(evaluate.mock.calls[1]![1].state).toMatchObject({ previous_messages: [], current_sprites });
 });
+
+const stagedMappings = {
+  "hero-clothed-joy": "c-joy",
+  "hero-clothed-anger": "c-anger",
+  "hero-clothed-neutral": "c-neutral",
+  "hero-nude-joy": "n-joy",
+  "hero-nude-anger": "n-anger",
+  "hero-nude-neutral": "n-neutral",
+};
+
+function stagedChoice(choose: (questionId: string, request: DecisionEvaluationInput) => string) {
+  return mock(async (_user: string, request: DecisionEvaluationInput) => {
+    validateDecisionInput(request);
+    return inspectDecisionAnswers({
+      model: "fixture",
+      answers: Object.fromEntries(Object.entries(request.questions).map(([id, question]) => {
+        if (question.type !== "choice") throw new Error("Expected Choice");
+        const keys = Object.keys(question.criteria);
+        const pick = choose(id, request);
+        if (!keys.includes(pick)) throw new Error(`Choice ${pick} not in ${keys.join(",")}`);
+        return [id, {
+          type: "choice", choice: pick, confidence: 1,
+          probabilities: Object.fromEntries(keys.map((key) => [key, key === pick ? 1 : 0])),
+        }];
+      })),
+    }, request.questions);
+  });
+}
+
+test("stages a structured sprite pack by state before choosing its emotion", async () => {
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_1" : "sprite_1");
+  const selections = await selectDecisionExpressions({
+    ...input,
+    recentMessages: [{ role: "assistant", content: "She laughed happily at his joke." }],
+    targets: [{ name: "Hero", mappings: stagedMappings, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  const [stateRequest, expressionRequest] = evaluate.mock.calls.map(([, request]) => request);
+  expect(stateRequest!.questions).toEqual({
+    character_1_state: {
+      type: "choice",
+      instructions: expect.stringContaining("independent visual states"),
+      criteria: { state_1: "clothed", state_2: "nude" },
+    },
+  });
+  expect(stateRequest!.state).not.toHaveProperty("current_sprites");
+  expect(expressionRequest!.questions).toEqual({
+    character_1: {
+      type: "choice",
+      instructions: expect.stringContaining("The character's state in this scene is clothed."),
+      criteria: {
+        sprite_1: "joy", sprite_2: "anger", sprite_3: "neutral",
+        keep_current: expect.stringContaining("default"),
+      },
+    },
+  });
+  expect(expressionRequest!.state).not.toHaveProperty("current_sprites");
+  expect(selections).toEqual([{ label: "hero-clothed-joy", imageId: "c-joy" }]);
+});
+
+test("keeps a structured pack's current state and sprite when the model abstains", async () => {
+  const evaluate = stagedChoice(() => "keep_current");
+  const previous = { label: "hero-clothed-neutral", imageId: "c-neutral" };
+  const selections = await selectDecisionExpressions({
+    ...input,
+    targets: [{ name: "Hero", mappings: stagedMappings, previous, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  const [stateRequest, expressionRequest] = evaluate.mock.calls.map(([, request]) => request);
+  expect(stateRequest!.state).toMatchObject({
+    current_sprites: { character_1: { label: previous.label, description: "hero clothed neutral" } },
+  });
+  expect(stateRequest!.questions.character_1_state).toMatchObject({
+    criteria: { keep_current: expect.stringContaining("current state group") },
+  });
+  expect(expressionRequest!.state).toMatchObject({
+    current_sprites: { character_1: { label: previous.label, description: "hero clothed neutral" } },
+  });
+  expect(expressionRequest!.questions.character_1).toMatchObject({
+    criteria: { sprite_1: "joy", sprite_2: "anger", sprite_3: "neutral", keep_current: expect.any(String) },
+  });
+  expect(selections).toEqual([previous]);
+});
+
+test("drops keep_current and current state after a staged state change", async () => {
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : "sprite_4");
+  const previous = { label: "hero-clothed-neutral", imageId: "c-neutral" };
+  const selections = await selectDecisionExpressions({
+    ...input,
+    recentMessages: [{ role: "assistant", content: "She lay naked on the bed, smiling at him." }],
+    targets: [{ name: "Hero", mappings: stagedMappings, previous, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  const expressionRequest = evaluate.mock.calls[1]![1];
+  expect(expressionRequest.state).not.toHaveProperty("current_sprites");
+  const question = expressionRequest.questions.character_1!;
+  expect(question.type === "choice" && question.criteria).toEqual({
+    sprite_4: "joy", sprite_5: "anger", sprite_6: "neutral",
+  });
+  expect(question.instructions).toContain("changes their state to nude");
+  expect(question.instructions).toContain("Do not keep the previous sprite");
+  expect(selections).toEqual([{ label: "hero-nude-joy", imageId: "n-joy" }]);
+});
+
+test("resolves keep_current within the selected state group instead of the global default", async () => {
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : "keep_current");
+  const selections = await selectDecisionExpressions({
+    ...input,
+    recentMessages: [{ role: "assistant", content: "She stood naked in the doorway." }],
+    targets: [{ name: "Hero", mappings: stagedMappings, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  const expressionRequest = evaluate.mock.calls[1]![1];
+  expect(expressionRequest.questions.character_1).toMatchObject({
+    criteria: { keep_current: expect.stringContaining("default option") },
+  });
+  expect(selections).toEqual([{ label: "hero-nude-neutral", imageId: "n-neutral" }]);
+});
+
+test("does not stage packs that only share a common word", async () => {
+  const mappings = { red_apron: "a", blue_apron: "b", green_apron: "c", yellow_apron: "d" };
+  const evaluate = model();
+  const selections = await selectDecisionExpressions({
+    ...input,
+    targets: [{ mappings }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(1);
+  expect(Object.keys(evaluate.mock.calls[0]![1].questions)).toEqual(["character_1"]);
+  expect(selections).toEqual([{ label: "red_apron", imageId: "a" }]);
+});

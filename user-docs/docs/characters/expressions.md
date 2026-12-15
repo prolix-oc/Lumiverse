@@ -110,6 +110,8 @@ On a multi-character card, the Decision model identifies who is visible at the e
 
 Decision selection reads expression labels and captions from the character’s Gallery. Use descriptive labels or captions such as “red apron, leaning forward, laughing” to distinguish similar sprites or numbered filenames. Large collections are narrowed before the final choice. Set **Decision input limit (tokens)** to the effective limit of your endpoint if it differs from the default of 16,384.
 
+If a pack’s labels repeat an independent state alongside an emotion, such as `character-clothed-joy`, `character-clothed-anger`, `character-nude-joy`, and `character-nude-anger`, Decision selection chooses the state group first and then chooses within that group. Keep the prefix and state token consistent across the pack so the grouping is detected.
+
 ---
 
 ## Tips
