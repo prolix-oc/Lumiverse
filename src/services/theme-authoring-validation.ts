@@ -3,6 +3,29 @@ import type { CssNode, EnterOrLeaveFn } from 'css-tree';
 import { generate, parse, walk, tokenize, tokenTypes, lexer } from 'css-tree';
 import { serializeValueOrThrow } from './settings-validation';
 
+/**
+ * Editable ranges for the Liquid Glass material. Mirrors the frontend's
+ * LIQUID_GLASS_CONTROL_LIMITS; a theme pack or an older client can send any
+ * number, so rejects here are the last line of defence before a filter URL.
+ */
+const LIQUID_GLASS_CONTROL_RANGES: Record<string, readonly [number, number]> = {
+  edgeIntensity: [0, 0.06],
+  rimIntensity: [0, 0.3],
+  baseIntensity: [0, 0.06],
+  edgeDistance: [0.01, 1],
+  rimDistance: [0.05, 2],
+  baseDistance: [0.01, 1],
+  cornerBoost: [0, 0.4],
+  rippleEffect: [0, 1],
+  blurRadius: [0, 24],
+  tintOpacity: [0, 1],
+  refraction: [0, 2.5],
+  cornerRadius: [0.02, 0.5],
+  saturation: [0.5, 2.5],
+  specularStrength: [0, 2.5],
+  rimStrength: [0, 2.5],
+};
+
 const unescapeCSS = (value: string): string =>
   value.replace(/\\([\da-f]{1,6})\s?|\\(.)/gi, (_, hex: string, char: string) => {
     const code = hex ? parseInt(hex, 16) : 0;
@@ -165,6 +188,8 @@ export const prepareThemeDraft = (
       'fontScale',
       'uiScale',
       'liquidGlass',
+      'liquidGlassControls',
+      'floatingChatToolbar',
       'characterAware',
       'baseColors',
       'baseColorsByMode',
@@ -194,7 +219,8 @@ export const prepareThemeDraft = (
       (config.uiScale !== undefined && !bounded(config.uiScale, 0.5, 1.5))
     )
       throw new Error('INVALID_THEME_DRAFT: provide a complete valid theme configuration');
-    for (const value of [config.liquidGlass, config.characterAware])
+    const floatingChatToolbar = (config as { floatingChatToolbar?: unknown }).floatingChatToolbar;
+    for (const value of [config.liquidGlass, config.characterAware, floatingChatToolbar])
       if (value !== undefined && typeof value !== 'boolean')
         throw new Error('INVALID_THEME_DRAFT: theme toggles must be boolean');
     if (
@@ -202,6 +228,23 @@ export const prepareThemeDraft = (
       !['efficiency', 'balanced', 'quality'].includes(config.renderingMode)
     )
       throw new Error('INVALID_THEME_DRAFT: invalid rendering mode');
+    const liquidControls = (config as unknown as { liquidGlassControls?: unknown }).liquidGlassControls;
+    if (liquidControls !== undefined) {
+      if (
+        !liquidControls ||
+        typeof liquidControls !== 'object' ||
+        Array.isArray(liquidControls) ||
+        Object.keys(liquidControls).some((key) => key !== 'warp' && !(key in LIQUID_GLASS_CONTROL_RANGES)) ||
+        ((liquidControls as { warp?: unknown }).warp !== undefined &&
+          typeof (liquidControls as { warp?: unknown }).warp !== 'boolean')
+      )
+        throw new Error('INVALID_THEME_DRAFT: invalid liquid glass controls');
+      for (const [key, [min, max]] of Object.entries(LIQUID_GLASS_CONTROL_RANGES)) {
+        const value = (liquidControls as Record<string, unknown>)[key];
+        if (value !== undefined && !bounded(value, min, max))
+          throw new Error('INVALID_THEME_DRAFT: invalid liquid glass controls');
+      }
+    }
     const desktop = config.desktopBackground;
     if (
       desktop !== undefined &&
