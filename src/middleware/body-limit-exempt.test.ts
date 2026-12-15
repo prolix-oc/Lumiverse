@@ -7,6 +7,14 @@ describe("isLargeUploadBodyLimitExemptPath", () => {
     expect(isLargeUploadBodyLimitExemptPath('/api/v1/images/crop-animated', 'GET')).toBe(false);
     expect(isLargeUploadBodyLimitExemptPath('/api/v1/images/crop-animated/extra', 'POST')).toBe(false);
   });
+  test.each([
+    "/api/v1/characters/abc/expressions/upload-zip",
+    "/api/v1/characters/abc/expressions/groups/Group%20A/upload-zip",
+  ])("uses the expression upload cap only for POST %s", (path) => {
+    expect(isLargeUploadBodyLimitExemptPath(path, "POST")).toBe(true);
+    expect(isLargeUploadBodyLimitExemptPath(path, "PUT")).toBe(false);
+    expect(isLargeUploadBodyLimitExemptPath(path + "/extra", "POST")).toBe(false);
+  });
   test("lets only native capture response POSTs use the broker's larger authenticated limit", () => {
     const path = "/api/desktop/v1/capture/devices/device-a/responses";
     expect(isLargeUploadBodyLimitExemptPath(path, "POST")).toBe(true);

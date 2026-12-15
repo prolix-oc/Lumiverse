@@ -119,7 +119,7 @@ app.use("*", compress());
 
 // Body size limit — 10 MB default for API routes.
 // Import routes (migrate/*, characters/import, characters/import-bulk) are excluded
-// here to support charx uploads up to 100 MB; the Bun server-level maxRequestBodySize
+// here to let archive upload routes enforce their own limits. The Bun maxRequestBodySize
 // in main.ts permits streaming account archives without a fixed size quota.
 // Public/unauthenticated POST surfaces (auth, OAuth callbacks, etc.) never
 // need a multi-megabyte body. Apply a tight 1 MB cap before the broader 10 MB
@@ -171,7 +171,7 @@ app.use("/api/*", async (c, next) => {
 });
 
 // Routes that handle multi-megabyte uploads enforce their own per-file caps
-// (e.g. images.routes.ts: 50 MB/image, expressions.routes.ts: 100 MB/ZIP,
+// (e.g. images.routes.ts: 50 MB/image, expression/CHARX archives: 2 GiB,
 // character-gallery.routes.ts: 50 MB/image × up to 100 files). Letting them
 // through here is what keeps the gallery /bulk endpoint from 413-ing on the
 // sum of all images even though every individual file is well under the cap.

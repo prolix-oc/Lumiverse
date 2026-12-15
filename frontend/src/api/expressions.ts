@@ -3,6 +3,7 @@ import { get, put, patch, post, del, upload, BASE_URL } from './client'
 import type { ExpressionConfig, ExpressionGroups } from '@/types/expressions'
 
 const basePath = (characterId: string) => `/characters/${characterId}/expressions`
+const zipUploadOptions = { timeout: 61 * 60_000 }
 
 export const expressionsApi = {
   get(characterId: string): Promise<ExpressionConfig> {
@@ -20,7 +21,7 @@ export const expressionsApi = {
   uploadZip(characterId: string, file: File): Promise<ExpressionConfig> {
     const formData = new FormData()
     formData.append('file', file)
-    return upload<ExpressionConfig>(`${basePath(characterId)}/upload-zip`, formData)
+    return upload<ExpressionConfig>(`${basePath(characterId)}/upload-zip`, formData, zipUploadOptions)
   },
 
   fromGallery(characterId: string, mappings: Record<string, string>): Promise<ExpressionConfig> {
@@ -71,7 +72,8 @@ export const expressionsApi = {
     formData.append('file', file)
     return upload<ExpressionGroups>(
       `${basePath(characterId)}/groups/${encodeURIComponent(groupName)}/upload-zip`,
-      formData
+      formData,
+      zipUploadOptions
     )
   },
 

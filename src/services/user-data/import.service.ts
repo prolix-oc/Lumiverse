@@ -697,13 +697,13 @@ interface CentralDirectoryInfo {
 }
 
 /** Locate and validate the central directory without reading it as one blob. */
-async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirectoryInfo> {
+async function locateCentralDirectory(file: Bun.BunFile, archiveOffset = 0): Promise<CentralDirectoryInfo> {
   const size = file.size;
-  if (size < EOCD_MIN_BYTES) {
+  if (!isSafeZipNumber(archiveOffset) || size - archiveOffset < EOCD_MIN_BYTES) {
     throw new ArchiveValidationError("not_zip", "archive is too small to contain a ZIP EOCD record");
   }
 
-  const tailWindow = Math.min(size, EOCD_MIN_BYTES + ZIP_COMMENT_MAX);
+  const tailWindow = Math.min(size - archiveOffset, EOCD_MIN_BYTES + ZIP_COMMENT_MAX);
   const tail = await readBytes(file, size - tailWindow, size);
   let eocdOffsetInTail = -1;
   for (let i = tail.length - EOCD_MIN_BYTES; i >= 0; i--) {
@@ -735,7 +735,7 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
     cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff;
 
   if (eocdNeedsZip64) {
-    if (eocdFileOffset < ZIP64_EOCD_LOCATOR_BYTES) {
+    if (eocdFileOffset - archiveOffset < ZIP64_EOCD_LOCATOR_BYTES) {
       throw new ArchiveValidationError("not_zip", "ZIP64 End-of-Central-Directory locator truncated");
     }
     const locatorFileOffset = eocdFileOffset - ZIP64_EOCD_LOCATOR_BYTES;
@@ -753,8 +753,8 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
     if (locatorView.getUint32(0, true) !== ZIP64_EOCD_LOCATOR_SIG) {
       throw new ArchiveValidationError("not_zip", "ZIP64 EOCD sentinel detected but locator not found");
     }
-    const zip64EocdOffset = Number(locatorView.getBigUint64(8, true));
-    if (!isSafeZipNumber(zip64EocdOffset)) {
+    const zip64EocdOffset = archiveOffset + Number(locatorView.getBigUint64(8, true));
+    if (!isSafeZipNumber(zip64EocdOffset) || zip64EocdOffset > locatorFileOffset - ZIP64_EOCD_RECORD_BYTES) {
       throw new ArchiveValidationError("not_zip", "ZIP64 EOCD record offset is unsafe");
     }
     const zip64EocdBytes = await readBytes(
@@ -780,10 +780,10 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
   if (totalEntries > MAX_ENTRIES) {
     throw new ArchiveValidationError("size", `archive contains too many entries (>${MAX_ENTRIES})`);
   }
-  if (cdSize > size || cdOffset > size - cdSize) {
+  if (cdSize > size - archiveOffset || cdOffset > size - archiveOffset - cdSize) {
     throw new ArchiveValidationError("not_zip", "central directory extends past end of file");
   }
-  return { size, cdOffset, cdSize, totalEntries };
+  return { size, cdOffset: archiveOffset + cdOffset, cdSize, totalEntries };
 }
 
 /**
@@ -1267,6 +1267,7 @@ function getLocalDataOffset(
   archiveFd: number,
   archiveSize: number,
   entry: CentralDirEntry,
+  archiveOffset = 0,
 ): number {
   if ((entry.flags & 0x1) !== 0) {
     throw new ArchiveValidationError("not_zip", `encrypted ZIP entries are not supported (${entry.name})`);
@@ -1274,10 +1275,11 @@ function getLocalDataOffset(
   if (entry.compression !== 0 && entry.compression !== 8) {
     throw new ArchiveValidationError("not_zip", `unsupported ZIP compression method ${entry.compression}`);
   }
-  if (entry.localHeaderOffset > archiveSize - 30) {
+  const localHeaderOffset = archiveOffset + entry.localHeaderOffset;
+  if (localHeaderOffset > archiveSize - 30) {
     throw new ArchiveValidationError("not_zip", `local file header is truncated for ${entry.name}`);
   }
-  const header = readExactSync(archiveFd, entry.localHeaderOffset, 30);
+  const header = readExactSync(archiveFd, localHeaderOffset, 30);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   if (view.getUint32(0, true) !== LFH_SIG) {
     throw new ArchiveValidationError("not_zip", `local file header signature invalid for ${entry.name}`);
@@ -1289,11 +1291,11 @@ function getLocalDataOffset(
   }
   const nameLen = view.getUint16(26, true);
   const extraLen = view.getUint16(28, true);
-  const dataStart = entry.localHeaderOffset + 30 + nameLen + extraLen;
+  const dataStart = localHeaderOffset + 30 + nameLen + extraLen;
   if (!isSafeZipNumber(dataStart) || dataStart > archiveSize - entry.compressedSize) {
     throw new ArchiveValidationError("not_zip", `entry data extends past end of archive (${entry.name})`);
   }
-  const localName = new TextDecoder().decode(readExactSync(archiveFd, entry.localHeaderOffset + 30, nameLen));
+  const localName = new TextDecoder().decode(readExactSync(archiveFd, localHeaderOffset + 30, nameLen));
   if (localName !== entry.name) {
     throw new ArchiveValidationError("not_zip", `local file name disagrees with directory for ${entry.name}`);
   }
@@ -1372,6 +1374,8 @@ export interface SelectedZipExtractionResult {
 
 export interface SelectedZipExtractionOptions {
   archivePath: string;
+  /** Byte offset of an embedded ZIP with offsets relative to its own start. */
+  archiveOffset?: number;
   destinationDir: string;
   /** Return a relative output path for entries to extract, or null to skip. */
   selectEntry(name: string, uncompressedSize: number): string | null;
@@ -1380,6 +1384,9 @@ export interface SelectedZipExtractionOptions {
   /** Legacy CL bundles can repeat a shared gallery path. Every copy must be byte-identical. */
   allowIdenticalDuplicate?(name: string): boolean;
   maxDecompressedBytes?: number;
+  maxCompressedBytes?: number;
+  maxEntries?: number;
+  maxCentralDirectoryBytes?: number;
   signal?: AbortSignal;
 }
 
@@ -1434,12 +1441,21 @@ export async function extractSelectedZipEntries(
 
   ensureDir(options.destinationDir);
   const archive = Bun.file(options.archivePath);
-  const { size: archiveSize, cdOffset, cdSize, totalEntries } = await locateCentralDirectory(archive);
+  const { cdOffset, cdSize, totalEntries } = await locateCentralDirectory(archive, options.archiveOffset);
+  if (totalEntries > (options.maxEntries ?? MAX_ENTRIES)) {
+    throw new ArchiveValidationError("size", "ZIP contains too many entries");
+  }
+  if (cdSize > (options.maxCentralDirectoryBytes ?? Infinity)) {
+    throw new ArchiveValidationError("size", "ZIP central directory is too large");
+  }
+  const signal = options.signal ?? new AbortController().signal;
   const selectedByName = new Map<string, SelectedZipEntry>();
   const selectedTargets = new Set<string>();
   let declaredBytes = 0;
+  let compressedBytes = 0;
 
   for await (const entry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
+    signal.throwIfAborted();
     const relativePath = options.selectEntry(entry.name, entry.uncompressedSize);
     if (relativePath === null) continue;
     const previous = selectedByName.get(entry.name);
@@ -1473,8 +1489,12 @@ export async function extractSelectedZipEntries(
         `selected ZIP data exceeds decompressed size cap (${maxDecompressedBytes} bytes)`,
       );
     }
+    if (entry.compressedSize > (options.maxCompressedBytes ?? Infinity) - compressedBytes) {
+      throw new ArchiveValidationError("size", "selected ZIP data exceeds compressed size cap");
+    }
 
     declaredBytes += entry.uncompressedSize;
+    compressedBytes += entry.compressedSize;
     selectedTargets.add(outputPath);
     selectedByName.set(entry.name, { relativePath, outputPath, isDirectory });
   }
@@ -1486,7 +1506,6 @@ export async function extractSelectedZipEntries(
   }
   assertExtractionDiskCapacity(options.destinationDir, declaredBytes, 0);
 
-  const signal = options.signal ?? new AbortController().signal;
   const archiveFd = openSync(options.archivePath, "r");
   let decompressedBytes = 0;
   let extractedEntries = 0;
@@ -1504,7 +1523,7 @@ export async function extractSelectedZipEntries(
       }
 
       ensureDir(dirname(selected.outputPath));
-      const dataStart = getLocalDataOffset(archiveFd, archiveSize, centralEntry);
+      const dataStart = getLocalDataOffset(archiveFd, cdOffset, centralEntry, options.archiveOffset);
       const previousHash = extractedHashes.get(centralEntry.name);
       const outputFd = previousHash === undefined ? openSync(selected.outputPath, "wx") : null;
       const contentHash = createHash("sha256");

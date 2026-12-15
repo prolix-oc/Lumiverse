@@ -9,6 +9,8 @@ import * as finalizeSvc from "../services/weaver/finalize.service";
 import * as peopleSvc from "../services/weaver/people.service";
 import * as agencySvc from "../services/weaver/agency.service";
 import * as importSvc from "../services/weaver/import.service";
+import { ArchiveUploadError, MAX_PORTABLE_ARCHIVE_BYTES, stageMultipartFiles, withArchiveUpload } from "../services/archive-upload.service";
+import { CharacterImportError } from "../services/character-card.service";
 import * as personaBuildSvc from "../services/weaver/persona-build.service";
 import type { PersonaDraft } from "../types/weaver";
 import { WEAVER_BUILD_TYPES, getBuildType, DEFAULT_BUILD_TYPE } from "../services/weaver/build-types";
@@ -161,24 +163,33 @@ app.get("/persona-registers", (c) =>
   c.json(PERSONA_REGISTERS.map((r) => ({ id: r.id, label: r.label }))),
 );
 
+function withWeaverImport<T>(
+  c: Context,
+  fields: readonly string[],
+  run: (upload: { file: File; path: string }, fields: Map<string, string>, signal: AbortSignal) => Promise<T>,
+) {
+  return withArchiveUpload(c.get("userId"), c.req.raw.signal, "character-uploads", async (directory, signal) => {
+    const form = await stageMultipartFiles(c.req.raw, directory, signal, {
+      fileField: "file", maxFiles: 1, maxFileBytes: MAX_PORTABLE_ARCHIVE_BYTES, fields,
+    });
+    if (!form.files[0]) throw new ArchiveUploadError(400, "file is required");
+    return run(form.files[0], form.fields, signal);
+  });
+}
+
 app.post("/import/inspect", async (c) => {
   const userId = c.get("userId");
-  const contentType = c.req.header("content-type") || "";
-  if (!contentType.includes("multipart/form-data")) {
-    return c.json({ error: "Send the file as multipart/form-data" }, 400);
-  }
-  const formData = await c.req.formData();
-  const file = formData.get("file") as File | null;
-  if (!file) return c.json({ error: "file is required" }, 400);
-  const connectionId = formData.get("connection_id");
-  const model = formData.get("model");
   try {
-    const inspection = await importSvc.inspectImport(userId, file, {
-      connection_id: typeof connectionId === "string" && connectionId.trim() ? connectionId.trim() : null,
-      model: typeof model === "string" && model.trim() ? model.trim() : null,
+    return await withWeaverImport(c, ["connection_id", "model"], async ({ file, path }, fields, signal) => {
+      const inspection = await importSvc.inspectImport(userId, file, {
+        connection_id: fields.get("connection_id")?.trim() || null,
+        model: fields.get("model")?.trim() || null,
+      }, signal, path);
+      return c.json(inspection);
     });
-    return c.json(inspection);
   } catch (err: unknown) {
+    if (err instanceof ArchiveUploadError) return c.json({ error: err.message }, err.status);
+    if (err instanceof CharacterImportError) return c.json({ error: err.message }, err.status as 400 | 413);
     const message = err instanceof Error ? err.message : "Could not read this file";
     return c.json({ error: message }, 400);
   }
@@ -186,28 +197,21 @@ app.post("/import/inspect", async (c) => {
 
 app.post("/import/start", async (c) => {
   const userId = c.get("userId");
-  const contentType = c.req.header("content-type") || "";
-  if (!contentType.includes("multipart/form-data")) {
-    return c.json({ error: "Send the file as multipart/form-data" }, 400);
-  }
-  const formData = await c.req.formData();
-  const file = formData.get("file") as File | null;
-  if (!file) return c.json({ error: "file is required" }, 400);
-  const action = formData.get("action");
-  if (typeof action !== "string" || !action.trim()) return c.json({ error: "action is required" }, 400);
-  const str = (key: string) => {
-    const v = formData.get(key);
-    return typeof v === "string" && v.trim() ? v.trim() : null;
-  };
   try {
-    const result = await importSvc.startImport(userId, file, {
-      action: action.trim(),
-      connection_id: str("connection_id"),
-      model: str("model"),
-      persona_id: str("persona_id"),
+    return await withWeaverImport(c, ["action", "connection_id", "model", "persona_id"], async ({ file, path }, fields, signal) => {
+      const action = fields.get("action")?.trim();
+      if (!action) return c.json({ error: "action is required" }, 400);
+      const result = await importSvc.startImport(userId, file, {
+        action,
+        connection_id: fields.get("connection_id")?.trim() || null,
+        model: fields.get("model")?.trim() || null,
+        persona_id: fields.get("persona_id")?.trim() || null,
+      }, { sourcePath: path, signal });
+      return c.json(result, 201);
     });
-    return c.json(result, 201);
   } catch (err: unknown) {
+    if (err instanceof ArchiveUploadError) return c.json({ error: err.message }, err.status);
+    if (err instanceof CharacterImportError) return c.json({ error: err.message }, err.status as 400 | 413);
     const message = err instanceof Error ? err.message : "Could not start from this file";
     return c.json({ error: message }, 400);
   }

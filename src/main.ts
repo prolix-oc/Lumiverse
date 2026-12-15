@@ -310,8 +310,8 @@ const server = Bun.serve({
   // not support in Bun yet.
   ...(tlsConfig ? { tls: tlsConfig.options, http2: true } : {}),
   // Sized for the user-data import endpoint (full-account archives). Other
-  // upload routes self-cap at the service layer (character imports stay at
-  // MAX_CHARX_SIZE ≈ 1000 MB, image/avatar uploads at a few MB, etc.), so
+  // upload routes self-cap at the service layer (expression and CHARX archive
+  // imports at 2 GiB, image/avatar uploads at a few MB, etc.), so
   // raising the global ceiling here only widens the door for routes we
   // explicitly opt-in for via the bodyLimit exclusion list above.
   maxRequestBodySize: MAX_ACCOUNT_ARCHIVE_BYTES,

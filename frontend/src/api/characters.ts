@@ -8,6 +8,7 @@ import { shareRead } from '@/lib/shared-read'
 
 /** Ceiling for calls that may download a full expression pack (~20 MB). */
 const EXPRESSION_FETCH_TIMEOUT_MS = 5 * 60 * 1000
+const CARD_IMPORT_OPTIONS = { timeout: 61 * 60_000 }
 import type {
   Character,
   CharacterLibraryScope,
@@ -166,7 +167,7 @@ export const charactersApi = {
     if (onProgress) {
       return uploadWithProgress<ImportResult>('/characters/import', form, onProgress)
     }
-    return upload<ImportResult>('/characters/import', form)
+    return upload<ImportResult>('/characters/import', form, CARD_IMPORT_OPTIONS)
   },
 
   replaceCard(id: string, file: File, onProgress?: (percent: number) => void) {
@@ -182,7 +183,7 @@ export const charactersApi = {
     if (onProgress) {
       return uploadWithProgress<import('@/types/api').CardUpdatePreview>('/characters/preview-card-import', form, onProgress)
     }
-    return upload<import('@/types/api').CardUpdatePreview>('/characters/preview-card-import', form)
+    return upload<import('@/types/api').CardUpdatePreview>('/characters/preview-card-import', form, CARD_IMPORT_OPTIONS)
   },
 
   previewCardUpdate(id: string, file: File, onProgress?: (percent: number) => void) {
@@ -191,7 +192,7 @@ export const charactersApi = {
     if (onProgress) {
       return uploadWithProgress<import('@/types/api').CardUpdatePreview>(`/characters/${id}/preview-card-update`, form, onProgress)
     }
-    return upload<import('@/types/api').CardUpdatePreview>(`/characters/${id}/preview-card-update`, form)
+    return upload<import('@/types/api').CardUpdatePreview>(`/characters/${id}/preview-card-update`, form, CARD_IMPORT_OPTIONS)
   },
 
   applyCardUpdate(
@@ -206,13 +207,11 @@ export const charactersApi = {
     if (onProgress) {
       return uploadWithProgress<import('@/types/api').CardUpdateApplyResult>(`/characters/${id}/apply-card-update`, form, onProgress)
     }
-    return upload<import('@/types/api').CardUpdateApplyResult>(`/characters/${id}/apply-card-update`, form)
+    return upload<import('@/types/api').CardUpdateApplyResult>(`/characters/${id}/apply-card-update`, form, CARD_IMPORT_OPTIONS)
   },
 
   importUrl(url: string) {
-    // Importing may also pull a gallery and an expression pack, so this shares
-    // the longer ceiling rather than the default 30s.
-    return post<ImportResult>('/characters/import-url', { url }, { timeout: EXPRESSION_FETCH_TIMEOUT_MS })
+    return post<ImportResult>('/characters/import-url', { url }, CARD_IMPORT_OPTIONS)
   },
 
   /**

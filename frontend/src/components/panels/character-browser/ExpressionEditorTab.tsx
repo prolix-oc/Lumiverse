@@ -227,13 +227,13 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       try {
         const result = await expressionsApi.uploadZip(characterId, file)
         setConfig(result)
-      } catch {
-        // silent
+      } catch (error) {
+        toast.error(error?.body?.error || error?.message || t('characterEditor.expressionEditor.batchActionFailed'))
       } finally {
         setUploading(false)
       }
     },
-    [characterId]
+    [characterId, t]
   )
 
   const handleDelete = useCallback(
@@ -380,10 +380,13 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       try {
         const updated = await expressionsApi.uploadGroupZip(characterId, activeGroup, file)
         setGroups(updated)
-      } catch { /* silent */ }
-      finally { setUploading(false) }
+      } catch (error) {
+        toast.error(error?.body?.error || error?.message || t('characterEditor.expressionEditor.batchActionFailed'))
+      } finally {
+        setUploading(false)
+      }
     },
-    [characterId, activeGroup]
+    [characterId, activeGroup, t]
   )
 
   const handleGroupDirectUpload = useCallback(

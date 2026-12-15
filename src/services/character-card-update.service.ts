@@ -190,7 +190,10 @@ export function buildCardReplacementInput(existing: Character, card: CreateChara
   };
 }
 
-export async function parseCardBundle(file: File): Promise<ParsedCardBundle> {
+export async function parseCardBundle(
+  file: File,
+  options?: cardSvc.CharacterCardSource,
+): Promise<ParsedCardBundle & AsyncDisposable> {
   const filename = file.name || "unknown";
   const detectedFormat = await cardSvc.detectCharacterImportFormat(file);
 
@@ -202,17 +205,19 @@ export async function parseCardBundle(file: File): Promise<ParsedCardBundle> {
       cardInput,
       avatarFile: file,
       charxResult: null,
+      async [Symbol.asyncDispose]() {},
     };
   }
 
   if (detectedFormat === "charx" || detectedFormat === "jpeg_polyglot") {
-    const charxResult = await cardSvc.extractCardFromCharx(file);
+    const charxResult = await cardSvc.extractCardFromCharx(file, options);
     return {
       format: detectedFormat,
       filename,
       cardInput: charxResult.card,
       avatarFile: charxResult.avatarFile,
       charxResult,
+      [Symbol.asyncDispose]: charxResult[Symbol.asyncDispose],
     };
   }
 
@@ -234,6 +239,7 @@ export async function parseCardBundle(file: File): Promise<ParsedCardBundle> {
     cardInput,
     avatarFile: null,
     charxResult: null,
+    async [Symbol.asyncDispose]() {},
   };
 }
 

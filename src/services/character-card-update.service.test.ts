@@ -282,7 +282,7 @@ describe("character-card-update.service", () => {
     });
 
     const charxFile = new File([new Uint8Array(archive!)], "skycaptain.charx", { type: "application/zip" });
-    const parsed = await parseCardBundle(charxFile);
+    await using parsed = await parseCardBundle(charxFile);
     const preview = await buildCardUpdatePreview(parsed);
     expect(preview.format).toBe("charx");
     expect(preview.extras.lumiverseWorldBookCount).toBe(1);

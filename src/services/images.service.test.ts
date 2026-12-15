@@ -201,14 +201,25 @@ describe("images.service ownership filters", () => {
   test("does not create an image row when a write reports success without creating the file", async () => {
     const writeSpy = spyOn(Bun, "write").mockImplementation(async () => 1);
     try {
-      const file = new File([new Uint8Array([0])], "missing.png", { type: "image/png" });
-
-      await expect(uploadImage("u1", file)).rejects.toThrow("Image file was not created");
+      const [result] = await uploadImages("u1", [{
+        data: Uint8Array.of(0),
+        filename: "missing.png",
+        mime_type: "image/png",
+      }]);
+      expect(result?.error).toContain("Image file was not created");
       const count = getDb().query("SELECT COUNT(*) AS count FROM images").get() as { count: number };
       expect(count.count).toBe(0);
     } finally {
       writeSpy.mockRestore();
     }
+  });
+
+  test("does not record an image when the input stream ends early", async () => {
+    const file = new File([Uint8Array.of(0)], "short.png", { type: "image/png" });
+    spyOn(file, "stream").mockImplementation(() => new Blob().stream());
+
+    await expect(uploadImage("u1", file)).rejects.toThrow("Image file write was incomplete");
+    expect(getDb().query("SELECT COUNT(*) AS count FROM images").get()).toEqual({ count: 0 });
   });
 
   test("lists only extension-owned images and returns specificity-aware URLs", () => {

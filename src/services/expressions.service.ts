@@ -1,36 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
-import { unzipSync } from "fflate";
 import { getCharacter, updateCharacter, updateCharacterExtensions, type UpdateCharacterOptions } from "./characters.service";
+import { ExpressionZipError, importZipImages, withExpressionZipUpload } from "./expression-zip.service";
 import { uploadImage, uploadImages } from "./images.service";
 import type { Character } from "../types/character";
-
-// Cap on the total bytes produced by expression ZIP decompression. fflate's
-// unzipSync has no built-in output cap, so a small compressed file with a
-// multi-GB decompressed payload would otherwise OOM the process (zip bomb).
-// Mirrors the guard in character-card.service.ts; expression images are tiny,
-// so a 100 MB budget is far above legitimate use.
-const MAX_EXPRESSIONS_DECOMPRESSED_SIZE = 100 * 1024 * 1024;
-
-/**
- * unzipSync filter that aborts extraction once the archive's declared
- * decompressed size crosses the cap. Throws inside the filter so fflate stops
- * before allocating the bomb's output buffer.
- */
-function makeDecompressionCapFilter(): NonNullable<Parameters<typeof unzipSync>[1]>["filter"] {
-  let plannedBytes = 0;
-  return (entry) => {
-    const ext = entry.name.lastIndexOf(".");
-    const wanted = ext >= 0 && IMAGE_EXTENSIONS.has(entry.name.slice(ext).toLowerCase());
-    if (!wanted) return false;
-    plannedBytes += entry.originalSize ?? 0;
-    if (plannedBytes > MAX_EXPRESSIONS_DECOMPRESSED_SIZE) {
-      throw new Error(
-        `Expression ZIP decompresses to more than ${MAX_EXPRESSIONS_DECOMPRESSED_SIZE / 1024 / 1024} MB`,
-      );
-    }
-    return true;
-  };
-}
 
 export interface ExpressionConfig {
   enabled: boolean;
@@ -92,66 +64,45 @@ export function putExpressionConfig(userId: string, characterId: string, config:
   });
 }
 
-const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
-
-function getFileExtension(name: string): string {
-  const dot = name.lastIndexOf(".");
-  return dot >= 0 ? name.slice(dot).toLowerCase() : "";
-}
-
-function getBaseName(name: string): string {
-  // Strip directories (handle both / and \ separators from ZIP)
-  const lastSlash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
-  const basename = lastSlash >= 0 ? name.slice(lastSlash + 1) : name;
-  const dot = basename.lastIndexOf(".");
-  return dot >= 0 ? basename.slice(0, dot) : basename;
-}
-
-export async function importFromZip(
+export async function importExpressionZip(
   userId: string,
   characterId: string,
-  zipBuffer: Buffer
-): Promise<ExpressionConfig> {
-  const unzipped = unzipSync(new Uint8Array(zipBuffer), {
-    filter: makeDecompressionCapFilter(),
-  });
-
-  const existing = getExpressionConfig(userId, characterId) ?? { ...EMPTY_CONFIG };
-  const newMappings: Record<string, string> = { ...existing.mappings };
-
-  const mimeMap: Record<string, string> = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-  };
-
-  for (const [entryName, data] of Object.entries(unzipped)) {
-    if (!data || data.length === 0) continue;
-    const ext = getFileExtension(entryName);
-    if (!IMAGE_EXTENSIONS.has(ext)) continue;
-
-    const label = getBaseName(entryName).toLowerCase().replace(/[^a-z0-9_\- ]/g, "").trim();
-    if (!label) continue;
-
-    const filename = entryName.split("/").pop() || `${label}${ext}`;
-    const file = new File([new Uint8Array(data).buffer as ArrayBuffer], filename, {
-      type: mimeMap[ext] || "application/octet-stream",
-    });
-
-    const image = await uploadImage(userId, file, { owner_character_id: characterId });
-    newMappings[label] = image.id;
+  request: Request,
+  groupName?: string,
+): Promise<ExpressionConfig | ExpressionGroups> {
+  const character = getCharacter(userId, characterId);
+  if (!character) throw new ExpressionZipError(404, "Character not found");
+  if (groupName !== undefined && !Object.hasOwn(readExpressionGroups(getExtensions(character)) ?? {}, groupName)) {
+    throw new ExpressionZipError(404, "Group not found");
   }
 
-  const config: ExpressionConfig = {
-    useAsAvatar: existing.useAsAvatar ?? false,
-    enabled: existing.enabled || Object.keys(newMappings).length > 0,
-    defaultExpression: existing.defaultExpression || Object.keys(newMappings)[0] || "",
-    mappings: newMappings,
-  };
+  return withExpressionZipUpload(userId, request, (archive) =>
+    importZipImages(userId, characterId, archive, (imported) => {
+      let result: ExpressionConfig | ExpressionGroups | undefined;
+      const outcome = updateCharacterExtensions(userId, characterId, (extensions) => {
+        if (groupName !== undefined) {
+          const groups = readExpressionGroups(extensions);
+          if (!groups || !Object.hasOwn(groups, groupName)) return undefined;
+          result = { ...groups, [groupName]: { ...groups[groupName], ...imported } };
+          return { ...extensions, expression_groups: result };
+        }
 
-  return saveConfig(userId, characterId, config);
+        const existing = readExpressionConfig(extensions);
+        const mappings = { ...existing.mappings, ...imported };
+        const labels = Object.keys(mappings);
+        result = {
+          useAsAvatar: existing.useAsAvatar ?? false,
+          enabled: existing.enabled || labels.length > 0,
+          defaultExpression: existing.defaultExpression || labels[0] || "",
+          mappings,
+        };
+        return { ...extensions, expressions: result };
+      });
+      if (outcome === "missing") throw new ExpressionZipError(404, "Character not found");
+      if (!result) throw new ExpressionZipError(404, "Group not found");
+      return result;
+    }),
+  );
 }
 
 export function mapFromGallery(
@@ -398,45 +349,6 @@ export function addGroupLabel(
     ...existing,
     [groupName]: { ...group, [label]: imageId },
   });
-}
-
-/** Import a ZIP of named images into a specific expression group. */
-export async function importGroupFromZip(
-  userId: string,
-  characterId: string,
-  groupName: string,
-  zipBuffer: Buffer,
-): Promise<ExpressionGroups> {
-  const existing = getExpressionGroups(userId, characterId) || {};
-  const group = existing[groupName];
-  if (!group) throw new Error("Group not found");
-
-  const unzipped = unzipSync(new Uint8Array(zipBuffer), {
-    filter: makeDecompressionCapFilter(),
-  });
-
-  const newMappings: Record<string, string> = { ...group };
-
-  const mimeMap: Record<string, string> = {
-    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp",
-  };
-
-  for (const [entryName, data] of Object.entries(unzipped)) {
-    if (!data || data.length === 0) continue;
-    const ext = entryName.lastIndexOf(".") >= 0 ? entryName.slice(entryName.lastIndexOf(".")).toLowerCase() : "";
-    if (!IMAGE_EXTENSIONS.has(ext)) continue;
-    const label = getBaseName(entryName).toLowerCase().replace(/[^a-z0-9_\- ]/g, "").trim();
-    if (!label) continue;
-    const filename = entryName.split("/").pop() || `${label}${ext}`;
-    const file = new File([new Uint8Array(data).buffer as ArrayBuffer], filename, {
-      type: mimeMap[ext] || "application/octet-stream",
-    });
-    const image = await uploadImage(userId, file, { owner_character_id: characterId });
-    newMappings[label] = image.id;
-  }
-
-  return putExpressionGroups(userId, characterId, { ...existing, [groupName]: newMappings });
 }
 
 /**

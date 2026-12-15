@@ -1,6 +1,6 @@
 import { uuidv4 } from "../utils/uuid";
 import { CharacterSearchValidationError } from "../services/character-search";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { isDatabaseUnavailable } from "../db/execution";
 import * as svc from "../services/characters.service";
 import * as files from "../services/files.service";
@@ -29,7 +29,9 @@ import { parseBotBooruId, rewriteBotBooruUrl } from "../utils/botbooru";
 import { createAvatarResolverResponse } from "../utils/avatar-cache";
 import { buildSlug } from "../lumihub/manifest";
 import { applyCharxModulesAndAssets, autoImportEmbeddedWorldbook } from "../services/charx-import.service";
+import { withDownloadedCharacterCard } from "../services/character-download.service";
 import { importCharacterFile } from "../services/character-import.service";
+import { ArchiveUploadError, MAX_PORTABLE_ARCHIVE_BYTES, stageMultipartFiles, withArchiveUpload } from "../services/archive-upload.service";
 import {
   applySelectiveCardUpdate,
   buildCardReplacementInput,
@@ -41,6 +43,8 @@ import {
 import {
   characterImportJobs,
   CharacterImportJobError,
+  MAX_CHARACTER_IMPORT_JOB_BYTES,
+  MAX_CHARACTER_IMPORT_JOB_FILES,
 } from "../services/character-import-jobs.service";
 import { mapWithConcurrency } from "../utils/concurrency";
 import { eventBus } from "../ws/bus";
@@ -62,6 +66,10 @@ function respondInvalidLibraryScope(c: any) { return c.json({ error: "invalid_sc
 // ─── Import error response helper ────────────────────────────────────────
 
 function respondImportError(c: any, err: any, fallbackMessage: string) {
+  if (err instanceof ArchiveUploadError) {
+    if (err.status === 429) c.header("Retry-After", "5");
+    return c.json({ error: err.message }, err.status);
+  }
   // Log every import failure server-side so silent 4xx responses are traceable.
   // Generic 400s from the old code swallowed this — which is how a 500 MB
   // decompression-cap hit looked like "no backend error" to operators.
@@ -71,6 +79,21 @@ function respondImportError(c: any, err: any, fallbackMessage: string) {
     return c.json({ error: err.message, code: err.code }, err.status);
   }
   return c.json({ error: err?.message || fallbackMessage }, 400);
+}
+
+function withCardUpload<T>(
+  c: Context,
+  fieldNames: readonly string[],
+  run: (file: File, source: cardSvc.CharacterCardSource, fields: Map<string, string>) => Promise<T>,
+) {
+  return withArchiveUpload(c.get("userId"), c.req.raw.signal, "character-uploads", async (directory, signal) => {
+    const { files, fields } = await stageMultipartFiles(c.req.raw, directory, signal, {
+      fileField: "file", maxFiles: 1, maxFileBytes: MAX_PORTABLE_ARCHIVE_BYTES, fields: fieldNames,
+    });
+    const upload = files[0];
+    if (!upload?.file.size) throw new ArchiveUploadError(400, "Character card file is required");
+    return run(upload.file, { sourcePath: upload.path, signal }, fields);
+  });
 }
 
 function respondImportJobError(c: any, err: unknown) {
@@ -421,71 +444,42 @@ async function fetchJannyCharacter(uuid: string, userId: string, libraryScope: C
 
 // ─── Generic URL fetcher (PNG or JSON) ────────────────────────────────────
 
-/**
- * Detect a binary card container by its magic bytes. Needed because some
- * sources (e.g. BotBooru's /download/png/{id}) serve cards from extensionless
- * URLs, so neither the `.png`/`.charx` suffix nor a trustworthy Content-Type
- * may be present.
- */
-function sniffCardContainer(buf: ArrayBuffer): "png" | "zip" | null {
-  const b = new Uint8Array(buf, 0, Math.min(8, buf.byteLength));
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
-  if (
-    b.length >= 8 &&
-    b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 &&
-    b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a
-  ) {
-    return "png";
-  }
-  // ZIP (charx): "PK" followed by a local-file / central-dir / end-of-archive marker
-  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && (b[2] === 0x03 || b[2] === 0x05 || b[2] === 0x07)) {
-    return "zip";
-  }
-  return null;
-}
+async function fetchGenericCharacter(
+  url: string,
+  userId: string,
+  libraryScope: CharacterLibraryScope,
+  signal: AbortSignal,
+) {
+  return withDownloadedCharacterCard(userId, url, signal, async (file, source) => {
+    const format = await cardSvc.detectCharacterImportFormat(file);
+    if (format === "png") {
+      const cardInput = await cardSvc.extractCardFromPng(file);
+      const character = svc.createCharacter(userId, { ...cardInput, library_scope: libraryScope });
+      const image = await images.uploadImage(userId, file);
+      svc.setCharacterImage(userId, character.id, image.id);
+      svc.setCharacterAvatar(userId, character.id, image.filename);
+      autoImportEmbeddedWorldbook(userId, character.id);
+      return (await svc.getCharacterAsync(userId, character.id))!;
+    }
 
-async function fetchGenericCharacter(url: string, userId: string, libraryScope: CharacterLibraryScope) {
-  const res = await safeFetch(url, { timeoutMs: 15_000, maxBytes: 100 * 1024 * 1024 });
-  if (!res.ok) throw new Error(`Failed to fetch URL: ${res.status}`);
+    if (format === "charx" || format === "jpeg_polyglot") {
+      await using charxResult = await cardSvc.extractCardFromCharx(file, source);
+      const character = svc.createCharacter(userId, { ...charxResult.card, library_scope: libraryScope });
+      await applyCharxModulesAndAssets(userId, character, charxResult, { signal: source.signal });
+      return (await svc.getCharacterAsync(userId, character.id))!;
+    }
 
-  const contentType = res.headers.get("content-type") || "";
-  const buf = await res.arrayBuffer();
-  const sniffed = sniffCardContainer(buf);
-
-  if (sniffed === "png" || contentType.includes("image/png") || url.toLowerCase().endsWith(".png")) {
-    const file = new File([buf], "import.png", { type: "image/png" });
-    const cardInput = await cardSvc.extractCardFromPng(file);
+    let json: unknown;
+    try {
+      json = JSON.parse(await file.text());
+    } catch {
+      throw new Error("URL did not return valid PNG, CHARX, or JSON character data");
+    }
+    const cardInput = cardSvc.parseCardJson(json);
     const character = svc.createCharacter(userId, { ...cardInput, library_scope: libraryScope });
-
-    const image = await images.uploadImage(userId, file);
-    svc.setCharacterImage(userId, character.id, image.id);
-    svc.setCharacterAvatar(userId, character.id, image.filename);
-
     autoImportEmbeddedWorldbook(userId, character.id);
     return (await svc.getCharacterAsync(userId, character.id))!;
-  }
-
-  if (sniffed === "zip" || contentType.includes("application/zip") || url.toLowerCase().endsWith(".charx")) {
-    const file = new File([buf], "import.charx", { type: "application/zip" });
-    const charxResult = await cardSvc.extractCardFromCharx(file);
-    const character = svc.createCharacter(userId, { ...charxResult.card, library_scope: libraryScope });
-    await applyCharxModulesAndAssets(userId, character, charxResult);
-    return (await svc.getCharacterAsync(userId, character.id))!;
-  }
-
-  // Assume JSON
-  const text = new TextDecoder().decode(buf);
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new Error("URL did not return valid PNG, CHARX, or JSON character data");
-  }
-
-  const cardInput = cardSvc.parseCardJson(json);
-  const character = svc.createCharacter(userId, { ...cardInput, library_scope: libraryScope });
-  autoImportEmbeddedWorldbook(userId, character.id);
-  return (await svc.getCharacterAsync(userId, character.id))!;
+  });
 }
 
 app.get("/", (c) => {
@@ -670,7 +664,7 @@ app.post("/import-url", async (c) => {
     const botBooruId = parseBotBooruId(url);
     const botBooruPngUrl = rewriteBotBooruUrl(url, "png");
     if (botBooruId && botBooruPngUrl) {
-      character = await fetchGenericCharacter(botBooruPngUrl, userId, libraryScope || "mine");
+      character = await fetchGenericCharacter(botBooruPngUrl, userId, libraryScope || "mine", c.req.raw.signal);
       try {
         const galleryUrls = await fetchBotBooruGalleryUrls(botBooruId);
         if (galleryUrls.length > 0) {
@@ -683,9 +677,12 @@ app.post("/import-url", async (c) => {
     }
 
     // Generic URL (direct PNG or JSON link)
-    character = await fetchGenericCharacter(url, userId, libraryScope || "mine");
+    character = await fetchGenericCharacter(url, userId, libraryScope || "mine", c.req.raw.signal);
     return c.json({ character, ...loraSurface(character) }, 201);
   } catch (err: any) {
+    if (err instanceof ArchiveUploadError || err instanceof cardSvc.CharacterImportError) {
+      return respondImportError(c, err, "Failed to import from URL");
+    }
     if (isInvalidLibraryScopeError(err)) return respondInvalidLibraryScope(c);
     if (err instanceof SSRFError) {
       return c.json({ error: err.message }, 400);
@@ -699,16 +696,11 @@ app.post("/import-url", async (c) => {
 app.post("/preview-card-import", async (c) => {
   const userId = c.get("userId");
   try {
-    const formData = await c.req.formData();
-    const file = formData.get("file");
-    if (!(file instanceof File) || file.size === 0) {
-      return c.json({ error: "Character card file is required" }, 400);
-    }
-
-    const parsed = await parseCardBundle(file);
-    const matches = await findMatchingCharactersForCard(userId, parsed.filename, parsed.cardInput);
-    const preview = await buildCardUpdatePreview(parsed, matches);
-    return c.json(preview);
+    return await withCardUpload(c, ["selection"], async (file, source) => {
+      await using parsed = await parseCardBundle(file, source);
+      const matches = await findMatchingCharactersForCard(userId, parsed.filename, parsed.cardInput);
+      return c.json(await buildCardUpdatePreview(parsed, matches));
+    });
   } catch (err: any) {
     return respondImportError(c, err, "Failed to parse character card");
   }
@@ -722,15 +714,10 @@ app.post("/:id/preview-card-update", async (c) => {
   if (!existing) return c.json({ error: "Not found" }, 404);
 
   try {
-    const formData = await c.req.formData();
-    const file = formData.get("file");
-    if (!(file instanceof File) || file.size === 0) {
-      return c.json({ error: "Character card file is required" }, 400);
-    }
-
-    const parsed = await parseCardBundle(file);
-    const preview = await buildCardUpdatePreview(parsed);
-    return c.json(preview);
+    return await withCardUpload(c, ["selection"], async (file, source) => {
+      await using parsed = await parseCardBundle(file, source);
+      return c.json(await buildCardUpdatePreview(parsed));
+    });
   } catch (err: any) {
     return respondImportError(c, err, "Failed to parse character card");
   }
@@ -744,31 +731,27 @@ app.post("/:id/apply-card-update", async (c) => {
   if (!existing) return c.json({ error: "Not found" }, 404);
 
   try {
-    const formData = await c.req.formData();
-    const file = formData.get("file");
-    if (!(file instanceof File) || file.size === 0) {
-      return c.json({ error: "Character card file is required" }, 400);
-    }
-
-    const rawSelection = formData.get("selection");
-    let selection: CardUpdateSelection = {};
-    if (typeof rawSelection === "string" && rawSelection.trim()) {
-      try {
-        const parsedJson = JSON.parse(rawSelection);
-        if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
-          return c.json({ error: "Invalid selection payload" }, 400);
+    return await withCardUpload(c, ["selection"], async (file, source, fields) => {
+      const rawSelection = fields.get("selection");
+      let selection: CardUpdateSelection = {};
+      if (typeof rawSelection === "string" && rawSelection.trim()) {
+        try {
+          const parsedJson = JSON.parse(rawSelection);
+          if (!parsedJson || typeof parsedJson !== "object" || Array.isArray(parsedJson)) {
+            return c.json({ error: "Invalid selection payload" }, 400);
+          }
+          selection = parsedJson as CardUpdateSelection;
+        } catch {
+          return c.json({ error: "Invalid selection JSON" }, 400);
         }
-        selection = parsedJson as CardUpdateSelection;
-      } catch {
-        return c.json({ error: "Invalid selection JSON" }, 400);
       }
-    }
 
-    const parsed = await parseCardBundle(file);
-    const result = await applySelectiveCardUpdate(userId, existing, parsed, selection, {
-      signal: c.req.raw.signal,
+      await using parsed = await parseCardBundle(file, source);
+      const result = await applySelectiveCardUpdate(userId, existing, parsed, selection, {
+        signal: source.signal,
+      });
+      return c.json(result);
     });
-    return c.json(result);
   } catch (err: any) {
     return respondImportError(c, err, "Failed to update character from card");
   }
@@ -1287,40 +1270,45 @@ app.post("/import-bulk", async (c) => {
   const userId = c.get("userId");
 
   try {
-    const formData = await c.req.formData();
-    const files = formData.getAll("files") as File[];
-    if (!files.length) return c.json({ error: "files are required" }, 400);
-    if (files.length > 500) return c.json({ error: "Maximum 500 files per bulk import" }, 400);
+    return await withArchiveUpload(userId, c.req.raw.signal, "character-uploads", async (directory, signal) => {
+      const { files: uploads, fields } = await stageMultipartFiles(c.req.raw, directory, signal, {
+        fileField: "files",
+        maxFiles: MAX_CHARACTER_IMPORT_JOB_FILES,
+        maxFileBytes: MAX_PORTABLE_ARCHIVE_BYTES,
+        maxTotalFileBytes: MAX_CHARACTER_IMPORT_JOB_BYTES,
+        fields: ["skip_duplicates"],
+      });
+      if (!uploads.length) return c.json({ error: "files are required" }, 400);
+      const skipDuplicates = fields.get("skip_duplicates") === "true";
+      const results: Awaited<ReturnType<typeof importCharacterFile>>[] = [];
 
-    const skipDuplicates = formData.get("skip_duplicates") === "true";
-
-    const results: Awaited<ReturnType<typeof importCharacterFile>>[] = [];
-
-    for (const file of files) {
-      const filename = file.name || "unknown";
-      try {
-        results.push(await importCharacterFile(userId, file, { skipDuplicates, emitEvent: false }));
-      } catch (err: any) {
-        results.push({
-          filename,
-          success: false,
-          error: err.message || "Failed to import",
-        });
+      for (const { file, path: sourcePath } of uploads) {
+        signal.throwIfAborted();
+        const filename = file.name || "unknown";
+        try {
+          results.push(await importCharacterFile(userId, file, { skipDuplicates, emitEvent: false, sourcePath, signal }));
+        } catch (err: any) {
+          results.push({
+            filename,
+            success: false,
+            error: err.message || "Failed to import",
+          });
+        }
       }
-    }
 
-    const imported = results.filter((r) => r.success && !r.skipped && r.character).length;
-    const skipped = results.filter((r) => r.skipped).length;
-    const failed = results.filter((r) => !r.success).length;
+      const imported = results.filter((r) => r.success && !r.skipped && r.character).length;
+      const skipped = results.filter((r) => r.skipped).length;
+      const failed = results.filter((r) => !r.success).length;
 
-    if (imported > 0) {
-      eventBus.emit(EventType.CHARACTER_LIBRARY_CHANGED, {
-        reason: "legacy_bulk_import",
-        imported,
-      }, userId);
-    }
+      if (imported > 0) {
+        eventBus.emit(EventType.CHARACTER_LIBRARY_CHANGED, {
+          reason: "legacy_bulk_import",
+          imported,
+        }, userId);
+      }
 
-    return c.json({ results, summary: { total: files.length, imported, skipped, failed } }, 201);
+      return c.json({ results, summary: { total: uploads.length, imported, skipped, failed } }, 201);
+    });
   } catch (err: any) {
     return respondImportError(c, err, "Bulk import failed");
   }
@@ -1349,61 +1337,60 @@ app.post("/import", async (c) => {
 
   try {
     if (contentType.includes("multipart/form-data")) {
-      const formData = await c.req.formData();
-      const file = formData.get("file") as File | null;
-      if (!file) return c.json({ error: "file is required" }, 400);
-      const rawScope = formData.get("library_scope");
-      const libraryScope = rawScope === null ? undefined : parseLibraryScope(rawScope);
-      if (rawScope !== null && !libraryScope) return c.json({ error: "library_scope must be either 'mine' or 'shared'" }, 400);
+      return await withCardUpload(c, ["library_scope"], async (file, source, fields) => {
+        const rawScope = fields.get("library_scope");
+        const libraryScope = rawScope === undefined ? undefined : parseLibraryScope(rawScope);
+        if (rawScope !== undefined && !libraryScope) return c.json({ error: "library_scope must be either 'mine' or 'shared'" }, 400);
 
-      const detectedFormat = await cardSvc.detectCharacterImportFormat(file);
+        const detectedFormat = await cardSvc.detectCharacterImportFormat(file);
 
-      if (detectedFormat === "png") {
-        // PNG card — extract embedded JSON + use as avatar
-        const cardInput = await cardSvc.extractCardFromPng(file);
-        const character = svc.createCharacter(userId, { ...cardInput, ...(libraryScope ? { library_scope: libraryScope } : {}) });
-        const image = await images.uploadImage(userId, file);
-        svc.setCharacterImage(userId, character.id, image.id);
-        svc.setCharacterAvatar(userId, character.id, image.filename);
-        importCardRegexBestEffort(userId, character.id, cardInput.extensions);
-        autoImportEmbeddedWorldbook(userId, character.id);
-        const imported = (await svc.getCharacterAsync(userId, character.id))!;
-        return c.json({ character: imported, ...loraSurface(imported) }, 201);
-      } else if (detectedFormat === "charx" || detectedFormat === "jpeg_polyglot") {
-        // CHARX archive (or JPEG+ZIP polyglot) — ZIP with card.json + optional
-        // avatar + gallery images + lumiverse_modules. The full processing is
-        // shared with bulk & URL import so all paths stay in parity (see
-        // applyCharxModulesAndAssets).
-        const charxResult = await cardSvc.extractCardFromCharx(file);
-        const character = svc.createCharacter(userId, { ...charxResult.card, ...(libraryScope ? { library_scope: libraryScope } : {}) });
-        const { lumiverseModulesSummary } = await applyCharxModulesAndAssets(userId, character, charxResult, {
-          signal: c.req.raw.signal,
-          emitGalleryProgress: true,
-        });
-        const imported = (await svc.getCharacterAsync(userId, character.id))!;
-        return c.json({
-          character: imported,
-          ...(lumiverseModulesSummary ? { lumiverse_modules: lumiverseModulesSummary } : {}),
-          ...loraSurface(imported),
-        }, 201);
-      } else if (detectedFormat === "jpeg") {
-        return c.json({ error: "JPEG file does not contain embedded character card data" }, 400);
-      } else {
-        // JSON file — read text content, parse card spec
-        const text = await file.text();
-        let json: any;
-        try {
-          json = JSON.parse(text);
-        } catch {
-          return c.json({ error: "Invalid JSON in uploaded file" }, 400);
+        if (detectedFormat === "png") {
+          // PNG card — extract embedded JSON + use as avatar
+          const cardInput = await cardSvc.extractCardFromPng(file);
+          const character = svc.createCharacter(userId, { ...cardInput, ...(libraryScope ? { library_scope: libraryScope } : {}) });
+          const image = await images.uploadImage(userId, file);
+          svc.setCharacterImage(userId, character.id, image.id);
+          svc.setCharacterAvatar(userId, character.id, image.filename);
+          importCardRegexBestEffort(userId, character.id, cardInput.extensions);
+          autoImportEmbeddedWorldbook(userId, character.id);
+          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          return c.json({ character: imported, ...loraSurface(imported) }, 201);
+        } else if (detectedFormat === "charx" || detectedFormat === "jpeg_polyglot") {
+          // CHARX archive (or JPEG+ZIP polyglot) — ZIP with card.json + optional
+          // avatar + gallery images + lumiverse_modules. The full processing is
+          // shared with bulk & URL import so all paths stay in parity (see
+          // applyCharxModulesAndAssets).
+          await using charxResult = await cardSvc.extractCardFromCharx(file, source);
+          const character = svc.createCharacter(userId, { ...charxResult.card, ...(libraryScope ? { library_scope: libraryScope } : {}) });
+          const { lumiverseModulesSummary } = await applyCharxModulesAndAssets(userId, character, charxResult, {
+            signal: source.signal,
+            emitGalleryProgress: true,
+          });
+          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          return c.json({
+            character: imported,
+            ...(lumiverseModulesSummary ? { lumiverse_modules: lumiverseModulesSummary } : {}),
+            ...loraSurface(imported),
+          }, 201);
+        } else if (detectedFormat === "jpeg") {
+          return c.json({ error: "JPEG file does not contain embedded character card data" }, 400);
+        } else {
+          // JSON file — read text content, parse card spec
+          const text = await file.text();
+          let json: any;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            return c.json({ error: "Invalid JSON in uploaded file" }, 400);
+          }
+          const cardInput = cardSvc.parseCardJson(json);
+          const character = svc.createCharacter(userId, { ...cardInput, ...(libraryScope ? { library_scope: libraryScope } : {}) });
+          importCardRegexBestEffort(userId, character.id, cardInput.extensions);
+          autoImportEmbeddedWorldbook(userId, character.id);
+          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          return c.json({ character: imported, ...loraSurface(imported) }, 201);
         }
-        const cardInput = cardSvc.parseCardJson(json);
-        const character = svc.createCharacter(userId, { ...cardInput, ...(libraryScope ? { library_scope: libraryScope } : {}) });
-        importCardRegexBestEffort(userId, character.id, cardInput.extensions);
-        autoImportEmbeddedWorldbook(userId, character.id);
-        const imported = (await svc.getCharacterAsync(userId, character.id))!;
-        return c.json({ character: imported, ...loraSurface(imported) }, 201);
-      }
+      });
     } else {
       // Raw JSON body — support both card-spec wrapper and flat input
       const body = await c.req.json();

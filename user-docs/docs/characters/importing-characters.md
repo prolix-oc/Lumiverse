@@ -16,6 +16,8 @@ The fastest way to populate your character library is by importing existing char
 | **JSON Card** | `.json` | Raw character data (CCSv1, v2, or v3 format) |
 | **CHARX Bundle** | `.charx` | A ZIP archive containing the card JSON, avatar, expressions, and other assets |
 
+CHARX bundles can be up to 2 GiB, including JPEG cards with an embedded ZIP. The selected contents can also total up to 2 GiB after extraction, with limits of 50 MiB per image and 32 MiB per metadata entry.
+
 All three Character Card Specification versions (v1, v2, v3) are auto-detected and converted.
 
 ---

@@ -3,6 +3,7 @@ import {
   extractCardFromPng,
   extractCardFromCharx,
   parseCardJson,
+  type CharacterCardSource,
 } from "../character-card.service";
 import { buildCCSv3Json } from "../character-export.service";
 import { weaverGenerateJson, weaverGenerateTextWithUsage, type WeaverConnectionPrefs } from "./llm";
@@ -233,7 +234,7 @@ function fileStem(name: string): string {
   return (dot > 0 ? base.slice(0, dot) : base).trim();
 }
 
-export async function parseImportFile(file: File): Promise<ParsedImportArtifact> {
+export async function parseImportFile(file: File, source?: CharacterCardSource): Promise<ParsedImportArtifact> {
   const format = await detectCharacterImportFormat(file);
 
   if (format === "png" || format === "charx" || format === "jpeg_polyglot") {
@@ -243,9 +244,10 @@ export async function parseImportFile(file: File): Promise<ParsedImportArtifact>
       card = await extractCardFromPng(file);
       avatarFile = file;
     } else {
-      const charx = await extractCardFromCharx(file);
+      await using charx = await extractCardFromCharx(file, source);
       card = charx.card;
-      avatarFile = charx.avatarFile ?? undefined;
+      const avatar = charx.avatarFile;
+      if (avatar) avatarFile = new File([await avatar.arrayBuffer()], avatar.name, { type: avatar.type });
     }
     return {
       artifact: "card",
@@ -389,8 +391,9 @@ export async function inspectImport(
   file: File,
   prefs: WeaverConnectionPrefs = {},
   signal?: AbortSignal,
+  sourcePath?: string,
 ): Promise<WeaverImportInspection> {
-  return inspectParsedImport(userId, await parseImportFile(file), prefs, signal);
+  return inspectParsedImport(userId, await parseImportFile(file, { signal, sourcePath }), prefs, signal);
 }
 
 export async function inspectGalleryCharacter(
@@ -538,8 +541,9 @@ export async function startImport(
   userId: string,
   file: File,
   input: WeaverImportStartInput,
+  source?: CharacterCardSource,
 ): Promise<WeaverImportStartResult> {
-  return startParsedImport(userId, await parseImportFile(file), input);
+  return startParsedImport(userId, await parseImportFile(file, source), input);
 }
 
 export async function startGalleryCharacterImport(

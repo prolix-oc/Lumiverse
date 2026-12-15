@@ -43,6 +43,8 @@ expressions.zip
 
 The filenames (minus the extension) become the expression labels.
 
+A ZIP can be up to 2 GiB with up to 1,024 entries, including folders. PNG, JPEG, GIF, and WebP images can be up to 50 MiB each and 2 GiB combined after extraction. These limits also apply when importing into an expression group.
+
 ### Map from Gallery
 
 If your expression images are already uploaded to Lumiverse's image system:

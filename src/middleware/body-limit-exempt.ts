@@ -21,6 +21,7 @@ export function isLargeUploadBodyLimitExemptPath(path: string, method?: string):
     path === "/api/v1/characters/import-bulk" ||
     path === "/api/v1/characters/import" ||
     path === "/api/v1/characters/preview-card-import" ||
+    (normalizedMethod === "POST" && (path === "/api/v1/weaver/import/inspect" || path === "/api/v1/weaver/import/start")) ||
     CHARACTER_IMPORT_JOB_FILE_RE.test(path) ||
     CHARACTER_CARD_UPLOAD_PATH_RE.test(path) ||
     // The avatar route enforces its own per-file cap (characters.routes.ts).
@@ -34,7 +35,7 @@ export function isLargeUploadBodyLimitExemptPath(path: string, method?: string):
     path === "/api/v1/settings/saved-themes" ||
     path === "/api/v1/notification-sounds/completion" ||
     GALLERY_PATH_RE.test(path) ||
-    EXPRESSIONS_ZIP_PATH_RE.test(path) ||
+    (normalizedMethod === "POST" && EXPRESSIONS_ZIP_PATH_RE.test(path)) ||
     QWEN_CUSTOM_VOICE_UPLOAD_RE.test(path) ||
     path === "/api/v1/stt/transcribe" ||
     path === "/api/v1/tts/save-message-audio" ||

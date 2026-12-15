@@ -105,7 +105,7 @@ describe("CHARX greeting metadata and backgrounds", () => {
     expect(archive).not.toBeNull();
     const archiveBytes = new Uint8Array(archive!.byteLength);
     archiveBytes.set(archive!);
-    const extracted = await extractCardFromCharx(
+    await using extracted = await extractCardFromCharx(
       new File([archiveBytes], "portable-character.charx", { type: "application/zip" }),
     );
     expect(extracted.card.extensions).toMatchObject({
@@ -175,7 +175,7 @@ describe("CHARX greeting metadata and backgrounds", () => {
     expect(archive).not.toBeNull();
     const archiveBytes = new Uint8Array(archive!.byteLength);
     archiveBytes.set(archive!);
-    const extracted = await extractCardFromCharx(
+    await using extracted = await extractCardFromCharx(
       new File([archiveBytes], "named-gallery.charx", { type: "application/zip" }),
     );
     expect(extracted.card.first_mes).toBe("![Opening scene](gallery://opening-scene)");

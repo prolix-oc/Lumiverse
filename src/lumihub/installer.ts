@@ -1,3 +1,4 @@
+import { withDownloadedCharacterCard } from "../services/character-download.service";
 import { uuidv4 } from "../utils/uuid";
 /**
  * Handles remote install commands from LumiHub by calling existing Lumiverse
@@ -284,61 +285,81 @@ async function installFromUrl(
   // everything else is fetched as provided.
   const url = rewriteBotBooruUrl(payload.importUrl!, "png") ?? payload.importUrl!;
 
-  const res = await safeFetch(url, {
-    timeoutMs: 30_000,
-    maxBytes: 100 * 1024 * 1024, // 100MB for .charx
-  });
-  if (!res.ok) {
-    return { requestId, success: false, error: `Failed to fetch URL: ${res.status}`, errorCode: "UNKNOWN" };
-  }
+  return withDownloadedCharacterCard(userId, url, undefined, async (file, source) => {
+    const format = await cardSvc.detectCharacterImportFormat(file);
+    if (format === "charx" || format === "jpeg_polyglot") {
+      await using charxResult = await cardSvc.extractCardFromCharx(file, source);
+      const character = svc.createCharacter(userId, charxResult.card);
 
-  const contentType = res.headers.get("content-type") || "";
-  const buf = await res.arrayBuffer();
+      // Full CHARX processing shared with the app's import endpoints: expressions,
+      // expression groups, alternate fields/avatars, bundled regex scripts, gallery
+      // + inline asset resolution, and RisuAI module/expressions. World-book import
+      // — both lumiverse_modules.world_books and the embedded character_book, which
+      // a Lumiverse export carries identically — is gated on the hub user's opt-in
+      // so "don't import the worldbook" is honored.
+      await applyCharxModulesAndAssets(userId, character, charxResult, {
+        importWorldBooks: !!payload.importEmbeddedWorldbook,
+        signal: source.signal,
+      });
 
-  // Detect .charx (ZIP)
-  if (contentType.includes("application/zip") || url.toLowerCase().endsWith(".charx")) {
-    const file = new File([buf], "import.charx", { type: "application/zip" });
-    const charxResult = await cardSvc.extractCardFromCharx(file);
-    const character = svc.createCharacter(userId, charxResult.card);
+      const final = svc.getCharacter(userId, character.id);
 
-    // Full CHARX processing shared with the app's import endpoints: expressions,
-    // expression groups, alternate fields/avatars, bundled regex scripts, gallery
-    // + inline asset resolution, and RisuAI module/expressions. World-book import
-    // — both lumiverse_modules.world_books and the embedded character_book, which
-    // a Lumiverse export carries identically — is gated on the hub user's opt-in
-    // so "don't import the worldbook" is honored.
-    await applyCharxModulesAndAssets(userId, character, charxResult, {
-      importWorldBooks: !!payload.importEmbeddedWorldbook,
-    });
+      notifyCharacterCreated(userId, character.id);
+      eventBus.emit(EventType.LUMIHUB_INSTALL_COMPLETED, {
+        characterId: character.id,
+        characterName: final?.name || payload.characterName,
+        source: payload.source,
+      }, userId);
 
-    const final = svc.getCharacter(userId, character.id);
+      return {
+        requestId,
+        success: true,
+        characterId: character.id,
+        characterName: final?.name || payload.characterName,
+      };
+    }
 
-    notifyCharacterCreated(userId, character.id);
-    eventBus.emit(EventType.LUMIHUB_INSTALL_COMPLETED, {
-      characterId: character.id,
-      characterName: final?.name || payload.characterName,
-      source: payload.source,
-    }, userId);
+    if (format === "png") {
+      const cardInput = await cardSvc.extractCardFromPng(file);
+      const character = svc.createCharacter(userId, cardInput);
 
-    return {
-      requestId,
-      success: true,
-      characterId: character.id,
-      characterName: final?.name || payload.characterName,
-    };
-  }
+      importCharacterRegexBestEffort(userId, character.id, cardInput.extensions);
 
-  // Detect PNG
-  if (contentType.includes("image/png") || url.toLowerCase().endsWith(".png")) {
-    const file = new File([buf], "import.png", { type: "image/png" });
-    const cardInput = await cardSvc.extractCardFromPng(file);
+      const image = await images.uploadImage(userId, file);
+      svc.setCharacterImage(userId, character.id, image.id);
+      svc.setCharacterAvatar(userId, character.id, image.filename);
+
+      maybeExtractWorldbook(userId, character.id, payload.characterName, payload);
+
+      const final = svc.getCharacter(userId, character.id);
+
+      notifyCharacterCreated(userId, character.id);
+      eventBus.emit(EventType.LUMIHUB_INSTALL_COMPLETED, {
+        characterId: character.id,
+        characterName: final?.name || payload.characterName,
+        source: payload.source,
+      }, userId);
+
+      return {
+        requestId,
+        success: true,
+        characterId: character.id,
+        characterName: final?.name || payload.characterName,
+      };
+    }
+
+    // Assume JSON
+    let json: any;
+    try {
+      json = JSON.parse(await file.text());
+    } catch {
+      return { requestId, success: false, error: "URL did not return valid CHARX, PNG, or JSON", errorCode: "PARSE_ERROR" };
+    }
+
+    const cardInput = cardSvc.parseCardJson(json);
     const character = svc.createCharacter(userId, cardInput);
 
     importCharacterRegexBestEffort(userId, character.id, cardInput.extensions);
-
-    const image = await images.uploadImage(userId, file);
-    svc.setCharacterImage(userId, character.id, image.id);
-    svc.setCharacterAvatar(userId, character.id, image.filename);
 
     maybeExtractWorldbook(userId, character.id, payload.characterName, payload);
 
@@ -357,39 +378,7 @@ async function installFromUrl(
       characterId: character.id,
       characterName: final?.name || payload.characterName,
     };
-  }
-
-  // Assume JSON
-  const text = new TextDecoder().decode(buf);
-  let json: any;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return { requestId, success: false, error: "URL did not return valid CHARX, PNG, or JSON", errorCode: "PARSE_ERROR" };
-  }
-
-  const cardInput = cardSvc.parseCardJson(json);
-  const character = svc.createCharacter(userId, cardInput);
-
-  importCharacterRegexBestEffort(userId, character.id, cardInput.extensions);
-
-  maybeExtractWorldbook(userId, character.id, payload.characterName, payload);
-
-  const final = svc.getCharacter(userId, character.id);
-
-  notifyCharacterCreated(userId, character.id);
-  eventBus.emit(EventType.LUMIHUB_INSTALL_COMPLETED, {
-    characterId: character.id,
-    characterName: final?.name || payload.characterName,
-    source: payload.source,
-  }, userId);
-
-  return {
-    requestId,
-    success: true,
-    characterId: character.id,
-    characterName: final?.name || payload.characterName,
-  };
+  });
 }
 
 /** Import card-embedded regex scripts onto a freshly-installed character without

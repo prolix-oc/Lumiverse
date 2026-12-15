@@ -1,9 +1,8 @@
 import { Hono, type Context } from "hono";
 import * as svc from "../services/expressions.service";
+import { ExpressionZipError } from "../services/expression-zip.service";
 
 const app = new Hono();
-
-const MAX_EXPRESSION_ZIP_BYTES = 100 * 1024 * 1024; // 100 MB
 
 // GET / — get expression config for a character
 app.get("/", (c) => {
@@ -25,23 +24,20 @@ app.put("/", async (c) => {
   return c.json(config);
 });
 
-// POST /upload-zip — import expressions from a ZIP of named images
-app.post("/upload-zip", async (c) => {
-  const userId = c.get("userId");
+async function uploadZip(c: Context) {
   const characterId = c.req.param("characterId");
   if (!characterId) return c.json({ error: "characterId is required" }, 400);
-
-  const formData = await c.req.formData();
-  const file = formData.get("file") as File | null;
-  if (!file) return c.json({ error: "file is required" }, 400);
-  if (typeof file.size === "number" && file.size > MAX_EXPRESSION_ZIP_BYTES) {
-    return c.json({ error: "Expression ZIP too large", maxBytes: MAX_EXPRESSION_ZIP_BYTES }, 413);
+  try {
+    const result = await svc.importExpressionZip(c.get("userId"), characterId, c.req.raw, c.req.param("groupName"));
+    return c.json(result, 201);
+  } catch (error) {
+    if (!(error instanceof ExpressionZipError)) throw error;
+    if (error.status === 429) c.header("Retry-After", "5");
+    return c.json({ error: error.message, maxBytes: error.maxBytes }, error.status);
   }
+}
 
-  const buffer = Buffer.from(await file.arrayBuffer());
-  const config = await svc.importFromZip(userId, characterId, buffer);
-  return c.json(config, 201);
-});
+app.post("/upload-zip", uploadZip);
 
 // POST /from-gallery — map gallery image IDs to expression labels
 app.post("/from-gallery", async (c) => {
@@ -179,26 +175,7 @@ app.post("/groups/:groupName/labels", async (c) => {
   }
 });
 
-// POST /groups/:groupName/upload-zip — import ZIP of images into a group
-app.post("/groups/:groupName/upload-zip", async (c) => {
-  const userId = c.get("userId");
-  const characterId = c.req.param("characterId");
-  if (!characterId) return c.json({ error: "characterId is required" }, 400);
-  const groupName = decodeURIComponent(c.req.param("groupName"));
-  const formData = await c.req.formData();
-  const file = formData.get("file") as File | null;
-  if (!file) return c.json({ error: "file is required" }, 400);
-  if (typeof file.size === "number" && file.size > MAX_EXPRESSION_ZIP_BYTES) {
-    return c.json({ error: "Expression ZIP too large", maxBytes: MAX_EXPRESSION_ZIP_BYTES }, 413);
-  }
-  try {
-    const buffer = Buffer.from(await file.arrayBuffer());
-    const groups = await svc.importGroupFromZip(userId, characterId, groupName, buffer);
-    return c.json(groups, 201);
-  } catch (err: any) {
-    return c.json({ error: err.message }, 400);
-  }
-});
+app.post("/groups/:groupName/upload-zip", uploadZip);
 
 // DELETE /groups/:groupName — remove an entire character group
 app.delete("/groups/:groupName", (c) => {

@@ -13,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { env } from "../env";
+import { MAX_PORTABLE_ARCHIVE_BYTES } from "./archive-upload.service";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import {
@@ -21,7 +22,7 @@ import {
 } from "./character-import.service";
 
 export const MAX_CHARACTER_IMPORT_JOB_FILES = 500;
-export const MAX_CHARACTER_IMPORT_FILE_BYTES = 1000 * 1024 * 1024;
+export const MAX_CHARACTER_IMPORT_FILE_BYTES = MAX_PORTABLE_ARCHIVE_BYTES;
 export const MAX_CHARACTER_IMPORT_JOB_BYTES = 5 * 1024 * 1024 * 1024;
 
 export type CharacterImportJobStatus =
@@ -405,6 +406,7 @@ export const characterImportJobs = new CharacterImportJobManager({
     const source = Bun.file(staged.path);
     const file = new File([source], staged.filename, { type: staged.mimeType });
     return importCharacterFile(userId, file, {
+      sourcePath: staged.path,
       skipDuplicates,
       emitEvent: false,
     });

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync } from "fflate";
@@ -112,4 +112,33 @@ test("still rejects oversized ordinary character updates", async () => {
   });
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ error: "Request body too large" });
+});
+
+test("preserves the JPEG preview bytes when importing a polyglot card", async () => {
+  const form = new FormData();
+  form.set("file", makeLargeCard("jpeg_polyglot"));
+  const response = await app.request("http://localhost:7860/api/v1/characters/import", {
+    method: "POST", headers: { host: "localhost:7860", cookie }, body: form,
+  });
+  expect(response.status).toBe(201);
+  const result = await response.json();
+  const avatar = db.query("SELECT filename FROM images WHERE id = ?").get(result.character.image_id) as { filename: string };
+  expect(await Bun.file(join(dataDir, "images", avatar.filename)).bytes()).toEqual(new Uint8Array(JPEG));
+  expect(readdirSync(join(dataDir, "charx-extraction"))).toEqual([]);
+});
+
+test("stages legacy multipart character imports in file order and removes the workspace", async () => {
+  const form = new FormData();
+  for (const name of ["First bundle", "Second bundle"]) {
+    const archive = zipSync({ "card.json": new TextEncoder().encode(JSON.stringify({ name })) });
+    form.append("files", new File([archive], `${name}.charx`, { type: "application/zip" }));
+  }
+  const response = await app.request("http://localhost:7860/api/v1/characters/import-bulk", {
+    method: "POST", headers: { host: "localhost:7860", cookie }, body: form,
+  });
+  expect(response.status).toBe(201);
+  const result = await response.json();
+  expect(result.results.map((item: { character: { name: string } }) => item.character.name))
+    .toEqual(["First bundle", "Second bundle"]);
+  expect(readdirSync(join(dataDir, "character-uploads"))).toEqual([]);
 });

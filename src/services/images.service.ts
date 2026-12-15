@@ -22,9 +22,11 @@ import {
   type ThumbnailCodec,
 } from "./sharp-settings.service";
 import type { Image } from "../types/image";
-import { mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
+import { createWriteStream, mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
 import { unlink } from "fs/promises";
 import { join, extname } from "path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
   extractVideoPosterBuffer,
   isLikelyVideoUpload,
@@ -229,13 +231,23 @@ function getImagesDir(): string {
 
 /**
  * Write an image asset and verify that the complete payload is present before
- * its database record can be created. Bun.write reports the byte count, but a
- * short write would otherwise still leave the upload flow able to create a row
- * for an incomplete or missing file.
+ * its database record can be created. Stream file-backed inputs so a batch of
+ * large archive assets does not need one in-memory buffer per image.
  */
-async function writeImageFile(filepath: string, data: Uint8Array): Promise<void> {
-  const expectedBytes = data.byteLength;
-  const bytesWritten = await Bun.write(filepath, data);
+async function writeImageFile(filepath: string, data: Uint8Array | Blob): Promise<number> {
+  const expectedBytes = data instanceof Blob ? data.size : data.byteLength;
+  let bytesWritten = expectedBytes;
+  try {
+    if (data instanceof Blob) {
+      const source = Readable.fromWeb(data.stream() as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      await pipeline(source, createWriteStream(filepath));
+    } else {
+      bytesWritten = await Bun.write(filepath, data);
+    }
+  } catch (err) {
+    await unlink(filepath).catch(() => {});
+    throw err;
+  }
 
   let actualBytes: number;
   try {
@@ -243,19 +255,11 @@ async function writeImageFile(filepath: string, data: Uint8Array): Promise<void>
   } catch (err) {
     throw new Error(`Image file was not created at ${filepath}`, { cause: err });
   }
+  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) return actualBytes;
 
-  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) return;
-
-  // The filename is a new UUID, so removing a partial result cannot affect an
-  // existing upload. Do this best-effort; either way the DB insert is skipped.
-  try {
-    unlinkSync(filepath);
-  } catch {
-    // Preserve the original write-validation error below.
-  }
-  throw new Error(
-    `Image file write was incomplete at ${filepath}: expected ${expectedBytes} bytes, wrote ${bytesWritten}, found ${actualBytes}`,
-  );
+  // The filename is a new UUID. Remove incomplete files before returning an error.
+  await unlink(filepath).catch(() => {});
+  throw new Error(`Image file write was incomplete at ${filepath}: expected ${expectedBytes} bytes, found ${actualBytes}`);
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -752,7 +756,7 @@ export async function saveImageFromDataUrl(
 }
 
 export interface UploadImagesItem {
-  data: Uint8Array;
+  data: Uint8Array | Blob;
   filename: string;
   mime_type: string;
   owner_character_id?: string;
@@ -785,6 +789,7 @@ export async function uploadImages(
     id: string;
     filename: string;
     filepath: string;
+    byteSize: number;
     item: UploadImagesItem;
     isImage: boolean;
   };
@@ -798,8 +803,8 @@ export async function uploadImages(
       if (i >= items.length) return;
       const item = items[i]!;
       try {
-        if (!(item.data instanceof Uint8Array) || item.data.byteLength === 0) {
-          throw new Error("Image data must be a non-empty Uint8Array");
+        if (!(item.data instanceof Uint8Array ? item.data.byteLength : item.data instanceof Blob && item.data.size)) {
+          throw new Error("Image data must be a non-empty byte array or Blob");
         }
         const id = uuidv4();
         // Active content (HTML/XHTML) is stored inert: strip the executable
@@ -811,11 +816,12 @@ export async function uploadImages(
         const ext = isActiveContent ? ".bin" : (extname(item.filename || "") || ".bin");
         const filename = `${id}${ext}`;
         const filepath = join(dir, filename);
-        await writeImageFile(filepath, item.data);
+        const byteSize = await writeImageFile(filepath, item.data);
         prepared[i] = {
           id,
           filename,
           filepath,
+          byteSize,
           item: isActiveContent ? { ...item, mime_type: "application/octet-stream" } : item,
           isImage: !isActiveContent && (item.mime_type || "").startsWith("image/"),
         };
@@ -849,7 +855,7 @@ export async function uploadImages(
         p.filename,
         p.item.filename || "",
         p.item.mime_type || "",
-        p.item.data.byteLength,
+        p.byteSize,
         null,
         null,
         0,
@@ -874,7 +880,7 @@ export async function uploadImages(
       filename: p.filename,
       original_filename: p.item.filename || "",
       mime_type: p.item.mime_type || "",
-      byte_size: p.item.data.byteLength,
+      byte_size: p.byteSize,
       width: null,
       height: null,
       has_thumbnail: false,
@@ -909,7 +915,7 @@ export async function uploadImageDeferred(
   const [result] = await uploadImages(
     userId,
     [{
-      data: new Uint8Array(await file.arrayBuffer()),
+      data: file,
       filename: file.name,
       mime_type: inferUploadMimeType(file),
       owner_character_id: options?.owner_character_id,

@@ -1,23 +1,34 @@
-import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Hono } from "hono";
 import { zipSync } from "fflate";
+import sharp from "sharp";
+import { env } from "../env";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import { expressionsRoutes } from "../routes/expressions.routes";
 import { getCharacter } from "./characters.service";
 import * as images from "./images.service";
 import * as expressions from "./expressions.service";
 import { applyCharxModulesAndAssets } from "./charx-import.service";
+import { MAX_EXPRESSION_ZIP_BYTES } from "./expression-zip.service";
 import type { CharxResult } from "./character-card.service";
 
 const userId = "expression-avatar-user";
 const characterId = "expression-avatar-character";
 const legacy = { enabled: true, defaultExpression: "neutral", mappings: { neutral: "neutral-image" } };
 const png = new File([Uint8Array.from([1, 2, 3])], "happy.png", { type: "image/png" });
+const pngBytes = await sharp({ create: { width: 2, height: 2, channels: 3, background: "black" } }).png().toBuffer();
+const dataDir = mkdtempSync(join(tmpdir(), "lumiverse-expression-test-"));
+const priorDataDir = env.dataDir;
+const expressionPath = `/${characterId}/expressions`;
 const app = new Hono();
 app.use("*", async (c, next) => { c.set("userId", userId); await next(); });
 app.route("/:characterId/expressions", expressionsRoutes);
 
 beforeEach(async () => {
+  env.dataDir = dataDir;
   closeDatabase();
   const db = initDatabase(":memory:");
   db.run("PRAGMA foreign_keys = OFF");
@@ -39,7 +50,14 @@ beforeEach(async () => {
   }));
 });
 
-afterEach(() => { mock.restore(); closeDatabase(); });
+afterEach(() => { mock.restore(); closeDatabase(); env.dataDir = priorDataDir; });
+afterAll(() => rmSync(dataDir, { recursive: true, force: true }));
+
+function zipUpload(entries: Record<string, Uint8Array>, path = `${expressionPath}/upload-zip`) {
+  const body = new FormData();
+  body.set("file", new File([zipSync(entries)], "expressions.zip"));
+  return app.request(path, { method: "POST", body });
+}
 
 function read() { return expressions.getExpressionConfig(userId, characterId)!; }
 function optIn() { expressions.putExpressionConfig(userId, characterId, { ...legacy, useAsAvatar: true }); }
@@ -76,7 +94,7 @@ describe("persisted expression avatar preference", () => {
   test("ZIP, gallery, removal, direct assets and remote batches retain opt-in", async () => {
     optIn();
     const operations = [
-      () => expressions.importFromZip(userId, characterId, Buffer.from(zipSync({ "happy.png": Uint8Array.from([1, 2, 3]) }))),
+      async () => expect((await zipUpload({ "happy.png": pngBytes })).status).toBe(201),
       () => expressions.mapFromGallery(userId, characterId, { sad: "gallery-image" }),
       () => expressions.removeExpression(userId, characterId, "neutral"),
       () => expressions.importFromAssets(userId, characterId, [{ label: "surprised", file: png }]),
@@ -109,5 +127,60 @@ describe("persisted expression avatar preference", () => {
     };
     await applyCharxModulesAndAssets(userId, getCharacter(userId, characterId)!, bundle, { importWorldBooks: false });
     expect(read()).toMatchObject({ useAsAvatar: true, defaultExpression: "happy", mappings: { happy: "uploaded-1" } });
+  });
+});
+
+describe("expression ZIP import", () => {
+  test("imports nested images into the selected group and ignores Finder metadata", async () => {
+    const group = "Noa 50%";
+    expressions.putExpressionGroups(userId, characterId, { [group]: { neutral: "existing-image" } });
+    const response = await zipUpload({
+      "__MACOSX/._Happy.PNG": Uint8Array.of(0),
+      "sprites/Happy.PNG": pngBytes,
+    }, `${expressionPath}/groups/${encodeURIComponent(group)}/upload-zip`);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ [group]: { neutral: "existing-image", happy: "uploaded-1" } });
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
+  });
+
+  test("rejects an oversized request before reading the multipart body", async () => {
+    const body = new ReadableStream<Uint8Array>({ pull: () => new Promise(() => {}) }, { highWaterMark: 0 });
+    const response = await app.request(`${expressionPath}/upload-zip`, {
+      method: "POST",
+      headers: {
+        "content-type": "multipart/form-data; boundary=unused",
+        "content-length": String(MAX_EXPRESSION_ZIP_BYTES + 65_537),
+      },
+      body,
+    });
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ error: "Expression ZIP too large", maxBytes: MAX_EXPRESSION_ZIP_BYTES });
+  });
+
+  test("counts ignored archive entries toward the entry limit", async () => {
+    const response = await zipUpload(Object.fromEntries(
+      Array.from({ length: 1025 }, (_, i) => [`notes/${i}.txt`, Uint8Array.of(1)]),
+    ));
+    expect(response.status).toBe(413);
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
+  });
+
+  test("rejects a second multipart file and removes the staged first file", async () => {
+    const body = new FormData();
+    const archive = new File([zipSync({ "happy.png": pngBytes })], "expressions.zip");
+    body.append("file", archive);
+    body.append("file", archive);
+    const response = await app.request(`${expressionPath}/upload-zip`, { method: "POST", body });
+    expect(response.status).toBe(400);
+    expect(getDb().query("SELECT count(*) AS count FROM images").get()).toEqual({ count: 0 });
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
+  });
+
+  test("checks all selected images before saving any mappings or gallery images", async () => {
+    const response = await zipUpload({ "happy.png": pngBytes, "invalid.png": Uint8Array.of(1) });
+    expect(response.status).toBe(400);
+    expect(read()).toMatchObject(legacy);
+    expect(getDb().query("SELECT count(*) AS count FROM images").get()).toEqual({ count: 0 });
+    expect(readdirSync(join(dataDir, "expression-imports"))).toEqual([]);
   });
 });

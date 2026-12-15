@@ -51,7 +51,7 @@ describe("CHARX lorebook organization portability", () => {
     expect(standard.extensions?.folder).toBeUndefined();
     expect(standard.extensions?.tags).toBeUndefined();
     const bytes = new Uint8Array(archive!);
-    const extracted = await extractCardFromCharx(new File([bytes], "organized.charx", { type: "application/zip" }));
+    await using extracted = await extractCardFromCharx(new File([bytes], "organized.charx", { type: "application/zip" }));
     const imported = createCharacter(owner, extracted.card);
     await applyCharxModulesAndAssets(owner, imported, extracted);
     const linkedIds = getCharacterWorldBookIds(getCharacter(owner, imported.id)!.extensions);

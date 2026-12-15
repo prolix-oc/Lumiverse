@@ -106,7 +106,7 @@ describe("CHARX alternate avatars", () => {
       "lumiverse_modules.json": modules,
     });
 
-    const extracted = await extractCardFromCharx(
+    await using extracted = await extractCardFromCharx(
       new File([ownedBytes(archive)], "archive-ordering.charx", { type: "application/zip" }),
     );
 
@@ -138,7 +138,7 @@ describe("CHARX alternate avatars", () => {
 
     const archive = await exportAsCharx(USER_ID, source.id);
     expect(archive).not.toBeNull();
-    const extracted = await extractCardFromCharx(
+    await using extracted = await extractCardFromCharx(
       new File([ownedBytes(archive!)], "ordered-avatars.charx", { type: "application/zip" }),
     );
 
