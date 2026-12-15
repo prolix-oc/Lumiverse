@@ -7,6 +7,11 @@ export interface OrderableProfile {
   id: string
 }
 
+export interface AddProfileOptions {
+  /** Insert immediately below this existing profile ID (e.g. when duplicating). */
+  afterId?: string
+}
+
 export type OrderedProfiles<T extends OrderableProfile> = T[]
 
 const PROFILE_TYPES: readonly ProfileType[] = ['llm', 'imageGen', 'stt', 'tts', 'decision']
@@ -75,4 +80,90 @@ export function deriveReorderArgs(
     out[type] = reordered.map((p) => p.id)
   }
   return out
+}
+
+function sameIdOrder(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((id, index) => id === b[index])
+}
+
+/**
+ * Insert or reconcile a connection profile alongside its persisted order.
+ *
+ * - Default (no `afterId`): prepends new profiles to the top and updates
+ *   existing profiles in place without changing order.
+ * - With `afterId`: places the profile immediately below `afterId` in both the
+ *   slice and persisted order (including repositioning if an earlier WebSocket
+ *   delivery already prepended it). When `afterId` is not yet in the persisted
+ *   order, the live visible order is materialized first so the duplicate stays
+ *   directly below its source.
+ */
+export function insertProfileWithOrder<T extends OrderableProfile>(
+  profiles: readonly T[],
+  order: readonly string[],
+  profile: T,
+  options?: AddProfileOptions,
+): { profiles: T[]; order: string[]; orderChanged: boolean } {
+  const afterId = options?.afterId && options.afterId !== profile.id ? options.afterId : undefined
+  const existingIndex = profiles.findIndex((candidate) => candidate.id === profile.id)
+
+  if (!afterId) {
+    const nextProfiles = existingIndex === -1
+      ? [profile, ...profiles]
+      : profiles.map((candidate, index) => (index === existingIndex ? profile : candidate))
+    const orderChanged = !order.includes(profile.id)
+    const nextOrder = orderChanged ? [profile.id, ...order] : [...order]
+    return { profiles: nextProfiles, order: nextOrder, orderChanged }
+  }
+
+  const withoutProfile = existingIndex === -1
+    ? [...profiles]
+    : profiles.filter((candidate) => candidate.id !== profile.id)
+  const afterProfileIndex = withoutProfile.findIndex((candidate) => candidate.id === afterId)
+
+  const orderWithout = order.filter((id) => id !== profile.id)
+  let baseOrder = orderWithout
+  let afterOrderIndex = baseOrder.indexOf(afterId)
+  if (afterOrderIndex === -1 && afterProfileIndex !== -1) {
+    const seen = new Set(baseOrder)
+    baseOrder = [
+      ...baseOrder,
+      ...withoutProfile.map((candidate) => candidate.id).filter((id) => !seen.has(id)),
+    ]
+    afterOrderIndex = baseOrder.indexOf(afterId)
+  }
+
+  if (afterProfileIndex === -1 && afterOrderIndex === -1) {
+    const nextProfiles = existingIndex === -1
+      ? [profile, ...profiles]
+      : profiles.map((candidate, index) => (index === existingIndex ? profile : candidate))
+    const orderChanged = !order.includes(profile.id)
+    const nextOrder = orderChanged ? [profile.id, ...order] : [...order]
+    return { profiles: nextProfiles, order: nextOrder, orderChanged }
+  }
+
+  const nextProfiles = afterProfileIndex !== -1
+    ? [
+        ...withoutProfile.slice(0, afterProfileIndex + 1),
+        profile,
+        ...withoutProfile.slice(afterProfileIndex + 1),
+      ]
+    : existingIndex === -1
+      ? [profile, ...profiles]
+      : profiles.map((candidate, index) => (index === existingIndex ? profile : candidate))
+
+  const nextOrder = afterOrderIndex !== -1
+    ? [
+        ...baseOrder.slice(0, afterOrderIndex + 1),
+        profile.id,
+        ...baseOrder.slice(afterOrderIndex + 1),
+      ]
+    : order.includes(profile.id)
+      ? [...order]
+      : [profile.id, ...order]
+
+  return {
+    profiles: nextProfiles,
+    order: nextOrder,
+    orderChanged: !sameIdOrder(order, nextOrder),
+  }
 }

@@ -47,12 +47,12 @@ export function validateConnectionInput(input: unknown, existing?: DecisionConne
   validateDecisionParameters(provider, input.default_parameters ?? existing?.default_parameters ?? {});
   if (Buffer.byteLength(JSON.stringify(input)) > 64 * 1024) throw new DecisionValidationError("Connection input exceeds 64 KiB");
 }
-async function publish(userId: string, id: string): Promise<DecisionConnectionProfile> {
+async function publish(userId: string, id: string, duplicatedFromId?: string): Promise<DecisionConnectionProfile> {
   const profile = await withReadableApiKeyStatus(userId, getConnection(userId, id)!, decisionConnectionSecretKey);
-  eventBus.emit(EventType.DECISION_CONNECTION_CHANGED, { id, profile }, userId);
+  eventBus.emit(EventType.DECISION_CONNECTION_CHANGED, duplicatedFromId ? { id, profile, duplicatedFromId } : { id, profile }, userId);
   return profile;
 }
-export async function createConnection(userId: string, input: CreateDecisionConnectionInput): Promise<DecisionConnectionProfile> {
+async function createConnectionWithEvent(userId: string, input: CreateDecisionConnectionInput, duplicatedFromId?: string): Promise<DecisionConnectionProfile> {
   validateConnectionInput(input);
   const id = uuidv4();
   const created = now();
@@ -68,7 +68,10 @@ export async function createConnection(userId: string, input: CreateDecisionConn
     if (apiKey) secrets.deleteSecret(userId, decisionConnectionSecretKey(id));
     throw error;
   }
-  return publish(userId, id);
+  return publish(userId, id, duplicatedFromId);
+}
+export async function createConnection(userId: string, input: CreateDecisionConnectionInput): Promise<DecisionConnectionProfile> {
+  return createConnectionWithEvent(userId, input);
 }
 export async function updateConnection(userId: string, id: string, input: UpdateDecisionConnectionInput): Promise<DecisionConnectionProfile | null> {
   const existing = getConnection(userId, id);
@@ -104,7 +107,7 @@ export async function duplicateConnection(userId: string, id: string): Promise<D
   const existing = getConnection(userId, id);
   if (!existing) return null;
   const key = await secrets.getSecretForStatus(userId, decisionConnectionSecretKey(id));
-  return createConnection(userId, { ...existing, name: `${existing.name} (Copy)`, is_default: false, api_key: key || undefined });
+  return createConnectionWithEvent(userId, { ...existing, name: `${existing.name} (Copy)`, is_default: false, api_key: key || undefined }, id);
 }
 export async function deleteConnection(userId: string, id: string): Promise<boolean> {
   const deleted = getDb().query("DELETE FROM decision_connections WHERE id = ? AND user_id = ?").run(id, userId).changes > 0;

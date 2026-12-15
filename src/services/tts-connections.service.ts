@@ -233,7 +233,7 @@ export async function duplicateConnection(userId: string, id: string): Promise<T
     );
 
   const profile = getConnection(userId, newId)!;
-  eventBus.emit(EventType.TTS_CONNECTION_CHANGED, { id: newId, profile }, userId);
+  eventBus.emit(EventType.TTS_CONNECTION_CHANGED, { id: newId, profile, duplicatedFromId: id }, userId);
   return profile;
 }
 

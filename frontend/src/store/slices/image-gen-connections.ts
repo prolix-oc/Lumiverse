@@ -3,7 +3,7 @@ import type { StateCreator } from 'zustand'
 import type { AppStore, ImageGenConnectionsSlice } from '@/types/store'
 import type { ImageGenConnectionProfile } from '@/types/api'
 import { hasPendingSetting, persistKey } from './settings'
-import { normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
+import { insertProfileWithOrder, normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
 
 function resolveActiveConnectionId(
   profiles: AppStore['imageGenProfiles'],
@@ -69,12 +69,11 @@ export const createImageGenConnectionsSlice: StateCreator<AppStore, [], [], Imag
     }
   },
 
-  addImageGenProfile: (profile) => {
+  addImageGenProfile: (profile, options) => {
     const state = get()
-    const existingIndex = state.imageGenProfiles.findIndex((candidate) => candidate.id === profile.id)
-    const imageGenProfiles = existingIndex === -1
-      ? [profile, ...state.imageGenProfiles]
-      : state.imageGenProfiles.map((candidate, index) => index === existingIndex ? profile : candidate)
+    const connectionsOrder = normalizeConnectionsOrder(state.connectionsOrder)
+    const inserted = insertProfileWithOrder(state.imageGenProfiles, connectionsOrder.imageGen, profile, options)
+    const imageGenProfiles = inserted.profiles
     const activeImageGenConnectionId = resolveActiveConnectionId(
       imageGenProfiles,
       state.imageGeneration.activeImageGenConnectionId ?? state.activeImageGenConnectionId,
@@ -83,17 +82,14 @@ export const createImageGenConnectionsSlice: StateCreator<AppStore, [], [], Imag
       ? state.imageGeneration
       : { ...state.imageGeneration, activeImageGenConnectionId }
     const activeChanged = imageGeneration !== state.imageGeneration
-    const connectionsOrder = normalizeConnectionsOrder(state.connectionsOrder)
-    const order = connectionsOrder.imageGen
-    const nextOrder = order.includes(profile.id) ? order : [profile.id, ...order]
-    const nextConnectionsOrder = { ...connectionsOrder, imageGen: nextOrder }
+    const nextConnectionsOrder = { ...connectionsOrder, imageGen: inserted.order }
     set({
       imageGenProfiles,
       imageGenProfilesVersion: state.imageGenProfilesVersion + 1,
       activeImageGenConnectionId,
       imageGeneration,
     })
-    if (nextOrder !== order) get().setSetting('connectionsOrder', nextConnectionsOrder, 'state-sync')
+    if (inserted.orderChanged) get().setSetting('connectionsOrder', nextConnectionsOrder, 'state-sync')
     if (activeChanged) {
       if (state.fullSettingsLoaded) {
         persistImageGeneration(imageGeneration)
