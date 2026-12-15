@@ -3097,6 +3097,45 @@
       "hint": "Bricht und verwischt den Hintergrund hinter Oberflächen. Erfordert Glaseffekte.",
       "requiresGlass": "Zuerst Glaseffekte aktivieren"
     },
+    "floatingTopBar": {
+      "label": "Schwebende Chat-Leiste",
+      "hint": "Behält die Chat-Aktionen als Glas-Pille und lässt Nachrichten oben beginnen. Aus stellt die volle obere Leiste wieder her."
+    },
+    "liquidGlassStudio": {
+      "title": "Material",
+      "hint": "Jeder Wert wird mit dem Theme gespeichert. Ziehe einen Regler oder starte mit einer Voreinstellung.",
+      "reset": "Material zurücksetzen",
+      "presets": "Material-Voreinstellungen",
+      "preset": {
+        "subtle": "Dezent",
+        "balanced": "Ausgewogen",
+        "bold": "Kräftig",
+        "crystal": "Kristall"
+      },
+      "group": {
+        "lens": "Linse",
+        "edge": "Kante",
+        "body": "Körper",
+        "highlights": "Glanzlichter"
+      },
+      "refraction": "Brechung",
+      "cornerRadius": "Rundung",
+      "blurRadius": "Unschärfe",
+      "saturation": "Farbe",
+      "edgeIntensity": "Kantenstärke",
+      "edgeDistance": "Kantenabfall",
+      "rimIntensity": "Randstärke",
+      "rimDistance": "Randabfall",
+      "cornerBoost": "Eckenglühen",
+      "baseIntensity": "Mittenstärke",
+      "baseDistance": "Mittenabfall",
+      "rippleEffect": "Welligkeit",
+      "tintOpacity": "Tönung",
+      "specularStrength": "Glanzlicht",
+      "rimStrength": "Randglanz",
+      "warp": "Mittenverzerrung",
+      "warpHint": "Bricht die Mitte einer Oberfläche wie eine Lupe."
+    },
     "renderingMode": {
       "label": "Darstellung",
       "hint": "Effizienz entfernt Unschärfe; Qualität aktiviert Rendering mit hoher Bildwiederholrate auf unterstützten macOS-Displays, nachdem das Desktop-Fenster neu gestartet wurde.",

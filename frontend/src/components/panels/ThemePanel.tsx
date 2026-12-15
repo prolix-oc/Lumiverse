@@ -7,7 +7,8 @@ import { useThemePackActions } from '@/hooks/useThemePackActions'
 import { applyThemePreset } from '@/lib/themeSelection'
 import { DEFAULT_THEME, normalizeTheme } from '@/theme/presets'
 import { resolveMode } from '@/hooks/useThemeApplicator'
-import type { ThemeConfig, ThemeMode, BaseColors, RenderingMode } from '@/types/theme'
+import type { ThemeConfig, ThemeMode, BaseColors, LiquidGlassControls, RenderingMode } from '@/types/theme'
+import { resolveLiquidGlassControls } from '@/lib/liquidGlass'
 import ModeSelector from './theme-panel/ModeSelector'
 import PresetGrid from './theme-panel/PresetGrid'
 import SavedThemes from './theme-panel/SavedThemes'
@@ -100,6 +101,27 @@ export default function ThemePanel() {
 
   const handleLiquidGlassToggle = useCallback(
     (liquidGlass: boolean) => update({ liquidGlass }),
+    [update]
+  )
+
+  // The material values belong to the theme itself, not to the device
+  // controls layer, so saved and exported themes keep the look they were
+  // tuned to. Device controls still resolve over them at paint time.
+  const handleLiquidGlassControlsChange = useCallback(
+    (patch: Partial<LiquidGlassControls>) => {
+      const latest = getLatest()
+      update({ liquidGlassControls: { ...latest.liquidGlassControls, ...patch } })
+    },
+    [getLatest, update]
+  )
+
+  const handleLiquidGlassControlsReset = useCallback(
+    () => update({ liquidGlassControls: undefined }),
+    [update]
+  )
+
+  const handleFloatingChatToolbarToggle = useCallback(
+    (floatingChatToolbar: boolean) => update({ floatingChatToolbar }),
     [update]
   )
 
@@ -226,11 +248,16 @@ export default function ThemePanel() {
           radiusScale={appearance.radiusScale}
           enableGlass={appearance.enableGlass}
           liquidGlass={Boolean(appearance.liquidGlass)}
+          liquidGlassControls={resolveLiquidGlassControls(appearance)}
+          floatingChatToolbar={appearance.floatingChatToolbar !== false}
           fontScale={appearance.fontScale}
           uiScale={appearance.uiScale ?? 1}
           onRadiusChange={handleRadiusChange}
           onGlassToggle={handleGlassToggle}
           onLiquidGlassToggle={handleLiquidGlassToggle}
+          onLiquidGlassControlsChange={handleLiquidGlassControlsChange}
+          onLiquidGlassControlsReset={handleLiquidGlassControlsReset}
+          onFloatingChatToolbarToggle={handleFloatingChatToolbarToggle}
           onFontScaleChange={handleFontScaleChange}
           onUiScaleChange={handleUiScaleChange}
           showDesktopBackgroundControls={isTauriDesktop}

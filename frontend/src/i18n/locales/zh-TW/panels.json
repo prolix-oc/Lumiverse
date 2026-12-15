@@ -2748,6 +2748,45 @@
       "hint": "折射並模糊表面後方的背景。需要開啟玻璃效果。",
       "requiresGlass": "請先開啟玻璃效果"
     },
+    "floatingTopBar": {
+      "label": "浮動聊天列",
+      "hint": "讓聊天操作保持為玻璃膠囊，並讓訊息從頂端開始。關閉後恢復完整的頂端停靠列。"
+    },
+    "liquidGlassStudio": {
+      "title": "材質",
+      "hint": "所有數值都會隨主題一併儲存。拖曳滑桿，或從預設開始。",
+      "reset": "重設材質",
+      "presets": "材質預設",
+      "preset": {
+        "subtle": "柔和",
+        "balanced": "均衡",
+        "bold": "大膽",
+        "crystal": "水晶"
+      },
+      "group": {
+        "lens": "鏡片",
+        "edge": "邊緣",
+        "body": "主體",
+        "highlights": "高光"
+      },
+      "refraction": "折射",
+      "cornerRadius": "圓潤度",
+      "blurRadius": "模糊",
+      "saturation": "色彩",
+      "edgeIntensity": "邊緣強度",
+      "edgeDistance": "邊緣衰減",
+      "rimIntensity": "邊沿強度",
+      "rimDistance": "邊沿衰減",
+      "cornerBoost": "角落輝光",
+      "baseIntensity": "中心強度",
+      "baseDistance": "中心衰減",
+      "rippleEffect": "波紋",
+      "tintOpacity": "色調",
+      "specularStrength": "高光強度",
+      "rimStrength": "邊沿高光",
+      "warp": "中心扭曲",
+      "warpHint": "像放大鏡一樣折射表面中心。"
+    },
     "renderingMode": {
       "label": "算繪",
       "hint": "省電模式會移除模糊；高畫質模式會在桌面視窗重新啟動後，於支援的 macOS 顯示器上啟用高更新率算繪。",

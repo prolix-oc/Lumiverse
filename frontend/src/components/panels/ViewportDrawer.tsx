@@ -691,7 +691,7 @@ export default function ViewportDrawer({ duoLayout = null }: { duoLayout?: DuoLa
           </div>
         </button>}
 
-        <div className={styles.drawer} ref={drawerRef} data-lumiverse-surface="viewport-drawer" data-liquid-glass-surface="">
+        <div className={styles.drawer} ref={drawerRef} data-lumiverse-surface="viewport-drawer">
           {!isMobile && drawerOpen && !pinned && (
             <div
               className={styles.resizeHandle}

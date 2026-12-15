@@ -1,7 +1,13 @@
 import { useEffect, useState } from 'react'
 import { useStore } from '@/store'
 import { activeDeviceThemeControls, resolveDeviceTheme, useDeviceThemeControls } from '@/lib/deviceThemeControls'
-import { isLiquidGlassActive, liquidGlassNormalMapUri, LENS_SCALE } from '@/lib/liquidGlass'
+import {
+  isLiquidGlassActive,
+  liquidGlassLensScale,
+  liquidGlassNormalMapUri,
+  liquidGlassSoftLensScale,
+  resolveLiquidGlassControls,
+} from '@/lib/liquidGlass'
 
 /**
  * SVG filter definitions for the liquid-glass material.
@@ -43,7 +49,8 @@ export default function LiquidGlassFilters() {
 
   if (!isLiquidGlassActive(config, reducedMotion)) return null
 
-  const normalMap = liquidGlassNormalMapUri()
+  const controls = resolveLiquidGlassControls(config)
+  const normalMap = liquidGlassNormalMapUri(controls)
   if (!normalMap) return null
 
   return (
@@ -84,7 +91,37 @@ export default function LiquidGlassFilters() {
           <feDisplacementMap
             in="SourceGraphic"
             in2="normalMap"
-            scale={LENS_SCALE}
+            scale={liquidGlassLensScale(controls)}
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+        {/* Same field at a fraction of the strength. Wide, short panes with
+            text scrolling behind them (the composer) stretch the bounding-box
+            ramp across their whole height, so the full lens pulls the words
+            toward the middle; this one keeps the refraction readable as glass. */}
+        <filter
+          id="liquid-glass-lens-soft"
+          x="0"
+          y="0"
+          width="100%"
+          height="100%"
+          primitiveUnits="objectBoundingBox"
+          colorInterpolationFilters="sRGB"
+        >
+          <feImage
+            x="0"
+            y="0"
+            width="1"
+            height="1"
+            preserveAspectRatio="none"
+            result="normalMap"
+            href={normalMap}
+          />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="normalMap"
+            scale={liquidGlassSoftLensScale(controls)}
             xChannelSelector="R"
             yChannelSelector="G"
           />

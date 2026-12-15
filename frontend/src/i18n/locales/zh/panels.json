@@ -2748,6 +2748,45 @@
       "hint": "折射并模糊表面后方的背景。需要开启玻璃效果。",
       "requiresGlass": "请先开启玻璃效果"
     },
+    "floatingTopBar": {
+      "label": "悬浮聊天栏",
+      "hint": "将聊天操作保留为玻璃胶囊，并让消息从顶部开始。关闭后恢复完整顶部停靠栏。"
+    },
+    "liquidGlassStudio": {
+      "title": "材质",
+      "hint": "所有数值都会随主题一并保存。拖动滑块，或从预设开始。",
+      "reset": "重置材质",
+      "presets": "材质预设",
+      "preset": {
+        "subtle": "柔和",
+        "balanced": "均衡",
+        "bold": "大胆",
+        "crystal": "水晶"
+      },
+      "group": {
+        "lens": "镜片",
+        "edge": "边缘",
+        "body": "主体",
+        "highlights": "高光"
+      },
+      "refraction": "折射",
+      "cornerRadius": "圆润度",
+      "blurRadius": "模糊",
+      "saturation": "色彩",
+      "edgeIntensity": "边缘强度",
+      "edgeDistance": "边缘衰减",
+      "rimIntensity": "边沿强度",
+      "rimDistance": "边沿衰减",
+      "cornerBoost": "角落辉光",
+      "baseIntensity": "中心强度",
+      "baseDistance": "中心衰减",
+      "rippleEffect": "波纹",
+      "tintOpacity": "色调",
+      "specularStrength": "高光强度",
+      "rimStrength": "边沿高光",
+      "warp": "中心畸变",
+      "warpHint": "像放大镜一样折射表面中心。"
+    },
     "renderingMode": {
       "label": "渲染",
       "hint": "节能模式会移除模糊；高质量模式会在桌面窗口重启后，于支持的 macOS 显示器上启用高刷新率渲染。",

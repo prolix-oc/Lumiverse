@@ -95,6 +95,18 @@
   overscroll-behavior-y: contain;
 }
 
+/* The modal itself is a glass pane. These two chrome columns used to paint an
+   opaque deep-surface mix over it, so they read as solid slabs inside a
+   translucent window; tint them instead and let the modal's own blur show
+   through. No second backdrop filter: they are inside the pane. */
+:global([data-glass]) .header {
+  background: color-mix(in srgb, var(--lumiverse-primary) 6%, transparent);
+}
+
+:global([data-glass]) .sidebar {
+  background: color-mix(in srgb, var(--lumiverse-primary) 7%, transparent);
+}
+
 .navBtn {
   display: flex;
   align-items: center;

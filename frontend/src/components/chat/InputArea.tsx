@@ -3084,6 +3084,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
       ref={containerRef}
       className={styles.container}
       data-liquid-glass-surface=""
+      data-liquid-glass-soft-lens=""
       onDragEnter={handleDragEnter}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}

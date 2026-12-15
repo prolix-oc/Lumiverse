@@ -111,6 +111,11 @@
   transition: background 0.2s ease, border-color 0.2s ease, color 0.2s ease;
 }
 
+:global([data-glass]) .drawerTab {
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 .drawerTabDragging {
   cursor: grabbing;
 }
@@ -169,6 +174,11 @@
   background: var(--lumiverse-fill-heavy);
 }
 
+:global([data-glass]) .backdrop {
+  backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 /* ── Drawer ── */
 
 .drawer {
@@ -192,6 +202,38 @@
   cursor: col-resize;
   touch-action: none;
   user-select: none;
+}
+
+:global([data-glass]) .drawer {
+  background: var(--lcs-glass-bg, var(--lumiverse-bg-deep));
+  backdrop-filter: blur(var(--lcs-glass-strong-blur, 12px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-strong-blur, 12px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
+/* The drawer is a full-height pane, so it keeps the pure liquid tint and stays
+   see-through on purpose; a stronger base fill would hide the page behind it.
+   It instead adds a fixed 10px to the user's blur: the material's 1px default
+   is tuned for small panes, and at full-page size it left the home grid's card
+   art sharp enough to fight the panel text. The tint and blur controls still
+   move the result, and the rim sheen is the same one the shared surface rule
+   paints. */
+:global(html[data-liquid-glass]) .drawer {
+  background-color: var(--lcs-liquid-tint, transparent);
+  background-image: none;
+  backdrop-filter: blur(calc(var(--lcs-liquid-blur, 1px) + 10px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(calc(var(--lcs-liquid-blur, 1px) + 10px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
+:global(html[data-liquid-glass]) .drawer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    inset 1px 1px 0 -1px var(--lcs-liquid-specular, transparent),
+    inset 0 0 5px 0 var(--lcs-liquid-specular, transparent),
+    inset 0 0 3px 1px var(--lcs-liquid-rim, transparent);
 }
 
 .wrapperRight .resizeHandle { left: 0; }
@@ -224,6 +266,10 @@
   border-right: 1px solid var(--lumiverse-primary-020);
 }
 
+:global([data-glass]) .sidebar {
+  background: color-mix(in srgb, var(--lumiverse-primary) 7%, transparent);
+}
+
 .wrapperLeft .sidebar {
   border-right: none;
   border-left: 1px solid var(--lumiverse-primary-020);
@@ -251,12 +297,12 @@
 
 .tabListWrap::before {
   top: 0;
-  background: linear-gradient(to bottom, color-mix(in srgb, var(--lumiverse-primary) 6%, var(--lumiverse-bg-deep)), transparent);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--lumiverse-primary) 6%, var(--lcs-glass-bg, var(--lumiverse-bg-deep))), transparent);
 }
 
 .tabListWrap::after {
   bottom: 0;
-  background: linear-gradient(to top, color-mix(in srgb, var(--lumiverse-primary) 6%, var(--lumiverse-bg-deep)), transparent);
+  background: linear-gradient(to top, color-mix(in srgb, var(--lumiverse-primary) 6%, var(--lcs-glass-bg, var(--lumiverse-bg-deep))), transparent);
 }
 
 .tabListScrollUp::before {
@@ -478,6 +524,10 @@
   border-bottom: 1px solid var(--lumiverse-primary-015);
   flex-shrink: 0;
   min-height: 48px;
+}
+
+:global([data-glass]) .panelHeader {
+  background: color-mix(in srgb, var(--lumiverse-primary) 5%, transparent);
 }
 
 .panelTitle {

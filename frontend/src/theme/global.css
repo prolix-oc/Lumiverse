@@ -152,8 +152,12 @@ html[data-liquid-glass] [data-liquid-glass-surface] {
      hide the refraction entirely. So the material owns the surface's fill. */
   background-image: none;
   background-color: var(--lcs-liquid-tint, transparent);
-  backdrop-filter: blur(var(--lcs-liquid-blur, 10px)) saturate(1.35);
-  -webkit-backdrop-filter: blur(var(--lcs-liquid-blur, 10px)) saturate(1.35);
+  /* `--lcs-liquid-min-blur` is a per-surface floor for panes with dense content
+     moving right behind them (the composer). The material's own blur can sit
+     near zero, which leaves text sharp enough to read through the glass; the
+     floor turns it into the frosted backdrop the reference glass shows. */
+  backdrop-filter: blur(max(var(--lcs-liquid-min-blur, 0px), var(--lcs-liquid-blur, 10px))) saturate(var(--lcs-liquid-saturation, 1.35));
+  -webkit-backdrop-filter: blur(max(var(--lcs-liquid-min-blur, 0px), var(--lcs-liquid-blur, 10px))) saturate(var(--lcs-liquid-saturation, 1.35));
 }
 
 /* Engines disagree on whether an SVG filter may appear inside backdrop-filter:
@@ -163,7 +167,7 @@ html[data-liquid-glass] [data-liquid-glass-surface] {
    declaration and still keeps the frosted pane above. */
 @supports (backdrop-filter: url(#liquid-glass-lens)) {
   html[data-liquid-glass] [data-liquid-glass-surface] {
-    backdrop-filter: blur(var(--lcs-liquid-blur, 10px)) saturate(1.35) var(--lcs-liquid-filter);
+    backdrop-filter: blur(max(var(--lcs-liquid-min-blur, 0px), var(--lcs-liquid-blur, 10px))) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter);
   }
 
   /* Every other glass surface in the app refracts too. Each of them already
@@ -175,6 +179,13 @@ html[data-liquid-glass] [data-liquid-glass-surface] {
      plain blur instead of losing the whole `backdrop-filter`. */
   html[data-liquid-glass] {
     --lcs-liquid-filter: url(#liquid-glass-lens);
+  }
+
+  /* Wide, short panes with text scrolling behind them take the softened lens:
+     the full-strength one is sized in bounding-box units, so it pulls the chat
+     lines toward the middle of the composer. Refraction stays; the pinch goes. */
+  html[data-liquid-glass] [data-liquid-glass-soft-lens] {
+    --lcs-liquid-filter: url(#liquid-glass-lens-soft);
   }
 }
 

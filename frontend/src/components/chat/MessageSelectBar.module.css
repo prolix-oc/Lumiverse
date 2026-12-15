@@ -15,6 +15,12 @@
   transition: opacity 180ms ease, transform 180ms ease, background var(--lumiverse-transition-fast);
 }
 
+:global([data-glass]) .bar {
+  background: color-mix(in srgb, var(--lcs-glass-bg, var(--lumiverse-bg-elevated)) 88%, var(--lumiverse-primary) 12%);
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 :global(html[data-ios-pwa]) .bar,
 :global(html[data-tauri-mobile='ios']) .bar {
   bottom: calc(110px + max(0px, env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset-bottom, 0px)));

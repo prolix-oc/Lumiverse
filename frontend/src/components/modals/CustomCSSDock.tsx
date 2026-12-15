@@ -150,6 +150,7 @@ export default function CustomCSSDock() {
       className={clsx(styles.panel, styles[dockSide])}
       style={{ width: currentSize }}
       aria-label={t('title')}
+      data-liquid-glass-surface=""
     >
       <div className={styles.content}>
         <CustomCSSEditor

@@ -9,6 +9,20 @@
   transition: opacity var(--lcs-transition-fast, 120ms cubic-bezier(0.4, 0, 0.2, 1));
 }
 
+:global([data-glass]) .pill {
+  background: var(--lcs-glass-bg, var(--lumiverse-fill-heavy));
+  backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
+:global([data-liquid-glass]) .pill {
+  background: color-mix(in srgb, var(--lcs-glass-bg, var(--lumiverse-fill-heavy)) 55%, var(--lcs-liquid-tint, transparent));
+  box-shadow:
+    inset 1px 1px 0 -1px var(--lcs-liquid-specular, transparent),
+    inset 0 0 4px 0 var(--lcs-liquid-specular, transparent),
+    inset 0 0 2px 1px var(--lcs-liquid-rim, transparent);
+}
+
 .pill button {
   width: 26px;
   height: 26px;

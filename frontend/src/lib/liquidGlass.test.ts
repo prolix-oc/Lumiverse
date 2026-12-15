@@ -3,8 +3,15 @@ import {
   isLiquidGlassActive,
   buildNormalMap,
   LIQUID_GLASS_CONTROLS,
+  LIQUID_GLASS_CONTROL_LIMITS,
+  LIQUID_GLASS_PRESETS,
   LENS_SCALE,
   REFERENCE,
+  liquidGlassLensScale,
+  liquidGlassMapKey,
+  liquidGlassSoftLensScale,
+  resolveLiquidGlassControls,
+  type LiquidGlassNumberControl,
 } from './liquidGlass'
 import type { ThemeConfig } from '@/types/theme'
 
@@ -130,5 +137,111 @@ describe('buildNormalMap', () => {
     const expected = LIQUID_GLASS_CONTROLS.edgeIntensity * REFERENCE
     expect(rimPx).toBeGreaterThan(expected * 0.6)
     expect(rimPx).toBeLessThan(expected * 1.2)
+  })
+})
+
+describe('resolveLiquidGlassControls', () => {
+  test('returns the shipped material when the theme has no overrides', () => {
+    expect(resolveLiquidGlassControls(null)).toEqual(LIQUID_GLASS_CONTROLS)
+    expect(resolveLiquidGlassControls({})).toEqual(LIQUID_GLASS_CONTROLS)
+    expect(resolveLiquidGlassControls({ liquidGlassControls: undefined })).toEqual(LIQUID_GLASS_CONTROLS)
+  })
+
+  test('merges valid overrides and ignores wrong types', () => {
+    const resolved = resolveLiquidGlassControls({
+      liquidGlassControls: {
+        tintOpacity: 0.5,
+        refraction: 1.8,
+        warp: true,
+        // @ts-expect-error deliberate shape error from a theme pack
+        blurRadius: 'lots',
+      },
+    })
+    expect(resolved.tintOpacity).toBe(0.5)
+    expect(resolved.refraction).toBe(1.8)
+    expect(resolved.warp).toBe(true)
+    expect(resolved.blurRadius).toBe(LIQUID_GLASS_CONTROLS.blurRadius)
+  })
+
+  test('clamps every value to its editable range', () => {
+    const resolved = resolveLiquidGlassControls({
+      liquidGlassControls: {
+        edgeIntensity: 100,
+        edgeDistance: -5,
+        tintOpacity: 4,
+        cornerRadius: 0,
+        saturation: 0,
+        specularStrength: -1,
+      },
+    })
+    expect(resolved.edgeIntensity).toBe(0.06)
+    expect(resolved.edgeDistance).toBe(0.01)
+    expect(resolved.tintOpacity).toBe(1)
+    expect(resolved.cornerRadius).toBe(0.02)
+    expect(resolved.saturation).toBe(0.5)
+    expect(resolved.specularStrength).toBe(0)
+  })
+
+  test('does not mutate the defaults', () => {
+    const before = { ...LIQUID_GLASS_CONTROLS }
+    resolveLiquidGlassControls({ liquidGlassControls: { tintOpacity: 0.9, warp: true } })
+    expect(LIQUID_GLASS_CONTROLS).toEqual(before)
+  })
+})
+
+describe('liquidGlassLensScale and map keys', () => {
+  test('scales the tuned filter by refraction', () => {
+    expect(liquidGlassLensScale(LIQUID_GLASS_CONTROLS)).toBe(LENS_SCALE)
+    expect(liquidGlassLensScale({ ...LIQUID_GLASS_CONTROLS, refraction: 2 })).toBe(LENS_SCALE * 2)
+  })
+
+  test('keys only the values the normal map reads', () => {
+    const base = liquidGlassMapKey(LIQUID_GLASS_CONTROLS)
+    expect(liquidGlassMapKey({ ...LIQUID_GLASS_CONTROLS, tintOpacity: 0.1 })).toBe(base)
+    expect(liquidGlassMapKey({ ...LIQUID_GLASS_CONTROLS, blurRadius: 9 })).toBe(base)
+    expect(liquidGlassMapKey({ ...LIQUID_GLASS_CONTROLS, refraction: 2 })).toBe(base)
+    expect(liquidGlassMapKey({ ...LIQUID_GLASS_CONTROLS, edgeDistance: 0.4 })).not.toBe(base)
+    expect(liquidGlassMapKey({ ...LIQUID_GLASS_CONTROLS, warp: true })).not.toBe(base)
+  })
+
+  test('the soft lens is a fraction of the full one', () => {
+    const controls = resolveLiquidGlassControls({ liquidGlassControls: LIQUID_GLASS_PRESETS[0].controls })
+    expect(liquidGlassSoftLensScale(controls)).toBeCloseTo(liquidGlassLensScale(controls) * 0.4, 6)
+    expect(liquidGlassSoftLensScale(controls)).toBeLessThan(liquidGlassLensScale(controls))
+  })
+
+  test('every preset resolves to valid controls inside the limits', () => {
+    for (const preset of LIQUID_GLASS_PRESETS) {
+      const resolved = resolveLiquidGlassControls({ liquidGlassControls: preset.controls })
+      for (const [key, limit] of Object.entries(LIQUID_GLASS_CONTROL_LIMITS)) {
+        const value = resolved[key as LiquidGlassNumberControl]
+        expect(value).toBeGreaterThanOrEqual(limit.min)
+        expect(value).toBeLessThanOrEqual(limit.max)
+      }
+    }
+  })
+})
+
+describe('the extended normal-map controls', () => {
+  const SIZE = 192
+
+  test('cornerRadius reshapes the lens near the corner', () => {
+    const sharp = buildNormalMap({ ...LIQUID_GLASS_CONTROLS, cornerRadius: 0.05 })
+    const round = buildNormalMap({ ...LIQUID_GLASS_CONTROLS, cornerRadius: 0.4 })
+    const magnitude = (map: Uint8ClampedArray, x: number, y: number) =>
+      Math.hypot(map[(y * SIZE + x) * 4] / 255 - 0.5, map[(y * SIZE + x) * 4 + 1] / 255 - 0.5)
+    // A larger corner radius pulls the surface's corner further from the pixel
+    // at (6,6), so the bevel there is stronger; a sharp corner has already
+    // turned inside the shape at that point.
+    expect(magnitude(round, 6, 6)).toBeGreaterThan(magnitude(sharp, 6, 6))
+  })
+
+  test('the warp control enables the base term', () => {
+    const off = buildNormalMap({ ...LIQUID_GLASS_CONTROLS, baseIntensity: 0.05, warp: false })
+    const on = buildNormalMap({ ...LIQUID_GLASS_CONTROLS, baseIntensity: 0.05, warp: true })
+    const center = (map: Uint8ClampedArray) =>
+      Math.hypot(map[(SIZE / 2 * SIZE + SIZE / 2) * 4] / 255 - 0.5,
+        map[(SIZE / 2 * SIZE + SIZE / 2) * 4 + 1] / 255 - 0.5)
+    expect(center(on)).toBeGreaterThan(center(off))
   })
 })
