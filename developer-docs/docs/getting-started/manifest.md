@@ -35,6 +35,7 @@ Every extension needs a `spindle.json` at the repository root.
 | `entry_backend` | No | Path to backend entry. Default: `"dist/backend.js"` |
 | `entry_frontend` | No | Path to frontend entry. Default: `"dist/frontend.js"` |
 | `entry_frontend_widget` | No | Path to an optional lightweight frontend entry used only by native Lumiverse Desktop floating-widget pop-outs. The module must export `setupWidget(ctx, target)`. If omitted, pop-outs use `entry_frontend` and its normal `setup(ctx)` export for backward compatibility. |
+| `frontend_assets_dir` | No | Directory (relative to the extension repository root) exposed through the authenticated frontend-assets endpoint and `ctx.assets`. Defaults to the directory containing `entry_frontend` (usually `dist/`). Hidden components and symlinked directories are rejected; every non-hidden file under it is readable by users who can see the extension. |
 | `minimum_lumiverse_version` | No | Minimum Lumiverse version required |
 | `storage_seed_files` | No | Files/directories to copy into extension storage on install (see below) |
 | `interceptorTimeoutMs` | No | Per-extension override (in milliseconds) for how long the host will wait for this extension's interceptor to return. See [Interceptor Timeout](#interceptor-timeout) below |
@@ -78,6 +79,20 @@ Seed files let you ship default data (config templates, databases, assets) that 
 | `to` | `string` | same as `from` | Destination path relative to extension storage root |
 | `overwrite` | `boolean` | `false` | If `true`, overwrite existing files on update |
 | `required` | `boolean` | `false` | If `true`, fail installation when the source file is missing |
+
+## Frontend Assets
+
+Files in the extension repository can be served to the frontend through an authenticated, versioned route instead of being embedded in the entry bundle. By default the host serves the directory containing `entry_frontend` (for example `dist/`):
+
+```json
+{
+  "entry_frontend": "dist/frontend.js",
+  "entry_frontend_widget": "dist/widget.js",
+  "frontend_assets_dir": "dist"
+}
+```
+
+When the entry is inside that directory, split-build chunks loaded with relative imports resolve automatically. Extensions can also fetch arbitrary files or import modules explicitly through [`ctx.assets`](../frontend-api/assets.md). JavaScript assets are scanned with the frontend safety checks before being served; symlink, hidden-path, and path-traversal escapes are rejected. Entry files (`entry_frontend`, `entry_frontend_widget`, `entry_backend`) must be regular, non-hidden files inside the repository.
 
 ## Interceptor Timeout
 

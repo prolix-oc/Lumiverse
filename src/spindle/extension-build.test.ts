@@ -89,6 +89,22 @@ describe("extension published bundles", () => {
     await expect(buildExtension(identifier)).rejects.toThrow("blocked frontend capabilities");
   });
 
+  test("rejects source imports that resolve outside the extension repository", async () => {
+    writeFileSync(join(directory, "host-secret.js"), 'export const value = "HOST_SECRET";');
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, "src/frontend.ts"), 'export { value } from "../../../../host-secret.js";');
+
+    await expect(buildExtension(identifier)).rejects.toThrow("Imported module resolves outside the extension repository");
+  });
+
+  test("rejects source imports that resolve to hidden files inside the extension repository", async () => {
+    mkdirSync(join(repo, "src"));
+    writeFileSync(join(repo, ".hidden.js"), 'export const value = "hidden";');
+    writeFileSync(join(repo, "src/frontend.ts"), 'export { value } from "../.hidden.js";');
+
+    await expect(buildExtension(identifier)).rejects.toThrow("Imported module uses a hidden or invalid path");
+  });
+
   test("checks existing bundles even without source or tracked dist files", async () => {
     mkdirSync(join(repo, "dist"));
     writeFileSync(join(repo, "dist/frontend.js"), `export const id = ${nativeUUID};`);

@@ -1,4 +1,5 @@
 import { uuidv4 } from "../utils/uuid";
+import { createHash } from "node:crypto";
 import { getDb } from "../db/connection";
 import { env } from "../env";
 import type {
@@ -23,8 +24,10 @@ import {
   cpSync,
   realpathSync,
   writeFileSync,
+  opendirSync,
+  lstatSync,
 } from "fs";
-import { join, resolve, dirname, sep } from "path";
+import { join, resolve, dirname, sep, relative, extname, isAbsolute } from "path";
 import { getUserExtensionPath } from "../auth/provision";
 import { getFirstUserId } from "../auth/seed";
 import { spawnAsync, type SpawnAsyncResult } from "./spawn-async";
@@ -780,11 +783,31 @@ async function assertSafeFrontendBundle(identifier: string, bundlePath: string):
 }
 
 export async function assertSafeFrontendBundles(identifier: string, manifest: SpindleManifest): Promise<void> {
-  const repo = repoDir(identifier);
-  await assertSafeFrontendBundle(identifier, resolveWithin(repo, manifest.entry_frontend || "dist/frontend.js", "entry_frontend"));
+  frontendAssetsRootPath(identifier, manifest);
+  resolveFrontendAssetsRoot(identifier, manifest);
+  const repoAbs = resolve(repoDir(identifier));
+  let repoReal: string | null = null;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+  } catch {
+    repoReal = null;
+  }
+  if (!repoReal) return;
+  const checkEntry = async (entry: string, label: string) => {
+    const candidate = resolveWithin(repoAbs, entry, label);
+    if (!pathExistsNoFollow(candidate)) return;
+    const resolved = resolveRepoRegularFile(repoAbs, repoReal, candidate, label);
+    if (!resolved) {
+      throw new Error(
+        `Extension "${identifier}" has an unsafe ${label}: entries must be regular files inside the extension repository (symlinks and hidden paths are not allowed)`
+      );
+    }
+    await assertSafeFrontendBundle(identifier, resolved);
+  };
+  await checkEntry(manifest.entry_frontend || "dist/frontend.js", "entry_frontend");
   const widgetEntry = (manifest as WidgetFrontendManifest).entry_frontend_widget;
   if (widgetEntry) {
-    await assertSafeFrontendBundle(identifier, resolveWithin(repo, widgetEntry, "entry_frontend_widget"));
+    await checkEntry(widgetEntry, "entry_frontend_widget");
   }
 }
 
@@ -845,6 +868,22 @@ function moveSync(from: string, to: string): void {
   rmSync(from, { recursive: true, force: true });
 }
 
+const HOST_RESERVED_MANIFEST_FIELDS = [
+  "frontend_cache_key",
+  "frontend_widget_cache_key",
+  "frontend_assets_cache_key",
+  "frontend_assets_entry",
+  "frontend_assets_widget_entry",
+] as const;
+
+function stripHostReservedManifestFields(manifest: SpindleManifest): SpindleManifest {
+  const record = manifest as unknown as Record<string, unknown>;
+  for (const field of HOST_RESERVED_MANIFEST_FIELDS) {
+    delete record[field];
+  }
+  return manifest;
+}
+
 // ─── Manifest parsing ────────────────────────────────────────────────────
 
 async function readManifest(identifier: string): Promise<SpindleManifest> {
@@ -862,10 +901,10 @@ async function readManifest(identifier: string): Promise<SpindleManifest> {
     }
   }
   if (!manifestPath) {
-    throw new Error(`spindle manifest not found in ${repo}`);
+    throw new Error(`spindle manifest not found for ${identifier}`);
   }
   const raw = await Bun.file(manifestPath).text();
-  const manifest: SpindleManifest = JSON.parse(raw);
+  const manifest = stripHostReservedManifestFields(JSON.parse(raw) as SpindleManifest);
 
   // Validate
   if (!manifest.identifier || !validateIdentifier(manifest.identifier)) {
@@ -888,11 +927,11 @@ async function readManifestFromPath(
   options?: { allowMissingGithub?: boolean }
 ): Promise<SpindleManifest> {
   if (!(await Bun.file(manifestPath).exists())) {
-    throw new Error(`spindle.json not found at ${manifestPath}`);
+    throw new Error("spindle.json not found in extension package");
   }
 
   const raw = await Bun.file(manifestPath).text();
-  const manifest: SpindleManifest = JSON.parse(raw);
+  const manifest = stripHostReservedManifestFields(JSON.parse(raw) as SpindleManifest);
 
   if (!manifest.identifier || !validateIdentifier(manifest.identifier)) {
     throw new Error(
@@ -1144,15 +1183,510 @@ function resolveWithin(base: string, requestedPath: string, label: string): stri
   return resolved;
 }
 
+const FRONTEND_ASSET_CONTENT_TYPES: Readonly<Record<string, string>> = {
+  ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
+  ".cjs": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".map": "application/json; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".avif": "image/avif",
+  ".ico": "image/x-icon",
+  ".glb": "model/gltf-binary",
+  ".gltf": "model/gltf+json",
+  ".wasm": "application/wasm",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+};
+
+const FRONTEND_ASSETS_KEY_TTL_MS = 2_000;
+const FRONTEND_ASSETS_MAX_ENTRIES = 10_000;
+const FRONTEND_ASSETS_MAX_DEPTH = 32;
+const frontendAssetsKeyCache = new Map<string, {
+  key: string;
+  cacheable: boolean;
+  expiresAt: number;
+}>();
+
+function invalidateFrontendAssetsCache(): void {
+  frontendAssetsKeyCache.clear();
+}
+
+function isPathWithin(base: string, target: string): boolean {
+  const baseId = pathIdentity(base);
+  const targetId = pathIdentity(target);
+  return targetId === baseId || targetId.startsWith(`${baseId}${sep}`);
+}
+
+function normalizeFrontendAssetPath(rawPath: string): string {
+  if (typeof rawPath !== "string" || rawPath.length === 0) {
+    throw new Error("Invalid frontend asset path");
+  }
+  if (rawPath.includes("\0") || rawPath.includes("\\")) {
+    throw new Error("Invalid frontend asset path");
+  }
+  const parts = rawPath.split("/");
+  for (const part of parts) {
+    if (!part || part === "." || part === ".." || part.startsWith(".")) {
+      throw new Error("Invalid frontend asset path");
+    }
+  }
+  return parts.join("/");
+}
+
+interface FrontendAssetsRootInfo {
+  repoAbs: string;
+  rootAbs: string;
+  rootReal: string;
+}
+
+function frontendAssetsRootPath(identifier: string, manifest: SpindleManifest): { repoAbs: string; rootAbs: string } {
+  if (manifest.frontend_assets_dir !== undefined && typeof manifest.frontend_assets_dir !== "string") {
+    throw new Error("frontend_assets_dir must be a string");
+  }
+  const repoAbs = resolve(repoDir(identifier));
+  const declared = typeof manifest.frontend_assets_dir === "string" ? manifest.frontend_assets_dir.trim() : "";
+  const entry = manifest.entry_frontend || "dist/frontend.js";
+  const dir = declared || dirname(entry) || ".";
+  const rootAbs = resolveWithin(repoAbs, dir, "frontend_assets_dir");
+  const relRoot = relative(repoAbs, rootAbs);
+  if (relRoot) {
+    for (const part of relRoot.split(sep)) {
+      if (!part || part === "." || part === ".." || part.startsWith(".")) {
+        throw new Error("Invalid frontend_assets_dir");
+      }
+    }
+  }
+  return { repoAbs, rootAbs };
+}
+
+function resolveFrontendAssetsRoot(identifier: string, manifest: SpindleManifest): FrontendAssetsRootInfo | null {
+  const { repoAbs, rootAbs } = frontendAssetsRootPath(identifier, manifest);
+  if (!existsSync(rootAbs)) return null;
+  let repoReal: string;
+  let rootReal: string;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+    rootReal = canonicalRealpath(rootAbs);
+  } catch {
+    return null;
+  }
+  const relRoot = relative(repoAbs, rootAbs);
+  const expectedRootReal = relRoot ? resolve(repoReal, relRoot) : repoReal;
+  if (pathIdentity(rootReal) !== pathIdentity(expectedRootReal)) {
+    throw new Error("Invalid frontend_assets_dir: symlinked asset directories are not allowed");
+  }
+  if (!isPathWithin(repoReal, rootReal)) {
+    throw new Error("Invalid frontend_assets_dir: path must stay inside the extension repository");
+  }
+  try {
+    if (!statSync(rootReal).isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return { repoAbs, rootAbs, rootReal };
+}
+
+function pathExistsNoFollow(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function resolveRepoSafeExistingPath(
+  baseAbs: string,
+  baseReal: string,
+  requestedPath: string,
+  label: string,
+  kind: "file" | "directory" | "any",
+): string | null {
+  const candidate = resolveWithin(baseAbs, requestedPath, label);
+  if (!pathExistsNoFollow(candidate)) return null;
+  const relativePath = relative(baseAbs, candidate);
+  if (!relativePath || relativePath.startsWith("..")) return null;
+  const parts = relativePath.split(sep);
+  if (parts.some((part) => !part || part === "." || part === ".." || part.startsWith("."))) {
+    return null;
+  }
+  const expectedReal = resolve(baseReal, relativePath);
+  let actualReal: string;
+  try {
+    actualReal = canonicalRealpath(candidate);
+  } catch {
+    return null;
+  }
+  if (pathIdentity(actualReal) !== pathIdentity(expectedReal)) return null;
+  if (!isPathWithin(baseReal, actualReal)) return null;
+  try {
+    const stat = statSync(actualReal);
+    if (kind === "file" && !stat.isFile()) return null;
+    if (kind === "directory" && !stat.isDirectory()) return null;
+    if (kind === "any" && !stat.isFile() && !stat.isDirectory()) return null;
+  } catch {
+    return null;
+  }
+  return candidate;
+}
+
+function resolveRepoRegularFile(
+  repoAbs: string,
+  repoReal: string,
+  requestedPath: string,
+  label: string,
+): string | null {
+  return resolveRepoSafeExistingPath(repoAbs, repoReal, requestedPath, label, "file");
+}
+
+function resolveRepoSafeExistingPathOrThrow(
+  identifier: string,
+  baseAbs: string,
+  baseReal: string,
+  requestedPath: string,
+  label: string,
+  kind: "file" | "directory" | "any",
+): string | null {
+  const candidate = resolveWithin(baseAbs, requestedPath, label);
+  if (!pathExistsNoFollow(candidate)) return null;
+  const resolved = resolveRepoSafeExistingPath(baseAbs, baseReal, candidate, label, kind);
+  if (!resolved) {
+    throw new Error(
+      `Extension "${identifier}" has an unsafe ${label}: only regular non-hidden paths inside the extension repository are allowed`
+    );
+  }
+  return resolved;
+}
+
+function assertSafeWritePathWithin(
+  baseAbs: string,
+  baseReal: string,
+  requestedPath: string,
+  label: string,
+  targetKind: "file" | "directory" | "any",
+): string {
+  const candidate = resolveWithin(baseAbs, requestedPath, label);
+  const relativePath = relative(baseAbs, candidate);
+  if (!relativePath || relativePath.startsWith("..")) {
+    throw new Error(`Unsafe ${label}: path escapes the allowed directory`);
+  }
+  const parts = relativePath.split(sep);
+  if (parts.some((part) => !part || part === "." || part === ".." || part.startsWith("."))) {
+    throw new Error(`Unsafe ${label}: hidden path components are not allowed`);
+  }
+  let currentAbs = baseAbs;
+  let currentReal = baseReal;
+  for (let index = 0; index < parts.length; index++) {
+    const part = parts[index];
+    const nextAbs = join(currentAbs, part);
+    if (!pathExistsNoFollow(nextAbs)) break;
+    let nextReal: string;
+    try {
+      nextReal = canonicalRealpath(nextAbs);
+    } catch {
+      throw new Error(`Unsafe ${label}: unable to resolve target path`);
+    }
+    const expectedReal = resolve(currentReal, part);
+    if (pathIdentity(nextReal) !== pathIdentity(expectedReal) || !isPathWithin(baseReal, nextReal)) {
+      throw new Error(`Unsafe ${label}: symlinks and escaped paths are not allowed`);
+    }
+    let stat;
+    try {
+      stat = statSync(nextReal);
+    } catch {
+      throw new Error(`Unsafe ${label}: unable to inspect target path`);
+    }
+    const isLast = index === parts.length - 1;
+    if (isLast) {
+      if (targetKind === "file" && !stat.isFile()) {
+        throw new Error(`Unsafe ${label}: target must be a regular file`);
+      }
+      if (targetKind === "directory" && !stat.isDirectory()) {
+        throw new Error(`Unsafe ${label}: target must be a directory`);
+      }
+      if (targetKind === "any" && !stat.isFile() && !stat.isDirectory()) {
+        throw new Error(`Unsafe ${label}: target must be a regular file or directory`);
+      }
+    } else if (!stat.isDirectory()) {
+      throw new Error(`Unsafe ${label}: parent path must be a directory`);
+    }
+    currentAbs = nextAbs;
+    currentReal = nextReal;
+  }
+  return candidate;
+}
+
+function assertNoSymlinksUnderDirectory(directory: string, label: string): void {
+  let handle;
+  try {
+    handle = opendirSync(directory);
+  } catch {
+    throw new Error(`Unsafe ${label}: unable to inspect directory`);
+  }
+  try {
+    let entry;
+    while ((entry = handle.readSync()) !== null) {
+      if (entry.isSymbolicLink()) {
+        throw new Error(`Unsafe ${label}: symlinks are not allowed`);
+      }
+      if (entry.isDirectory()) {
+        assertNoSymlinksUnderDirectory(join(directory, entry.name), label);
+      } else if (!entry.isFile()) {
+        throw new Error(`Unsafe ${label}: only regular files and directories are allowed`);
+      }
+    }
+  } finally {
+    handle.closeSync();
+  }
+}
+
+function resolveRepoEntryFile(identifier: string, requestedPath: string, label: string): string | null {
+  const repoAbs = resolve(repoDir(identifier));
+  let repoReal: string;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+  } catch {
+    return null;
+  }
+  return resolveRepoRegularFile(repoAbs, repoReal, requestedPath, label);
+}
+
+function resolveRepoEntryFileStrict(identifier: string, requestedPath: string, label: string): string | null {
+  const repoAbs = resolve(repoDir(identifier));
+  let repoReal: string;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+  } catch {
+    return null;
+  }
+  const candidate = resolveWithin(repoAbs, requestedPath, label);
+  if (!pathExistsNoFollow(candidate)) return null;
+  const resolved = resolveRepoRegularFile(repoAbs, repoReal, candidate, label);
+  if (!resolved) {
+    throw new Error(
+      `Extension "${identifier}" has an unsafe ${label}: entries must be regular files inside the extension repository (symlinks and hidden paths are not allowed)`
+    );
+  }
+  return resolved;
+}
+
+function resolveFrontendAssetFile(rootReal: string, relativePath: string): string | null {
+  const candidate = resolveWithin(rootReal, relativePath, "frontend_assets");
+  if (!existsSync(candidate)) return null;
+  let realPath: string;
+  try {
+    realPath = canonicalRealpath(candidate);
+  } catch {
+    return null;
+  }
+  // Reject symlinks anywhere in the path so the served namespace is exactly
+  // the directory tree that was fingerprinted.
+  if (pathIdentity(realPath) !== pathIdentity(candidate)) return null;
+  if (!isPathWithin(rootReal, realPath)) return null;
+  try {
+    if (!statSync(realPath).isFile()) return null;
+  } catch {
+    return null;
+  }
+  return realPath;
+}
+
+function computeFrontendAssetsCacheKey(rootReal: string): string | null {
+  const hash = createHash("sha256");
+  let seen = 0;
+  let truncated = false;
+  const walk = (dir: string, prefix: string, depth: number): void => {
+    if (truncated) return;
+    if (depth > FRONTEND_ASSETS_MAX_DEPTH) {
+      truncated = true;
+      return;
+    }
+    let handle;
+    try {
+      handle = opendirSync(dir);
+    } catch {
+      return;
+    }
+    const visible: Array<{ name: string; isDirectory(): boolean; isFile(): boolean }> = [];
+    try {
+      let entry;
+      while ((entry = handle.readSync()) !== null) {
+        seen += 1;
+        if (seen > FRONTEND_ASSETS_MAX_ENTRIES) {
+          truncated = true;
+          return;
+        }
+        if (entry.name.startsWith(".") || entry.isSymbolicLink()) continue;
+        visible.push(entry);
+      }
+    } finally {
+      handle.closeSync();
+    }
+    visible.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    for (const entry of visible) {
+      if (truncated) return;
+      const fullPath = join(dir, entry.name);
+      const relativePath = `${prefix}${entry.name}`;
+      if (entry.isDirectory()) {
+        walk(fullPath, `${relativePath}/`, depth + 1);
+      } else if (entry.isFile()) {
+        try {
+          const stat = statSync(fullPath);
+          hash.update(`${relativePath}\u0000${stat.size}\u0000${stat.mtimeMs}\n`);
+        } catch {
+          // A file removed during the walk will change the next fingerprint.
+        }
+      }
+    }
+  };
+  walk(rootReal, "", 0);
+  if (truncated) return null;
+  return hash.digest("hex").slice(0, 16);
+}
+
+function getFrontendAssetsCacheState(rootReal: string): { key: string; cacheable: boolean } {
+  const now = Date.now();
+  const cached = frontendAssetsKeyCache.get(rootReal);
+  if (cached && (!cached.cacheable || cached.expiresAt > now)) {
+    return { key: cached.key, cacheable: cached.cacheable };
+  }
+  const computed = computeFrontendAssetsCacheKey(rootReal);
+  const state = computed
+    ? { key: computed, cacheable: true, expiresAt: now + FRONTEND_ASSETS_KEY_TTL_MS }
+    : { key: `bounded-${uuidv4()}`, cacheable: false, expiresAt: 0 };
+  frontendAssetsKeyCache.set(rootReal, state);
+  return { key: state.key, cacheable: state.cacheable };
+}
+
+function getFrontendAssetsCacheKey(rootReal: string): string {
+  return getFrontendAssetsCacheState(rootReal).key;
+}
+
+function frontendEntryAssetRelativePath(
+  rootInfo: FrontendAssetsRootInfo,
+  entry: string,
+  label: string,
+): string | null {
+  let entryAbs: string;
+  try {
+    entryAbs = resolveWithin(rootInfo.repoAbs, entry, label);
+  } catch {
+    return null;
+  }
+  if (!isPathWithin(rootInfo.rootAbs, entryAbs)) return null;
+  const rel = relative(rootInfo.rootAbs, entryAbs);
+  if (!rel || rel.startsWith("..")) return null;
+  let normalized: string;
+  try {
+    normalized = normalizeFrontendAssetPath(rel.split(sep).join("/"));
+  } catch {
+    return null;
+  }
+  if (!resolveFrontendAssetFile(rootInfo.rootReal, normalized)) return null;
+  return normalized;
+}
+
+export interface FrontendAssetsManifestInfo {
+  cacheKey: string | null;
+  entry: string | null;
+  widgetEntry: string | null;
+}
+
+export async function getFrontendAssetsManifestInfo(
+  identifier: string,
+  manifest: SpindleManifest,
+): Promise<FrontendAssetsManifestInfo | null> {
+  const rootInfo = resolveFrontendAssetsRoot(identifier, manifest);
+  if (!rootInfo) return null;
+  const widgetEntryPath = (manifest as WidgetFrontendManifest).entry_frontend_widget;
+  return {
+    cacheKey: getFrontendAssetsCacheKey(rootInfo.rootReal),
+    entry: frontendEntryAssetRelativePath(
+      rootInfo,
+      manifest.entry_frontend || "dist/frontend.js",
+      "entry_frontend",
+    ),
+    widgetEntry: widgetEntryPath
+      ? frontendEntryAssetRelativePath(rootInfo, widgetEntryPath, "entry_frontend_widget")
+      : null,
+  };
+}
+
+export interface FrontendAssetResolution {
+  filePath: string;
+  relativePath: string;
+  contentType: string;
+  fileCacheKey: string;
+  assetsCacheKey: string | null;
+  assetsCacheable: boolean;
+  isJavaScript: boolean;
+}
+
+export async function resolveFrontendAsset(
+  identifier: string,
+  requestedPath: string,
+): Promise<FrontendAssetResolution | null> {
+  const manifest = await readManifest(identifier);
+  const rootInfo = resolveFrontendAssetsRoot(identifier, manifest);
+  if (!rootInfo) return null;
+  const relativePath = normalizeFrontendAssetPath(requestedPath);
+  const filePath = resolveFrontendAssetFile(rootInfo.rootReal, relativePath);
+  if (!filePath) return null;
+  const ext = extname(filePath).toLowerCase();
+  const isJavaScript = ext === ".js" || ext === ".mjs" || ext === ".cjs";
+  if (isJavaScript) {
+    await assertSafeFrontendBundle(identifier, filePath);
+  }
+  const stat = statSync(filePath);
+  const cacheState = getFrontendAssetsCacheState(rootInfo.rootReal);
+  return {
+    filePath,
+    relativePath,
+    contentType: FRONTEND_ASSET_CONTENT_TYPES[ext] || "application/octet-stream",
+    fileCacheKey: `${stat.size}-${Math.floor(stat.mtimeMs)}`,
+    assetsCacheKey: cacheState.key,
+    assetsCacheable: cacheState.cacheable,
+    isJavaScript,
+  };
+}
+
 function applyStorageSeeds(identifier: string, manifest: SpindleManifest, allowOverwrite = true): void {
+  invalidateFrontendAssetsCache();
   const seeds = Array.isArray(manifest.storage_seed_files)
     ? manifest.storage_seed_files
     : [];
   if (seeds.length === 0) return;
 
-  const repo = repoDir(identifier);
-  const storage = storageDir(identifier);
-  mkdirSync(storage, { recursive: true });
+  const repoAbs = resolve(repoDir(identifier));
+  let repoReal: string;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+  } catch {
+    throw new Error(`Extension repository unavailable: ${identifier}`);
+  }
+  const storageAbs = resolve(storageDir(identifier));
+  mkdirSync(storageAbs, { recursive: true });
+  const storageReal = canonicalRealpath(storageAbs);
 
   for (const seed of seeds) {
     if (!seed || typeof seed !== "object") continue;
@@ -1162,10 +1696,22 @@ function applyStorageSeeds(identifier: string, manifest: SpindleManifest, allowO
     const overwrite = allowOverwrite && seed.overwrite === true;
     const required = seed.required === true;
 
-    const sourcePath = resolveWithin(repo, from, "storage_seed_files.from");
-    const targetPath = resolveWithin(storage, to, "storage_seed_files.to");
-
-    if (!existsSync(sourcePath)) {
+    const sourceCandidate = resolveWithin(repoAbs, from, "storage_seed_files.from");
+    if (!pathExistsNoFollow(sourceCandidate)) {
+      if (required) {
+        throw new Error(`Required seed source missing: ${from}`);
+      }
+      continue;
+    }
+    const sourcePath = resolveRepoSafeExistingPathOrThrow(
+      identifier,
+      repoAbs,
+      repoReal,
+      from,
+      "storage_seed_files.from",
+      "any",
+    );
+    if (!sourcePath) {
       if (required) {
         throw new Error(`Required seed source missing: ${from}`);
       }
@@ -1174,6 +1720,14 @@ function applyStorageSeeds(identifier: string, manifest: SpindleManifest, allowO
 
     const srcStat = statSync(sourcePath);
     if (srcStat.isDirectory()) {
+      assertNoSymlinksUnderDirectory(sourcePath, "storage_seed_files.from");
+      const targetPath = assertSafeWritePathWithin(
+        storageAbs,
+        storageReal,
+        to,
+        "storage_seed_files.to",
+        "directory",
+      );
       if (existsSync(targetPath) && !overwrite) {
         continue;
       }
@@ -1187,6 +1741,13 @@ function applyStorageSeeds(identifier: string, manifest: SpindleManifest, allowO
     }
 
     if (!srcStat.isFile()) continue;
+    const targetPath = assertSafeWritePathWithin(
+      storageAbs,
+      storageReal,
+      to,
+      "storage_seed_files.to",
+      "file",
+    );
     if (existsSync(targetPath) && !overwrite) continue;
     mkdirSync(dirname(targetPath), { recursive: true });
     copyFileSync(sourcePath, targetPath);
@@ -1319,17 +1880,119 @@ function formatCommandFailure(
 
 // ─── Build ───────────────────────────────────────────────────────────────
 
+function createExtensionBuildContainmentPlugin(repoReal: string): Bun.BunPlugin {
+  return {
+    name: "spindle-extension-build-containment",
+    setup(builder) {
+      builder.onLoad({ filter: /.*/ }, (args) => {
+        if (args.namespace !== "file") return undefined;
+        if (!isAbsolute(args.path)) {
+          throw new Error(`Imported module path must be absolute: ${args.path}`);
+        }
+        let realPath: string;
+        try {
+          realPath = canonicalRealpath(args.path);
+        } catch {
+          throw new Error(`Unable to resolve imported module: ${args.path}`);
+        }
+        if (!isPathWithin(repoReal, realPath)) {
+          throw new Error(`Imported module resolves outside the extension repository: ${args.path}`);
+        }
+        const relativePath = relative(repoReal, realPath);
+        if (relativePath.split(sep).some((part) => !part || part === "." || part === ".." || part.startsWith("."))) {
+          throw new Error(`Imported module uses a hidden or invalid path: ${args.path}`);
+        }
+        return undefined;
+      });
+    },
+  };
+}
+
+async function buildExtensionSourceEntry(options: {
+  label: string;
+  entryPath: string;
+  outputPath: string;
+  target: "bun" | "browser";
+  minify?: boolean;
+  repoReal: string;
+}): Promise<void> {
+  const outputDir = dirname(options.outputPath);
+  mkdirSync(outputDir, { recursive: true });
+  // Use a random, fixed filename so an extension-controlled entry filename can
+  // never be interpreted as a Bun output naming template.
+  const tempName = `spindle-build-${uuidv4()}.js`;
+  const tempPath = join(outputDir, tempName);
+  let builtPath: string | null = null;
+  try {
+    let result: Bun.BuildOutput;
+    try {
+      result = await Bun.build({
+        entrypoints: [options.entryPath],
+        outdir: outputDir,
+        naming: tempName,
+        target: options.target,
+        format: "esm",
+        minify: options.minify === true,
+        env: "disable",
+        plugins: [createExtensionBuildContainmentPlugin(options.repoReal)],
+      });
+    } catch (error) {
+      const details = error instanceof AggregateError
+        ? error.errors.map((item) => item instanceof Error ? item.message : String(item)).join("\n")
+        : error instanceof Error ? error.message : String(error);
+      throw new Error(`${options.label} failed${details ? `: ${details}` : ""}`);
+    }
+    if (!result.success) {
+      const details = result.logs
+        .map((log) => log.message)
+        .filter((message): message is string => typeof message === "string" && message.length > 0)
+        .join("\n");
+      throw new Error(`${options.label} failed${details ? `: ${details}` : ""}`);
+    }
+    builtPath = result.outputs.find((output) => output.kind === "entry-point")?.path
+      ?? result.outputs[0]?.path
+      ?? tempPath;
+    if (!statSync(builtPath).isFile()) {
+      throw new Error(`${options.label} failed: build output is not a regular file`);
+    }
+    if (existsSync(options.outputPath)) {
+      rmSync(options.outputPath, { force: true });
+    }
+    renameSync(builtPath, options.outputPath);
+    builtPath = null;
+  } finally {
+    for (const leftover of [tempPath, builtPath]) {
+      if (!leftover || !existsSync(leftover)) continue;
+      try {
+        rmSync(leftover, { force: true });
+      } catch {
+        // Best-effort cleanup of an interrupted build artifact.
+      }
+    }
+  }
+}
+
 export async function buildExtension(identifier: string): Promise<void> {
+  invalidateFrontendAssetsCache();
   const repo = repoDir(identifier);
+  const repoAbs = resolve(repo);
+  let repoReal: string;
+  try {
+    repoReal = canonicalRealpath(repoAbs);
+  } catch {
+    throw new Error(`Extension repository unavailable: ${identifier}`);
+  }
   const manifest = await readManifest(identifier) as WidgetFrontendManifest;
 
   const backendEntry = manifest.entry_backend || "dist/backend.js";
   const frontendEntry = manifest.entry_frontend || "dist/frontend.js";
   const widgetFrontendEntry = manifest.entry_frontend_widget;
-  const backendOut = resolveWithin(repo, backendEntry, "entry_backend");
-  const frontendOut = resolveWithin(repo, frontendEntry, "entry_frontend");
+  // Validate output paths before any build command runs so a tracked symlink
+  // directory cannot redirect bun build writes outside the extension repo.
+  const backendOut = assertSafeWritePathWithin(repoAbs, repoReal, backendEntry, "entry_backend", "file");
+  const frontendOut = assertSafeWritePathWithin(repoAbs, repoReal, frontendEntry, "entry_frontend", "file");
   const widgetFrontendOut = widgetFrontendEntry
-    ? resolveWithin(repo, widgetFrontendEntry, "entry_frontend_widget")
+    ? assertSafeWritePathWithin(repoAbs, repoReal, widgetFrontendEntry, "entry_frontend_widget", "file")
     : null;
 
   // Published dist files can run without the author's development toolchain.
@@ -1341,9 +2004,16 @@ export async function buildExtension(identifier: string): Promise<void> {
     prebuilt = lsFiles.exitCode === 0 && lsFiles.stdout.trim().length > 0;
   }
 
-  const pkgJson = join(repo, "package.json");
-  if (existsSync(pkgJson)) {
-    const pkg = await Bun.file(pkgJson).json();
+  const safePkgJson = resolveRepoSafeExistingPathOrThrow(
+    identifier,
+    repoAbs,
+    repoReal,
+    "package.json",
+    "package.json",
+    "file",
+  );
+  if (safePkgJson) {
+    const pkg = await Bun.file(safePkgJson).json();
     const hasRuntimeDependencies = [pkg.dependencies, pkg.optionalDependencies, pkg.peerDependencies]
       .some(deps => deps && Object.keys(deps).length > 0);
     if (!prebuilt || hasRuntimeDependencies) {
@@ -1360,89 +2030,99 @@ export async function buildExtension(identifier: string): Promise<void> {
     }
   }
 
+  // Dependency installation can create symlinks; recheck outputs before build.
+  assertSafeWritePathWithin(repoAbs, repoReal, backendEntry, "entry_backend", "file");
+  assertSafeWritePathWithin(repoAbs, repoReal, frontendEntry, "entry_frontend", "file");
+  if (widgetFrontendEntry) {
+    assertSafeWritePathWithin(repoAbs, repoReal, widgetFrontendEntry, "entry_frontend_widget", "file");
+  }
+
   const declaredCaps = declaredCapabilitiesFromManifest(manifest);
 
   if (prebuilt) {
-    await assertSafeBackendBundle(identifier, backendOut, declaredCaps);
+    const safeBackend = resolveRepoEntryFileStrict(identifier, backendEntry, "entry_backend");
+    if (safeBackend) await assertSafeBackendBundle(identifier, safeBackend, declaredCaps);
     await assertSafeFrontendBundles(identifier, manifest);
+    invalidateFrontendAssetsCache();
     return;
   }
 
   // Look for src/ to build from
-  const srcDir = join(repo, "src");
-  if (!existsSync(srcDir)) {
+  const srcDir = resolveRepoSafeExistingPathOrThrow(
+    identifier,
+    repoAbs,
+    repoReal,
+    "src",
+    "source directory",
+    "directory",
+  );
+  if (!srcDir) {
     await assertSafeFrontendBundles(identifier, manifest);
+    invalidateFrontendAssetsCache();
     return;
   }
+  assertNoSymlinksUnderDirectory(srcDir, "source directory");
 
   const buildDistDir = join(repo, "dist");
 
   mkdirSync(buildDistDir, { recursive: true });
 
   // Determine what needs building
-  const backendSrc = join(srcDir, "backend.ts");
-  const frontendSrc = join(srcDir, "frontend.ts");
-  const widgetFrontendSrc = join(srcDir, "widget.ts");
-  const needsBackendBuild = existsSync(backendSrc) && !existsSync(backendOut);
-  const needsFrontendBuild = existsSync(frontendSrc) && !existsSync(frontendOut);
+  const backendSrc = resolveRepoSafeExistingPathOrThrow(
+    identifier, repoAbs, repoReal, "src/backend.ts", "src/backend.ts", "file"
+  );
+  const frontendSrc = resolveRepoSafeExistingPathOrThrow(
+    identifier, repoAbs, repoReal, "src/frontend.ts", "src/frontend.ts", "file"
+  );
+  const widgetFrontendSrc = resolveRepoSafeExistingPathOrThrow(
+    identifier, repoAbs, repoReal, "src/widget.ts", "src/widget.ts", "file"
+  );
+  const needsBackendBuild = !!backendSrc && !existsSync(backendOut);
+  const needsFrontendBuild = !!frontendSrc && !existsSync(frontendOut);
   const needsWidgetFrontendBuild = !!widgetFrontendEntry
     && !!widgetFrontendOut
-    && existsSync(widgetFrontendSrc)
+    && !!widgetFrontendSrc
     && !existsSync(widgetFrontendOut);
 
   // Build backend entry if source exists
-  if (needsBackendBuild) {
-    const proc = await runSpindleBunSubprocess(
-      bunCmd("build", "src/backend.ts", "--outfile", backendEntry, "--target", "bun"),
-      {
-        cwd: repo,
-        context: `backend build for ${identifier}`,
-      }
-    );
-    if (proc.exitCode !== 0) {
-      throw new Error(`Backend build failed: ${formatCommandFailure(proc, "bun build")}`);
-    }
+  if (needsBackendBuild && backendSrc) {
+    await buildExtensionSourceEntry({
+      label: "Backend build",
+      entryPath: backendSrc,
+      outputPath: backendOut,
+      target: "bun",
+      repoReal,
+    });
   }
 
   // Build frontend entry if source exists
-  if (needsFrontendBuild) {
-    const proc = await runSpindleBunSubprocess(
-      bunCmd("build", "src/frontend.ts", "--outfile", frontendEntry, "--target", "browser"),
-      {
-        cwd: repo,
-        context: `frontend build for ${identifier}`,
-      }
-    );
-    if (proc.exitCode !== 0) {
-      throw new Error(`Frontend build failed: ${formatCommandFailure(proc, "bun build")}`);
-    }
+  if (needsFrontendBuild && frontendSrc) {
+    await buildExtensionSourceEntry({
+      label: "Frontend build",
+      entryPath: frontendSrc,
+      outputPath: frontendOut,
+      target: "browser",
+      repoReal,
+    });
   }
 
   // Widget entries are deliberately separate so desktop pop-outs can avoid
   // evaluating an extension's settings panels, drawer tabs, and other page UI.
-  if (needsWidgetFrontendBuild) {
-    const proc = await runSpindleBunSubprocess(
-      bunCmd(
-        "build",
-        "src/widget.ts",
-        "--outfile",
-        widgetFrontendEntry!,
-        "--target",
-        "browser",
-        "--minify",
-      ),
-      {
-        cwd: repo,
-        context: `widget frontend build for ${identifier}`,
-      }
-    );
-    if (proc.exitCode !== 0) {
-      throw new Error(`Widget frontend build failed: ${formatCommandFailure(proc, "bun build")}`);
-    }
+  if (needsWidgetFrontendBuild && widgetFrontendSrc) {
+    await buildExtensionSourceEntry({
+      label: "Widget frontend build",
+      entryPath: widgetFrontendSrc,
+      outputPath: widgetFrontendOut!,
+      target: "browser",
+      minify: true,
+      repoReal,
+    });
   }
 
-  await assertSafeBackendBundle(identifier, backendOut, declaredCaps);
+  const safeBackend = resolveRepoEntryFileStrict(identifier, backendEntry, "entry_backend");
+  if (safeBackend) await assertSafeBackendBundle(identifier, safeBackend, declaredCaps);
   await assertSafeFrontendBundles(identifier, manifest);
+  invalidateFrontendAssetsCache();
 }
 
 // ─── Install ─────────────────────────────────────────────────────────────
@@ -1551,7 +2231,7 @@ async function installCheckout(
   }
 
   const raw = await Bun.file(manifestPath).text();
-  const manifest: SpindleManifest = JSON.parse(raw);
+  const manifest = stripHostReservedManifestFields(JSON.parse(raw) as SpindleManifest);
 
   if (!manifest.identifier || !validateIdentifier(manifest.identifier)) {
     rmSync(tempDir, { recursive: true, force: true });
@@ -1815,6 +2495,7 @@ export function remove(identifier: string): void {
   if (existsSync(dir)) {
     rmSync(dir, { recursive: true, force: true });
   }
+  invalidateFrontendAssetsCache();
 }
 
 // ─── Enable / Disable ────────────────────────────────────────────────────
@@ -2159,10 +2840,7 @@ async function getFrontendBundlePathFromManifest(
   identifier: string,
   manifest: SpindleManifest,
 ): Promise<string | null> {
-  const entry = manifest.entry_frontend || "dist/frontend.js";
-  const repo = repoDir(identifier);
-  const bundlePath = resolveWithin(repo, entry, "entry_frontend");
-  return (await Bun.file(bundlePath).exists()) ? bundlePath : null;
+  return resolveRepoEntryFile(identifier, manifest.entry_frontend || "dist/frontend.js", "entry_frontend");
 }
 
 async function getWidgetFrontendBundlePathFromManifest(
@@ -2171,9 +2849,7 @@ async function getWidgetFrontendBundlePathFromManifest(
 ): Promise<string | null> {
   const entry = (manifest as WidgetFrontendManifest).entry_frontend_widget;
   if (!entry) return null;
-  const repo = repoDir(identifier);
-  const bundlePath = resolveWithin(repo, entry, "entry_frontend_widget");
-  return (await Bun.file(bundlePath).exists()) ? bundlePath : null;
+  return resolveRepoEntryFile(identifier, entry, "entry_frontend_widget");
 }
 
 export async function getFrontendBundlePath(identifier: string): Promise<string | null> {
@@ -2218,9 +2894,8 @@ async function getBackendEntryPathFromManifest(
   options: { verifySafety: boolean },
 ): Promise<string | null> {
   const entry = manifest.entry_backend || "dist/backend.js";
-  const repo = repoDir(identifier);
-  const entryPath = resolveWithin(repo, entry, "entry_backend");
-  if (!(await Bun.file(entryPath).exists())) return null;
+  const entryPath = resolveRepoEntryFile(identifier, entry, "entry_backend");
+  if (!entryPath) return null;
   if (options.verifySafety) {
     await assertSafeBackendBundle(identifier, entryPath, declaredCapabilitiesFromManifest(manifest));
   }

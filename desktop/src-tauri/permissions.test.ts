@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "fs";
-import { join } from "path";
+import { basename, join } from "path";
 
 /**
  * A Tauri command is only callable when two separate things are true: it is
@@ -41,13 +41,19 @@ function permittedCommands(): Set<string> {
   return names;
 }
 
+function capabilityFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return capabilityFiles(path);
+    return entry.name.endsWith(".json") ? [path] : [];
+  });
+}
+
 function capabilities(): Array<{ file: string; json: Record<string, unknown> }> {
-  return readdirSync(CAPABILITIES_DIR)
-    .filter((f) => f.endsWith(".json"))
-    .map((file) => ({
-      file,
-      json: JSON.parse(readFileSync(join(CAPABILITIES_DIR, file), "utf8")),
-    }));
+  return capabilityFiles(CAPABILITIES_DIR).map((path) => ({
+    file: basename(path),
+    json: JSON.parse(readFileSync(path, "utf8")),
+  }));
 }
 
 describe("tauri command registration", () => {

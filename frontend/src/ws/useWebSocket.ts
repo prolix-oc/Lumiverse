@@ -1691,10 +1691,10 @@ export function useWebSocket() {
             state.extensionUpdates.filter((update) => update.extensionId !== payload.extensionId),
           )
           // Force a list refresh so the status dot reflects the post-restart state
+          spindleApi.clearManifestCache(payload.extensionId)
           syncExtensions(true)
           const ext = useStore.getState().extensions.find((e) => e.id === payload.extensionId)
           if (ext?.enabled && ext?.has_frontend) {
-            spindleApi.clearManifestCache(payload.extensionId)
             spindleApi.getManifest(payload.extensionId, { force: true })
               .then((manifest) => {
                 if (isCurrentAccount()) return loadFrontendExtension(payload.extensionId!, manifest, true)

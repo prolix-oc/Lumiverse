@@ -9,6 +9,7 @@ import { downloadExtensionFile } from './file-downloads'
 import type {
   SpindleManifest,
   SpindleFrontendContext,
+  SpindleFrontendAssetsAPI,
   SpindleFrontendModule,
   SpindleHostLocale,
   PermissionRequestOptions,
@@ -17,7 +18,12 @@ import type {
   SpindleFloatWidgetHandle,
   SpindleDockPanelHandle,
 } from 'lumiverse-spindle-types'
-import { SPINDLE_HOST_CAPABILITIES, SPINDLE_STT_HOST_CAPABILITIES, SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES } from 'lumiverse-spindle-types'
+import {
+  SPINDLE_FRONTEND_ASSETS_HOST_CAPABILITIES,
+  SPINDLE_HOST_CAPABILITIES,
+  SPINDLE_STT_HOST_CAPABILITIES,
+  SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
+} from 'lumiverse-spindle-types'
 import { frontendSessionId } from '@/lib/frontend-session'
 import type { MacroCatalogResponse } from '@/api/macros'
 import type {
@@ -146,7 +152,8 @@ import { createNativeThemeAuthoringAPI } from './theme-authoring-native'
 import { legacyCtxPermission } from './legacy-ctx-members'
 import type { SpindleSettingsTabHandle, SpindleSettingsTabOptions } from './settings-tab-bridge'
 import type { DesktopFloatingWidgetTarget } from '@/lib/desktop-floating-widget'
-import { selectFrontendBundle } from './frontend-bundle-selection'
+import { selectFrontendBundle, type WidgetFrontendManifest } from './frontend-bundle-selection'
+import { createFrontendAssetsAPI, getFrontendAssetModuleUrl, getFrontendAssetVersion } from './frontend-assets'
 import { resolveCurrentSpindleModalGeometry } from './modal-geometry'
 
 export { createFrontendExtensionContext } from './frontend-context'
@@ -355,12 +362,13 @@ type FrontendExtensionHost = {
   surfaces: HostSurfaceAPI
 }
 
-type FrontendExtensionContextBase = Omit<SpindleFrontendContext, 'ui' | 'messages' | 'dom' | 'components'> & {
+type FrontendExtensionContextBase = Omit<SpindleFrontendContext, 'ui' | 'messages' | 'dom' | 'components' | 'assets'> & {
   components: ReturnType<typeof createComponentsHelper>
   readonly frontendSessionId: string
   host: FrontendExtensionHost
   readonly client: SpindleClientAPI
   readonly uuid: SpindleFrontendUUIDAPI
+  readonly assets: SpindleFrontendAssetsAPI
   theme: SpindleThemeAuthoringAPI
   dom: FrontendExtensionDOM
   ready(): void
@@ -604,14 +612,14 @@ function frontendLoadTimeout(identifier: string, phase: string, timeoutMs: numbe
   )
 }
 
-async function importFrontendModule(
-  blobUrl: string,
+async function importFrontendModule<T = DesktopWidgetFrontendModule>(
+  moduleUrl: string,
   identifier: string,
-): Promise<DesktopWidgetFrontendModule> {
-  let timer: ReturnType<typeof setTimeout> | null = null
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      import(/* @vite-ignore */ blobUrl) as Promise<DesktopWidgetFrontendModule>,
+      import(/* @vite-ignore */ moduleUrl) as Promise<T>,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(frontendLoadTimeout(identifier, 'module evaluation', FRONTEND_MODULE_IMPORT_TIMEOUT_MS))
@@ -619,7 +627,7 @@ async function importFrontendModule(
       }),
     ])
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
   }
 }
 
@@ -682,6 +690,11 @@ async function doLoadFrontendExtension(
   }
   const bundleSelection = selectFrontendBundle(manifest, !!options.desktopWidgetTarget)
   const bundleUrl = getFrontendBundleUrl(extensionId, manifest, options)
+  const assetEntryUrl = getFrontendAssetModuleUrl(
+    extensionId,
+    bundleSelection.assetEntry,
+    bundleSelection.assetVersion,
+  )
   const decoratorService = getDomDecoratorService({ extensionId, generation })
   const unloadDomDecorators = () => {
     decoratorService.unloadGeneration(extensionId, generation)
@@ -925,50 +938,61 @@ async function doLoadFrontendExtension(
   eventUnsubs.push(unsubPermissionSync)
 
   try {
-    const bundleAbort = new AbortController()
-    const bundleTimeout = setTimeout(() => {
-      bundleAbort.abort(
-        frontendLoadTimeout(manifest.identifier, 'bundle retrieval', FRONTEND_BUNDLE_TIMEOUT_MS),
-      )
-    }, FRONTEND_BUNDLE_TIMEOUT_MS)
-    const responsePromise = fetch(bundleUrl, { signal: bundleAbort.signal })
     const permissionReadVersion = permissionEventVersion
     const permissionsPromise = spindleApi.getPermissions(extensionId)
       .then((permRes) => permRes.granted)
       .catch(() => [] as string[])
     installSpindleNavigationGuards()
 
-    let blob: Blob
-    try {
-      const response = await responsePromise
-      if (!response.ok) {
-        cleanupPermissionBootstrap()
-        return // No frontend bundle
-      }
-      blob = await response.blob()
-    } catch (error) {
-      if (bundleAbort.signal.aborted) {
-        throw frontendLoadTimeout(
-          manifest.identifier,
-          'bundle retrieval',
-          FRONTEND_BUNDLE_TIMEOUT_MS,
-        )
-      }
-      throw error
-    } finally {
-      clearTimeout(bundleTimeout)
-    }
-    const blobUrl = URL.createObjectURL(blob)
     let mod!: DesktopWidgetFrontendModule
-    try {
+    if (assetEntryUrl) {
+      // Asset-served entry modules keep relative chunk imports on the same
+      // authenticated route instead of resolving against a blob: URL.
       if (currentGeneration()) {
         await yieldToBrowser({ when: 'paint' })
         if (currentGeneration()) {
-          mod = await importFrontendModule(blobUrl, manifest.identifier)
+          mod = await importFrontendModule(assetEntryUrl, manifest.identifier)
         }
       }
-    } finally {
-      URL.revokeObjectURL(blobUrl)
+    } else {
+      const bundleAbort = new AbortController()
+      const bundleTimeout = setTimeout(() => {
+        bundleAbort.abort(
+          frontendLoadTimeout(manifest.identifier, 'bundle retrieval', FRONTEND_BUNDLE_TIMEOUT_MS),
+        )
+      }, FRONTEND_BUNDLE_TIMEOUT_MS)
+      const responsePromise = fetch(bundleUrl, { signal: bundleAbort.signal })
+      let blob: Blob
+      try {
+        const response = await responsePromise
+        if (!response.ok) {
+          cleanupPermissionBootstrap()
+          return // No frontend bundle
+        }
+        blob = await response.blob()
+      } catch (error) {
+        if (bundleAbort.signal.aborted) {
+          throw frontendLoadTimeout(
+            manifest.identifier,
+            'bundle retrieval',
+            FRONTEND_BUNDLE_TIMEOUT_MS,
+          )
+        }
+        throw error
+      } finally {
+        clearTimeout(bundleTimeout)
+      }
+      const blobUrl = URL.createObjectURL(blob)
+      try {
+        if (currentGeneration()) {
+          await yieldToBrowser({ when: 'paint' })
+          if (currentGeneration()) {
+            mod = await importFrontendModule(blobUrl, manifest.identifier)
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(blobUrl)
+      }
     }
     if (!currentGeneration()) {
       cleanupPermissionBootstrap()
@@ -1455,7 +1479,7 @@ async function doLoadFrontendExtension(
     const host = Object.freeze({
       descriptorVersion: 1 as const,
       lumiverseVersion: LUMIVERSE_VERSION,
-      capabilities: Object.freeze({ ...SPINDLE_HOST_CAPABILITIES, ...THEME_AUTHORING_HOST_CAPABILITIES, ...SPINDLE_STT_HOST_CAPABILITIES, ...SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
+      capabilities: Object.freeze({ ...SPINDLE_HOST_CAPABILITIES, ...SPINDLE_FRONTEND_ASSETS_HOST_CAPABILITIES, ...THEME_AUTHORING_HOST_CAPABILITIES, ...SPINDLE_STT_HOST_CAPABILITIES, ...SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
         'desktop-keybindings-editor-v1': 1,
         'shared-select-pagination-v1': 1,
         "message-preset-context-v1": 1,
@@ -1508,6 +1532,12 @@ async function doLoadFrontendExtension(
       host,
       client: createFrontendClientAPI(assertFrontendActive),
       uuid: createFrontendUUIDAPI(assertFrontendActive),
+      assets: createFrontendAssetsAPI({
+        extensionId,
+        cacheKey: getFrontendAssetVersion(manifest as WidgetFrontendManifest),
+        assertActive: assertFrontendActive,
+        importModule: (url) => importFrontendModule<unknown>(url, manifest.identifier),
+      }),
       theme: createNativeThemeAuthoringAPI(
         assertFrontendActive,
         (member) => assertCanonicalPermission('app_manipulation', member),

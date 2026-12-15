@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { requireOwner } from "../auth/middleware";
 import { verifyPassword } from "../crypto/password";
 import { rateLimit } from "../middleware/rate-limit";
@@ -24,6 +24,43 @@ import { acknowledgesNativeRunners, NATIVE_RUNNER_PERMISSION } from "../shared/s
 import { stopNativeRunnersForInstallation } from "../spindle/worker-host-native-runners";
 
 const app = new Hono();
+
+const FRONTEND_BUNDLE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;";
+const FRONTEND_ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function readFrontendAssetRequest(c: Context, versioned: boolean): { version?: string; path: string } | null {
+  const pathname = new URL(c.req.url).pathname;
+  if (versioned) {
+    const marker = "/frontend-assets-v/";
+    const markerIndex = pathname.indexOf(marker);
+    if (markerIndex < 0) return null;
+    const rest = pathname.slice(markerIndex + marker.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    const versionRaw = rest.slice(0, slash);
+    const pathRaw = rest.slice(slash + 1);
+    if (!pathRaw) return null;
+    try {
+      const version = decodeURIComponent(versionRaw);
+      const path = decodeURIComponent(pathRaw);
+      if (!version) return null;
+      return { version, path };
+    } catch {
+      return null;
+    }
+  }
+  const marker = "/frontend-assets/";
+  const markerIndex = pathname.indexOf(marker);
+  if (markerIndex < 0) return null;
+  const encoded = pathname.slice(markerIndex + marker.length);
+  if (!encoded) return null;
+  try {
+    return { path: decodeURIComponent(encoded) };
+  } catch {
+    return null;
+  }
+}
 
 function getViewer(c: any): { userId: string; role: string } {
   const session = c.get("session");
@@ -538,10 +575,16 @@ app.get("/:id/manifest", async (c) => {
     const manifest = await managerSvc.getManifest(ext.identifier);
     const frontendCacheKey = await managerSvc.getFrontendBundleCacheKey(ext.identifier);
     const widgetFrontendCacheKey = await managerSvc.getWidgetFrontendBundleCacheKey(ext.identifier);
+    const frontendAssets = await managerSvc.getFrontendAssetsManifestInfo(ext.identifier, manifest);
     return c.json({
       ...manifest,
       ...(frontendCacheKey ? { frontend_cache_key: frontendCacheKey } : {}),
       ...(widgetFrontendCacheKey ? { frontend_widget_cache_key: widgetFrontendCacheKey } : {}),
+      ...(frontendAssets ? {
+        ...(frontendAssets.cacheKey ? { frontend_assets_cache_key: frontendAssets.cacheKey } : {}),
+        ...(frontendAssets.entry ? { frontend_assets_entry: frontendAssets.entry } : {}),
+        ...(frontendAssets.widgetEntry ? { frontend_assets_widget_entry: frontendAssets.widgetEntry } : {}),
+      } : {}),
     });
   } catch (err: any) {
     return c.json({ error: err.message }, 400);
@@ -608,6 +651,62 @@ app.get("/tools", async (c) => {
   return c.json(toolRegistry.getTools().filter((tool) => visibleIds.has(tool.extension_id)));
 });
 
+async function serveFrontendAsset(c: Context, versionedRoute: boolean): Promise<Response> {
+  try {
+    const ext = await getVisibleExtension(c, c.req.param("id"));
+    if (!ext) return c.json({ error: "Not found" }, 404);
+
+    const request = readFrontendAssetRequest(c, versionedRoute);
+    if (request === null) {
+      return c.json({ error: "Invalid frontend asset path" }, 400);
+    }
+
+    const asset = await managerSvc.resolveFrontendAsset(ext.identifier, request.path);
+    if (!asset) return c.json({ error: "Not found" }, 404);
+
+    const etag = `"spindle-asset-${ext.id}-${asset.fileCacheKey}"`;
+    const versioned = asset.assetsCacheable
+      && request.version !== undefined
+      && asset.assetsCacheKey !== null
+      && request.version === asset.assetsCacheKey;
+    const cacheControl = versioned
+      ? "private, max-age=31536000, immutable"
+      : "private, no-cache";
+
+    if (ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": cacheControl,
+        },
+      });
+    }
+
+    const response = new Response(Bun.file(asset.filePath), {
+      headers: {
+        "Content-Type": asset.contentType,
+        "Cache-Control": cacheControl,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": asset.isJavaScript ? FRONTEND_BUNDLE_CSP : FRONTEND_ASSET_CSP,
+      },
+    });
+    response.headers.set("ETag", etag);
+    return response;
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+  }
+}
+
+// GET /api/v1/spindle/:id/frontend-assets-v/:version/* — Serve path-versioned assets.
+// Path versioning (rather than a query string) ensures relative chunk imports
+// inherit the version instead of hitting the browser's module cache from an
+// older extension build.
+app.get("/:id/frontend-assets-v/:version/*", (c) => serveFrontendAsset(c, true));
+
+// GET /api/v1/spindle/:id/frontend-assets/* — Serve unversioned files under the extension's frontend asset directory
+app.get("/:id/frontend-assets/*", (c) => serveFrontendAsset(c, false));
+
 // GET /api/v1/spindle/:id/frontend/widget — Serve the lightweight native-widget bundle
 app.get("/:id/frontend/widget", async (c) => {
   try {
@@ -640,7 +739,7 @@ app.get("/:id/frontend/widget", async (c) => {
       headers: {
         "Content-Type": "application/javascript",
         "Cache-Control": cacheControl,
-        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;",
+        "Content-Security-Policy": FRONTEND_BUNDLE_CSP,
       },
     });
     if (etag) response.headers.set("ETag", etag);
@@ -682,7 +781,7 @@ app.get("/:id/frontend", async (c) => {
       headers: {
         "Content-Type": "application/javascript",
         "Cache-Control": cacheControl,
-        "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;",
+        "Content-Security-Policy": FRONTEND_BUNDLE_CSP,
       },
     });
     if (etag) response.headers.set("ETag", etag);

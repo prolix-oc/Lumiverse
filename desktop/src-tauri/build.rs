@@ -143,51 +143,65 @@ fn main() {
         }
         println!("cargo:rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
     }
-    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&[
-            "desktop_capture_connect",
-            "desktop_keybindings_show",
-            "desktop_keybindings_get",
-            "desktop_keybindings_save",
-            "desktop_keybindings_publish",
-            "desktop_keybindings_trigger",
-            "desktop_keybindings_frontend_get",
-            "desktop_keybindings_frontend_save",
-            "desktop_keybindings_global_permission",
-            "desktop_keybindings_editing",
-            "desktop_capture_disconnect",
-            "desktop_capture_status",
-            "desktop_capture_request_setup",
-            "desktop_capture_setup_finished",
-            "desktop_capture_reset_approvals",
-            "bundled_server_available",
-            "bundled_server_start",
-            "bundled_server_stop",
-            "bundled_server_status",
-            "bundled_server_alive",
-            "bundled_server_network_access",
-            "bundled_server_set_network_access",
-            "bundled_setup_defaults",
-            "bundled_setup_save",
-            "bundled_setup_status",
-            "bundled_setup_complete",
-            "bundled_setup_pick_folder",
-            "desktop_profile_info",
-            "open_external_url",
-            "reveal_desktop_artifact",
-            "linux_diagnostics",
-            "save_linux_graphics",
-            "show_linux_settings",
-            "desktop_smoke_complete",
-            "remote_authorization_status",
-            "remote_authorization_cancel",
-            "remote_authorization_retry",
-            "open_lumiverse_data_folder",
-            "desktop_update_info",
-            "desktop_update_check",
-            "desktop_update_download",
-            "desktop_update_install",
-        ]),
-    ))
+    // Vite-only capabilities live under capabilities/dev so release builds do
+    // not compile their remote URL patterns into the runtime ACL. Each remote
+    // pattern is expanded into regex automata for every resolved command, and
+    // the dev tray capability alone makes up most of that startup cost.
+    let capabilities_path_pattern = if tauri_build::is_dev() {
+        "./capabilities/**/*.json"
+    } else {
+        "./capabilities/*.json"
+    };
+    println!("cargo:rerun-if-changed=capabilities");
+    println!("cargo:rerun-if-changed=capabilities/dev");
+
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .capabilities_path_pattern(capabilities_path_pattern)
+            .app_manifest(tauri_build::AppManifest::new().commands(&[
+                "desktop_capture_connect",
+                "desktop_keybindings_show",
+                "desktop_keybindings_get",
+                "desktop_keybindings_save",
+                "desktop_keybindings_publish",
+                "desktop_keybindings_trigger",
+                "desktop_keybindings_frontend_get",
+                "desktop_keybindings_frontend_save",
+                "desktop_keybindings_global_permission",
+                "desktop_keybindings_editing",
+                "desktop_capture_disconnect",
+                "desktop_capture_status",
+                "desktop_capture_request_setup",
+                "desktop_capture_setup_finished",
+                "desktop_capture_reset_approvals",
+                "bundled_server_available",
+                "bundled_server_start",
+                "bundled_server_stop",
+                "bundled_server_status",
+                "bundled_server_alive",
+                "bundled_server_network_access",
+                "bundled_server_set_network_access",
+                "bundled_setup_defaults",
+                "bundled_setup_save",
+                "bundled_setup_status",
+                "bundled_setup_complete",
+                "bundled_setup_pick_folder",
+                "desktop_profile_info",
+                "open_external_url",
+                "reveal_desktop_artifact",
+                "linux_diagnostics",
+                "save_linux_graphics",
+                "show_linux_settings",
+                "desktop_smoke_complete",
+                "remote_authorization_status",
+                "remote_authorization_cancel",
+                "remote_authorization_retry",
+                "open_lumiverse_data_folder",
+                "desktop_update_info",
+                "desktop_update_check",
+                "desktop_update_download",
+                "desktop_update_install",
+            ])),
+    )
     .expect("failed to build desktop permissions")
 }
