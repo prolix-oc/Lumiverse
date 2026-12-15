@@ -138,8 +138,9 @@ describe("CHARX alternate avatars", () => {
 
     const archive = await exportAsCharx(USER_ID, source.id);
     expect(archive).not.toBeNull();
+    const bytes = await new Response(archive!.stream).arrayBuffer();
     await using extracted = await extractCardFromCharx(
-      new File([ownedBytes(archive!)], "ordered-avatars.charx", { type: "application/zip" }),
+      new File([bytes], "ordered-avatars.charx", { type: "application/zip" }),
     );
 
     expect(extracted.lumiverseModules?.alternate_avatars?.map(({ id, label }) => ({ id, label }))).toEqual([

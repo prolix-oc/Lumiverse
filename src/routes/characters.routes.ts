@@ -1051,6 +1051,18 @@ app.get("/:id/export", async (c) => {
   }
 
   if (format === "charx") {
+    const archiveHeaders = (name: string) => ({
+      "Content-Type": "application/zip",
+      "Content-Disposition": `attachment; filename="${name}.charx"`,
+      "Cache-Control": "no-store",
+      "X-Accel-Buffering": "no",
+    });
+    // Hono dispatches HEAD through this GET handler. Send metadata without starting an export.
+    if (c.req.raw.method === "HEAD") {
+      const character = await svc.getCharacterAsync(userId, id);
+      if (!character) return c.json({ error: "Not found" }, 404);
+      return new Response(null, { headers: archiveHeaders(exportSvc.sanitizeFilename(character.name)) });
+    }
     const requestedExportId = c.req.query("export_id");
     const exportId = requestedExportId && requestedExportId.length <= 128 ? requestedExportId : undefined;
     const emitProgress = (payload: Record<string, unknown>) => {
@@ -1063,7 +1075,8 @@ app.get("/:id/export", async (c) => {
 
     emitProgress({ phase: "preparing" });
     try {
-      const buf = await exportSvc.exportAsCharx(userId, id, {
+      const archive = await exportSvc.exportAsCharx(userId, id, {
+        signal: c.req.raw.signal,
         onProgress(progress) {
           // A card can contain hundreds of gallery images. Send enough updates
           // to feel live without flooding every connected client.
@@ -1078,20 +1091,11 @@ app.get("/:id/export", async (c) => {
           emitProgress(progress);
         },
       });
-      if (!buf) {
+      if (!archive) {
         emitProgress({ phase: "failed", error: "Character not found" });
         return c.json({ error: "Not found" }, 404);
       }
-      const character = await svc.getCharacterAsync(userId, id);
-      const name = exportSvc.sanitizeFilename(character?.name || "character");
-      return new Response(new Uint8Array(buf), {
-        headers: {
-          "Content-Type": "application/zip",
-          "Content-Disposition": `attachment; filename="${name}.charx"`,
-          "Content-Length": String(buf.byteLength),
-          "Cache-Control": "no-store",
-        },
-      });
+      return new Response(archive.stream, { headers: archiveHeaders(archive.name) });
     } catch (err: any) {
       emitProgress({ phase: "failed", error: err?.message || "Failed to export CHARX" });
       throw err;

@@ -40,7 +40,8 @@ describe("CHARX lorebook organization portability", () => {
     const character = createCharacter(owner, { name: "Portable", extensions: setCharacterWorldBookIds({}, [book.id]) });
     const archive = await exportAsCharx(owner, character.id);
     expect(archive).not.toBeNull();
-    const files = unzipSync(archive!);
+    const bytes = new Uint8Array(await new Response(archive!.stream).arrayBuffer());
+    const files = unzipSync(bytes);
     const modules = JSON.parse(strFromU8(files["lumiverse_modules.json"]));
     expect(modules.world_books[0].entries[0]).toMatchObject({ folder: "Characters", tags: ["villain", "世界"], content: "Alpha lore", order_value: 73 });
     const card = JSON.parse(strFromU8(files["card.json"]));
@@ -50,7 +51,6 @@ describe("CHARX lorebook organization portability", () => {
     expect(standard.tags).toBeUndefined();
     expect(standard.extensions?.folder).toBeUndefined();
     expect(standard.extensions?.tags).toBeUndefined();
-    const bytes = new Uint8Array(archive!);
     await using extracted = await extractCardFromCharx(new File([bytes], "organized.charx", { type: "application/zip" }));
     const imported = createCharacter(owner, extracted.card);
     await applyCharxModulesAndAssets(owner, imported, extracted);

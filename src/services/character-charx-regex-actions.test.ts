@@ -44,7 +44,8 @@ describe("CHARX character regex actions", () => {
 
     const archive = await exportAsCharx(USER_ID, character.id);
     expect(archive).not.toBeNull();
-    await using extracted = await extractCardFromCharx(new File([new Uint8Array(archive!)], "interactive.charx"));
+    const bytes = await new Response(archive!.stream).arrayBuffer();
+    await using extracted = await extractCardFromCharx(new File([bytes], "interactive.charx"));
     expect(extracted.lumiverseModules?.regex_scripts?.[0].actions).toEqual(actions);
 
     const imported = createCharacter(USER_ID, extracted.card);

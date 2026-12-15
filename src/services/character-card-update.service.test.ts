@@ -281,7 +281,8 @@ describe("character-card-update.service", () => {
       extensions: { alternate_fields: { personality: [{ id: "v1", label: "Local", content: "My captain" }] } },
     });
 
-    const charxFile = new File([new Uint8Array(archive!)], "skycaptain.charx", { type: "application/zip" });
+    const bytes = await new Response(archive!.stream).arrayBuffer();
+    const charxFile = new File([bytes], "skycaptain.charx", { type: "application/zip" });
     await using parsed = await parseCardBundle(charxFile);
     const preview = await buildCardUpdatePreview(parsed);
     expect(preview.format).toBe("charx");

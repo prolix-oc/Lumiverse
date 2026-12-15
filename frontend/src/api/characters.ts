@@ -47,6 +47,13 @@ export interface SummaryParams {
 export type CharacterPerspectiveLayerKind = 'background' | 'framing' | 'subject'
 export type CharacterPerspectiveLayerInput = Pick<CharacterPerspectiveLayer, 'id' | 'image_id' | 'intensity'> & { label?: string }
 
+function downloadCharx(id: string, characterName?: string, exportId?: string) {
+  const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
+  const params = new URLSearchParams({ format: 'charx' })
+  if (exportId) params.set('export_id', exportId)
+  return triggerUrlDownload(`${BASE_URL}/characters/${encodeURIComponent(id)}/export?${params}`, `${safeName}.charx`)
+}
+
 export const charactersApi = {
   getBatch(ids: string[], options?: RequestOptions) {
     return get<Character[]>('/characters/details', { ids: ids.join(',') }, options)
@@ -305,10 +312,10 @@ export const charactersApi = {
   },
 
   async exportCharacter(id: string, format: 'json' | 'png' | 'charx', characterName?: string) {
+    if (format === 'charx') return downloadCharx(id, characterName)
     const blob = await getBlob(`/characters/${id}/export`, { format })
-    const ext = format === 'charx' ? 'charx' : format
     const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
-    await triggerBlobDownload(blob, `${safeName}.${ext}`)
+    await triggerBlobDownload(blob, `${safeName}.${format}`)
   },
 
   /**
@@ -317,9 +324,7 @@ export const charactersApi = {
    * and avoids keeping a second copy of a potentially large archive in memory.
    */
   downloadCharxExport(id: string, exportId: string, characterName?: string) {
-    const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
-    const params = new URLSearchParams({ format: 'charx', export_id: exportId })
-    return triggerUrlDownload(`${BASE_URL}/characters/${encodeURIComponent(id)}/export?${params.toString()}`, `${safeName}.charx`)
+    return downloadCharx(id, characterName, exportId)
   },
 
   getResolvedFields(id: string, chatId?: string) {

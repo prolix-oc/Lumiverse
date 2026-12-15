@@ -103,8 +103,7 @@ describe("CHARX greeting metadata and backgrounds", () => {
 
     const archive = await exportAsCharx(USER_ID, character.id);
     expect(archive).not.toBeNull();
-    const archiveBytes = new Uint8Array(archive!.byteLength);
-    archiveBytes.set(archive!);
+    const archiveBytes = await new Response(archive!.stream).arrayBuffer();
     await using extracted = await extractCardFromCharx(
       new File([archiveBytes], "portable-character.charx", { type: "application/zip" }),
     );
@@ -173,8 +172,7 @@ describe("CHARX greeting metadata and backgrounds", () => {
 
     const archive = await exportAsCharx(USER_ID, character.id);
     expect(archive).not.toBeNull();
-    const archiveBytes = new Uint8Array(archive!.byteLength);
-    archiveBytes.set(archive!);
+    const archiveBytes = await new Response(archive!.stream).arrayBuffer();
     await using extracted = await extractCardFromCharx(
       new File([archiveBytes], "named-gallery.charx", { type: "application/zip" }),
     );

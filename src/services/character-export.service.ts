@@ -1,7 +1,10 @@
 import sharp from "../utils/sharp-config";
 import { convertImageToPng, readImageMetadata } from "../utils/image-pipeline";
 import { extname } from "path";
-import { zipSync } from "fflate";
+import { once } from "node:events";
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
+import { ZipArchive } from "archiver";
 import { LANDING_PERSPECTIVE_LAYERS_KEY, getCharacter, normalizeLandingPerspectiveLayers, getCharacterAsync } from "./characters.service";
 import { getExpressionConfig, getExpressionGroups } from "./expressions.service";
 import { listGallery } from "./character-gallery.service";
@@ -10,7 +13,7 @@ import {
   parseGalleryImageReference,
   remapGreetingBackgrounds,
 } from "../utils/gallery-image-reference";
-import { getImage, getImageFilePath, getImageAsync } from "./images.service";
+import { getImageFilePath } from "./images.service";
 import { exportWorldBook, getWorldBook } from "./world-books.service";
 import { isNsfwExpressionLabel, stableCharxAlternateAvatarId } from "./character-card.service";
 import { getCharacterBoundScripts } from "./regex-scripts.service";
@@ -18,8 +21,12 @@ import { getCharacterWorldBookIds } from "../utils/character-world-books";
 import { mapWithConcurrency } from "../utils/concurrency";
 import type { Character } from "../types/character";
 
-/** Concurrent disk reads used while assembling a CHARX archive. */
-const CHARX_ASSET_READ_CONCURRENCY = 8;
+/** Concurrent metadata lookups used to resolve the archive's source files. */
+const CHARX_ASSET_LOOKUP_CONCURRENCY = 8;
+const CHARX_STREAM_BUFFER = 64 * 1024;
+const COMPRESSED_ASSET_EXTENSIONS = new Set([
+  ".apng", ".avif", ".gif", ".heic", ".heif", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".png", ".webm", ".webp",
+]);
 
 // ── CRC-32 (lookup table) ───────────────────────────────────────────────────
 
@@ -162,28 +169,14 @@ export function embedPngTextChunk(pngBuffer: Buffer, keyword: string, textValue:
 
 // ── Image reading helpers ───────────────────────────────────────────────────
 
-interface ImageBytes {
-  bytes: Uint8Array;
+interface CharxImageSource {
+  path: string;
   ext: string;
-  mime: string;
-  filename: string;
 }
 
-async function readImageBytes(userId: string, imageId: string): Promise<ImageBytes | null> {
-  const image = await getImageAsync(userId, imageId);
-  if (!image) return null;
-
-  const filepath = await getImageFilePath(userId, imageId);
-  if (!filepath) return null;
-
-  const buffer = await Bun.file(filepath).arrayBuffer();
-  const ext = extname(image.filename) || ".png";
-  return {
-    bytes: new Uint8Array(buffer),
-    ext,
-    mime: image.mime_type || "image/png",
-    filename: image.filename,
-  };
+async function resolveCharxImage(userId: string, imageId: string): Promise<CharxImageSource | null> {
+  const path = await getImageFilePath(userId, imageId);
+  return path ? { path, ext: extname(path) || ".png" } : null;
 }
 
 function getExportAvatarImageIds(character: Character): string[] {
@@ -389,11 +382,13 @@ export interface LumiverseModulesExport {
 export type CharxExportProgress =
   | { phase: "collecting_assets"; completed: number; total: number }
   | { phase: "compressing" }
-  | { phase: "complete"; bytes: number };
+  | { phase: "complete"; bytes: number }
+  | { phase: "failed"; error: string };
 
 export interface CharxExportOptions {
   /** Best-effort lifecycle updates for callers that can surface export progress. */
   onProgress?: (progress: CharxExportProgress) => void;
+  signal?: AbortSignal;
 }
 
 function reportCharxProgress(options: CharxExportOptions, progress: CharxExportProgress): void {
@@ -404,22 +399,65 @@ function reportCharxProgress(options: CharxExportOptions, progress: CharxExportP
   }
 }
 
-/**
- * Create the archive in Bun's server process.
- *
- * fflate's callback-based `zip` API delegates sufficiently large entries to
- * browser Web Workers. In Bun that worker callback can return no data, which
- * surfaces as the opaque `dat.length` exception. `zipSync` is the supported
- * server-side path; expensive image reads still happen through the bounded
- * concurrent pool before this final compression step.
- */
-function zipCharx(entries: Record<string, Uint8Array>): Uint8Array {
-  for (const [path, bytes] of Object.entries(entries)) {
-    if (!(bytes instanceof Uint8Array)) {
-      throw new Error(`CHARX archive entry is not binary data: ${path}`);
+type CharxEntry = string | (CharxImageSource & { cleanAvatar: boolean });
+
+async function writeCharxEntries(archive: ZipArchive, entries: ReadonlyMap<string, CharxEntry>, signal: AbortSignal): Promise<void> {
+  for (const [name, entry] of entries) {
+    signal.throwIfAborted();
+    // Open and queue one entry at a time. A slow download must not pull the next asset into memory.
+    let source: string | Buffer | Readable;
+    let store = false;
+    if (typeof entry === "string") {
+      source = entry;
+    } else {
+      store = COMPRESSED_ASSET_EXTENSIONS.has(entry.ext.toLowerCase());
+      if (entry.cleanAvatar) {
+        source = stripCardTextChunks(Buffer.from(await Bun.file(entry.path).arrayBuffer()));
+        signal.throwIfAborted();
+      } else {
+        source = createReadStream(entry.path, { highWaterMark: CHARX_STREAM_BUFFER, signal });
+        source.on("error", error => archive.destroy(error));
+      }
     }
+    const written = once(archive, "entry", { signal });
+    archive.append(source, { name, store });
+    await written;
   }
-  return zipSync(entries);
+  signal.throwIfAborted();
+  await archive.finalize();
+}
+
+function streamCharx(entries: ReadonlyMap<string, CharxEntry>, options: CharxExportOptions): ReadableStream<Uint8Array> {
+  const archive = new ZipArchive({ highWaterMark: CHARX_STREAM_BUFFER, zlib: { level: 3 } });
+  const abandoned = new AbortController();
+  const signal = options.signal ? AbortSignal.any([options.signal, abandoned.signal]) : abandoned.signal;
+  const abortArchive = () => archive.destroy(signal.reason);
+  let failure: Error | undefined;
+  archive.on("warning", error => archive.destroy(error));
+  archive.on("error", (error: Error) => {
+    failure = error;
+    archive.destroy(error);
+  });
+  archive.once("end", () => reportCharxProgress(options, { phase: "complete", bytes: archive.pointer() }));
+  archive.once("close", () => {
+    signal.removeEventListener("abort", abortArchive);
+    if (!archive.readableEnded) {
+      abandoned.abort();
+      archive.abort();
+      reportCharxProgress(options, { phase: "failed", error: failure?.message || "CHARX download cancelled" });
+    }
+  });
+
+  const stream = Readable.toWeb(archive, {
+    strategy: { highWaterMark: CHARX_STREAM_BUFFER, size: (chunk: Uint8Array) => chunk.byteLength },
+  }) as unknown as ReadableStream<Uint8Array>;
+  signal.addEventListener("abort", abortArchive, { once: true });
+  if (signal.aborted) abortArchive();
+  else {
+    reportCharxProgress(options, { phase: "compressing" });
+    void writeCharxEntries(archive, entries, signal).catch(error => archive.destroy(error));
+  }
+  return stream;
 }
 
 /** Sanitize a string for use as a filename component inside the archive. */
@@ -431,7 +469,8 @@ export async function exportAsCharx(
   userId: string,
   characterId: string,
   options: CharxExportOptions = {},
-): Promise<Uint8Array | null> {
+): Promise<{ name: string; stream: ReadableStream<Uint8Array> } | null> {
+  options.signal?.throwIfAborted();
   const character = await getCharacterAsync(userId, characterId);
   if (!character) return null;
 
@@ -451,21 +490,30 @@ export async function exportAsCharx(
       localToPortable,
     );
   }
-  const entries: Record<string, Uint8Array> = {};
+  const entries = new Map<string, CharxEntry>();
   const assetTasks: Array<() => Promise<void>> = [];
+  const nextSuffix = new Map<string, number>();
+  function addCharxImage(stem: string, image: CharxImageSource, cleanAvatar = false): string {
+    const base = stem + image.ext;
+    let name = base;
+    let index = nextSuffix.get(base) ?? 2;
+    while (entries.has(name)) name = `${stem}_${index++}${image.ext}`;
+    nextSuffix.set(base, index);
+    entries.set(name, { ...image, cleanAvatar });
+    return name;
+  }
 
   // card.json at root
-  entries["card.json"] = new TextEncoder().encode(JSON.stringify(ccsv3, null, 2));
+  entries.set("card.json", JSON.stringify(ccsv3, null, 2));
 
   // Primary avatar — CHARX spec: assets/{category}/{type}/{filename}.
   // Strip any stale card tEXt chunks so the archive's avatar can't shadow
   // card.json for readers that peek at PNG text chunks.
   assetTasks.push(async () => {
     for (const imageId of getExportAvatarImageIds(character)) {
-      const img = await readImageBytes(userId, imageId);
+      const img = await resolveCharxImage(userId, imageId);
       if (img) {
-        const cleaned = stripCardTextChunks(img.bytes);
-        entries[`assets/icon/image/main${img.ext}`] = new Uint8Array(cleaned);
+        addCharxImage("assets/icon/image/main", img, true);
         break;
       }
     }
@@ -476,16 +524,14 @@ export async function exportAsCharx(
 
   // Expression images
   const exprConfig = getExpressionConfig(userId, characterId);
-  const exprMappings: Record<string, string> = {};
+  const exprMappings: Record<string, string> = Object.create(null);
   if (exprConfig && Object.keys(exprConfig.mappings).length > 0) {
     for (const [label, imageId] of Object.entries(exprConfig.mappings)) {
       assetTasks.push(async () => {
-        const img = await readImageBytes(userId, imageId);
+        const img = await resolveCharxImage(userId, imageId);
         if (img) {
           const safeName = sanitizeArchiveName(label);
-          const archivePath = `assets/other/image/expr_${safeName}${img.ext}`;
-          entries[archivePath] = img.bytes;
-          exprMappings[label] = archivePath;
+          exprMappings[label] = addCharxImage(`assets/other/image/expr_${safeName}`, img);
         }
       });
     }
@@ -493,21 +539,19 @@ export async function exportAsCharx(
 
   // Multi-character expression groups
   const exprGroups = getExpressionGroups(userId, characterId);
-  const groupMappings: Record<string, Record<string, string>> = {};
+  const groupMappings: Record<string, Record<string, string>> = Object.create(null);
   const expressionGroupMappings: Array<{ groupName: string; mappings: Record<string, string> }> = [];
   if (exprGroups && Object.keys(exprGroups).length > 0) {
     for (const [groupName, labels] of Object.entries(exprGroups)) {
       const safeName = sanitizeArchiveName(groupName);
-      const labelMappings: Record<string, string> = {};
+      const labelMappings: Record<string, string> = Object.create(null);
 
       for (const [label, imageId] of Object.entries(labels)) {
         assetTasks.push(async () => {
-          const img = await readImageBytes(userId, imageId);
+          const img = await resolveCharxImage(userId, imageId);
           if (img) {
             const safeLabel = sanitizeArchiveName(label);
-            const archivePath = `assets/other/image/exprg_${safeName}--${safeLabel}${img.ext}`;
-            entries[archivePath] = img.bytes;
-            labelMappings[label] = archivePath;
+            labelMappings[label] = addCharxImage(`assets/other/image/exprg_${safeName}--${safeLabel}`, img);
             if (isNsfwExpressionLabel(label)) modules.has_nsfw_expressions = true;
           }
         });
@@ -520,10 +564,10 @@ export async function exportAsCharx(
   // Gallery images
   for (const item of galleryItems) {
     assetTasks.push(async () => {
-      const img = await readImageBytes(userId, item.image_id);
+      const img = await resolveCharxImage(userId, item.image_id);
       if (img) {
         const token = parseGalleryImageReference(item.reference);
-        entries[`assets/other/image/${galleryArchiveStem(token ?? item.id)}${img.ext}`] = img.bytes;
+        addCharxImage(`assets/other/image/${galleryArchiveStem(token ?? item.id)}`, img);
       }
     });
   }
@@ -552,12 +596,10 @@ export async function exportAsCharx(
       if (!entry.image_id || !entry.label) continue;
       const stableId = stableCharxAlternateAvatarId(entry.id, position);
       assetTasks.push(async () => {
-        const img = await readImageBytes(userId, entry.image_id);
+        const img = await resolveCharxImage(userId, entry.image_id);
         if (img) {
-          const archivePath = `assets/icon/image/${stableId}${img.ext}`;
-          const cleaned = stripCardTextChunks(img.bytes);
-          entries[archivePath] = new Uint8Array(cleaned);
-          // Asset reads run concurrently. Key by the source position instead of
+          const archivePath = addCharxImage(`assets/icon/image/${stableId}`, img, true);
+          // Asset lookups run concurrently. Key by the source position instead of
           // pushing in completion order so re-import preserves the avatar strip.
           altAvatarsByPosition.set(position, { id: stableId, label: entry.label, path: archivePath });
         }
@@ -569,11 +611,10 @@ export async function exportAsCharx(
   const exportedLandingLayersByPosition = new Map<number, { id: string; label?: string; path: string; intensity: number }>();
   for (const [position, layer] of landingLayers.entries()) {
     assetTasks.push(async () => {
-      const img = await readImageBytes(userId, layer.image_id);
+      const img = await resolveCharxImage(userId, layer.image_id);
       if (!img) return;
       const safeName = sanitizeArchiveName(layer.label || layer.id || "layer");
-      const archivePath = `assets/other/image/landing_layer_${safeName}_${layer.id}${img.ext}`;
-      entries[archivePath] = img.bytes;
+      const archivePath = addCharxImage(`assets/other/image/landing_layer_${safeName}_${layer.id}`, img);
       exportedLandingLayersByPosition.set(position, {
         id: layer.id,
         ...(layer.label ? { label: layer.label } : {}),
@@ -626,7 +667,8 @@ export async function exportAsCharx(
     completed: completedAssets,
     total: assetTasks.length,
   });
-  await mapWithConcurrency(assetTasks, CHARX_ASSET_READ_CONCURRENCY, async (task) => {
+  await mapWithConcurrency(assetTasks, CHARX_ASSET_LOOKUP_CONCURRENCY, async (task) => {
+    options.signal?.throwIfAborted();
     await task();
     completedAssets++;
     reportCharxProgress(options, {
@@ -669,15 +711,11 @@ export async function exportAsCharx(
   const hasModules =
     modules.expressions || modules.expression_groups || modules.alternate_fields || modules.alternate_avatars || modules.avatar_bindings || modules.landing_perspective_layers || modules.world_books?.length || modules.regex_scripts;
   if (hasModules) {
-    entries["lumiverse_modules.json"] = new TextEncoder().encode(
-      JSON.stringify(modules, null, 2)
-    );
+    entries.set("lumiverse_modules.json", JSON.stringify(modules, null, 2));
   }
 
-  reportCharxProgress(options, { phase: "compressing" });
-  const archive = zipCharx(entries);
-  reportCharxProgress(options, { phase: "complete", bytes: archive.byteLength });
-  return archive;
+  options.signal?.throwIfAborted();
+  return { name: sanitizeFilename(character.name), stream: streamCharx(entries, options) };
 }
 
 // ── Filename sanitizer for Content-Disposition ──────────────────────────────

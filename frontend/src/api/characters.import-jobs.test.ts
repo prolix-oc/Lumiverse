@@ -5,6 +5,7 @@ const post = mock()
 const uploadRaw = mock()
 const getBlob = mock()
 const download = mock()
+const downloadUrl = mock()
 
 mock.module('./client', () => ({
   BASE_URL: '/api/v1',
@@ -18,7 +19,7 @@ mock.module('./client', () => ({
   getBlob,
 }))
 
-mock.module('@/lib/downloads', () => ({ triggerBlobDownload: download, triggerUrlDownload: mock() }))
+mock.module('@/lib/downloads', () => ({ triggerBlobDownload: download, triggerUrlDownload: downloadUrl }))
 
 const { charactersApi } = await import('./characters')
 
@@ -28,6 +29,7 @@ beforeEach(() => {
   uploadRaw.mockReset()
   getBlob.mockReset()
   download.mockReset()
+  downloadUrl.mockReset()
 })
 
 describe('charactersApi raw import jobs', () => {
@@ -43,6 +45,16 @@ describe('charactersApi raw import jobs', () => {
     fail(new Error('Permission denied'))
     expect((await result).message).toContain('Permission denied')
     expect(succeeded).toBe(false)
+  })
+
+  test('both CHARX export entry points hand the archive URL to the native download path', async () => {
+    await charactersApi.exportCharacter('card/1', 'charx', 'Card')
+    await charactersApi.downloadCharxExport('card/1', 'export 1', 'Card')
+    expect(downloadUrl.mock.calls).toEqual([
+      ['/api/v1/characters/card%2F1/export?format=charx', 'Card.charx'],
+      ['/api/v1/characters/card%2F1/export?format=charx&export_id=export+1', 'Card.charx'],
+    ])
+    expect(getBlob).not.toHaveBeenCalled()
   })
   test('creates a job and uploads the original File as a raw body', async () => {
     post.mockResolvedValueOnce({ jobId: 'job-1', status: 'accepting' })
