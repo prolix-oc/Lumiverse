@@ -4,6 +4,7 @@ import { Check, Copy, Plus, Trash2, X } from 'lucide-react'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { isBuiltInTtsProseTag, normalizeTtsTagName } from '@/lib/speechDetection'
+import CollapsibleTagList from './CollapsibleTagList'
 import styles from './VoiceSettings.module.css'
 
 export interface TtsSpokenTagDraft {
@@ -192,22 +193,24 @@ export default function TtsSpokenTagsSetting({ tags, onChange }: {
         {copyState === 'failed' && (
           <div className={styles.fieldError} role="alert">{t('voice.spokenTagsCopyFailed')}</div>
         )}
-        <ul className={styles.tagChips} aria-label={t('voice.spokenTags')}>
-          {tags.map((tag) => (
-            <li key={tag} className={styles.tagChip}>
-              <code>&lt;{tag}&gt;</code>
-              <button
-                type="button"
-                className={styles.tagChipRemove}
-                aria-label={t('voice.spokenTagsRemove', { tag })}
-                title={t('voice.spokenTagsRemove', { tag })}
-                onClick={() => remove(tag)}
-              >
-                <X size={12} aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>
+        <CollapsibleTagList count={tags.length}>
+          <ul className={styles.tagChips} aria-label={t('voice.spokenTags')}>
+            {tags.map((tag) => (
+              <li key={tag} className={styles.tagChip}>
+                <code>&lt;{tag}&gt;</code>
+                <button
+                  type="button"
+                  className={styles.tagChipRemove}
+                  aria-label={t('voice.spokenTagsRemove', { tag })}
+                  title={t('voice.spokenTagsRemove', { tag })}
+                  onClick={() => remove(tag)}
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </CollapsibleTagList>
       </>)}
 
       {confirmingClear && (

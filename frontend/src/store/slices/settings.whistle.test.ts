@@ -28,6 +28,23 @@ describe('custom spoken TTS tags', () => {
   })
 })
 
+describe('ignored TTS tags', () => {
+  test('defaults to no ignored tags', () => {
+    expect(store().voiceSettings.ttsIgnoredTags).toEqual([])
+  })
+
+  test('stores normalized, de-duplicated names and leaves other voice settings alone', () => {
+    const app = store()
+    app.setVoiceSettings({ ttsIgnoredTags: ['[[Internal_States]]', 'internal_states', 'state:world', 'not valid'] })
+    expect(app.voiceSettings.ttsIgnoredTags).toEqual(['internal_states', 'state'])
+    expect(app.voiceSettings.speechDetectionRules.quoted).toBe('speech')
+    app.setVoiceSettings({ ttsSpeed: 1.5 })
+    expect(app.voiceSettings.ttsIgnoredTags).toEqual(['internal_states', 'state'])
+    app.setVoiceSettings({ ttsIgnoredTags: [] })
+    expect(app.voiceSettings.ttsIgnoredTags).toEqual([])
+  })
+})
+
 describe('Whistle voice preferences', () => {
   test('selects automatic detection when the previous provider language is unsupported', () => {
     const app = store()

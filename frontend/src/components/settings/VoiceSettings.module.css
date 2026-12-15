@@ -158,7 +158,7 @@
   color: var(--lumiverse-primary);
 }
 
-/* ── Custom spoken tags ────────────────────────────────────────────── */
+/* ── Tag lists (spoken and ignored TTS tags) ─────────────────────── */
 
 .tagInputRow {
   display: flex;
@@ -265,6 +265,94 @@
 .tagChipRemove:focus-visible {
   outline: 2px solid var(--lumiverse-primary);
   outline-offset: 1px;
+}
+
+/* Long chip lists collapse like Display › Collapse long messages. */
+.tagListViewport {
+  position: relative;
+}
+
+.tagListViewportCollapsed {
+  overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 40px), rgba(0, 0, 0, 0.35) calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 40px), rgba(0, 0, 0, 0.35) calc(100% - 14px), transparent 100%);
+}
+
+.tagListToggle {
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  margin: -4px auto 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--lumiverse-text-dim);
+  cursor: pointer;
+  font: inherit;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+}
+
+.tagListToggleExpanded {
+  margin-top: 0;
+}
+
+.tagListTogglePill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 2px 3px 2px 9px;
+  border: 1px solid var(--lumiverse-border);
+  border-radius: 9px;
+  background: var(--lumiverse-fill-heavy);
+  transition:
+    transform var(--lumiverse-transition-fast),
+    border-color var(--lumiverse-transition-fast),
+    color var(--lumiverse-transition-fast);
+}
+
+.tagListToggleIconFrame {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  transition: background var(--lumiverse-transition-fast);
+}
+
+.tagListToggleIcon {
+  flex: none;
+  transition: transform var(--lumiverse-transition-fast);
+}
+
+.tagListToggleExpanded .tagListToggleIcon {
+  transform: rotate(180deg);
+}
+
+.tagListToggle:hover .tagListTogglePill {
+  border-color: var(--lumiverse-border-hover);
+  color: var(--lumiverse-text);
+}
+
+.tagListToggle:hover .tagListToggleIconFrame {
+  background: var(--lumiverse-fill-subtle);
+}
+
+.tagListToggle:focus-visible {
+  outline: none;
+}
+
+.tagListToggle:focus-visible .tagListTogglePill {
+  outline: 2px solid var(--lumiverse-primary);
+  outline-offset: 1px;
+}
+
+.tagListToggle:active .tagListTogglePill {
+  transform: scale(0.98);
 }
 
 /* ── Subsection title ──────────────────────────────────────────────── */

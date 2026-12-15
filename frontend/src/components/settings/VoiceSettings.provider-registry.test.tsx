@@ -114,6 +114,7 @@ mock.module('lucide-react', () => ({
   Check: () => createElement('span'),
   Copy: () => createElement('span'),
   Trash2: () => createElement('span'),
+  ChevronDown: () => createElement('span'),
 }))
 mock.module('@/components/shared/ConfirmationModal', () => ({
   default: () => null,

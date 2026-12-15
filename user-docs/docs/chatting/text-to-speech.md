@@ -179,6 +179,12 @@ Under **Settings → Voice & Speech → Text-to-Speech**, add the tag names your
 
 Tag wrappers are removed before the usual Speech Detection rules are applied. Unlisted custom blocks, including blocks with modifiers, are skipped as metadata. Nested metadata is still skipped unless its own tag is listed. **Copy all** saves the list to the clipboard so you can paste it back later.
 
+### Ignored tags
+
+Add tag names under **Ignored tags** to keep whole blocks out of TTS, contents included. This is useful for trackers and status blocks that presets write in square brackets. Each name matches `[[name]]…[[/name]]`, `[name]…[/name]` and `<name>…</name>`, plus every modifier, so `state` also covers `[[state:world]]`. Nested blocks go with their parent, so adding `internal_states` drops an entire `[[internal_states]]` tracker. If a reply cuts off before the closing tag, everything after the opening tag is skipped. An ignored name takes priority over spoken tags and built-in formatting tags. HTML comments such as `<!-- GFX_START -->` are always skipped.
+
+Long tag lists collapse after a few rows. Use **Show all** to see the whole list.
+
 ---
 
 ## Tips
