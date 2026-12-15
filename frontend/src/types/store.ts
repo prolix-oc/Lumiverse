@@ -1905,6 +1905,11 @@ export interface VoiceSettings {
    */
   ttsProseTags?: string[]
   /**
+   * Tag names whose blocks TTS never reads, contents included, in `[[tag]]`,
+   * `[tag]` or `<tag>` form. Optional because settings saved before it existed lack it.
+   */
+  ttsIgnoredTags?: string[]
+  /**
    * Default narrator voice for narration/thought segments (asterisked and any
    * undecorated text classified as narration). When null, narration falls
    * back to the speech voice — useful for users who don't want a separate

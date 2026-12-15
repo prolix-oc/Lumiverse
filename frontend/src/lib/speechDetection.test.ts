@@ -3,6 +3,8 @@ import type { SpeechDetectionRules } from '@/types/store'
 import {
   getSpokenText,
   isBuiltInTtsProseTag,
+  normalizeTtsIgnoredTagName,
+  normalizeTtsIgnoredTags,
   normalizeTtsProseTags,
   normalizeTtsTagName,
   parseSegments,
@@ -227,5 +229,92 @@ describe('Fish Audio directions and parsing', () => {
     expect(sanitizeForTts('[warm] <whisper>Visible words.</whisper>', { stripFishDirections: true })).toBe('Visible words.')
     expect(sanitizeForTts('[warm] Visible words.', { fishModel: 's2-pro', stripFishDirections: true })).toBe('[warm] Visible words.')
     expect(sanitizeForTts('Visible [ordinary annotation].')).toBe('Visible [ordinary annotation].')
+  })
+})
+
+describe('user-ignored TTS tags', () => {
+  // The reported preset output: a bracket tracker wrapped in HTML comments.
+  const tracker = [
+    'She sighs. "Fine, I\'ll wait."',
+    '[[internal_states]]',
+    '<!-- GFX_START -->',
+    '[[state:world]]',
+    '  [[ct]]2[[/ct]]',
+    '  [[loc]]Home — Primary Bedroom[[/loc]]',
+    '  [[time]]05:52 PM[[/time]]',
+    '  [[room]][House, single-story] Entry Hall (6x4) &gt; Living Room (14x10, couch/window W)[[/room]]',
+    '  [[user_pos]]Primary Bedroom, standing near foot of shared bed[[/user_pos]]',
+    '  [[pacing]]FLOW[[/pacing]]',
+    '[[/state:world]]',
+    '<!-- GFX_END -->',
+    '[[/internal_states]]',
+    'The rain keeps falling.',
+  ].join('\n')
+
+  test('without the setting, bracket tags are read as text', () => {
+    expect(sanitizeForTts(tracker)).toContain('Home — Primary Bedroom')
+  })
+
+  test('listing the outer tag skips the whole tracker, nested tags and comments included', () => {
+    expect(sanitizeForTts(tracker, { ignoredTags: ['internal_states'] }))
+      .toBe('She sighs. "Fine, I\'ll wait." The rain keeps falling.')
+  })
+
+  test('listing an inner tag skips that block only; a base name covers its modifiers', () => {
+    const out = sanitizeForTts(tracker, { ignoredTags: ['STATE'] })
+    expect(out).not.toContain('Primary Bedroom')
+    expect(out).toContain('[[internal_states]]')
+    expect(sanitizeForTts('a [[loc]]x[[/loc]] [[time]]y[[/time]] b', { ignoredTags: ['loc'] })).toBe('a [[time]]y[[/time]] b')
+  })
+
+  test('the segmenter never sees ignored contents, even quotes and asterisks inside them', () => {
+    const text = '"Hi." [[note]]*sighs* "not spoken"[[/note]] Narration.'
+    const cleaned = sanitizeForTts(text, { ignoredTags: ['note'] })
+    expect(parseSegments(cleaned, rules)).toEqual([
+      { text: 'Hi.', type: 'quoted', action: 'speech' },
+      { text: 'Narration.', type: 'undecorated', action: 'narration' },
+    ])
+  })
+
+  test.each([
+    ['double brackets', 'a [[ooc]]x[[/ooc]] b'],
+    ['single brackets', 'a [ooc]x[/ooc] b'],
+    ['angle brackets', 'a <ooc>x</ooc> b'],
+    ['modifiers', 'a [[ooc:aside]]x[[/ooc:aside]] b'],
+    ['HTML attributes', 'a <ooc class="x">x</ooc> b'],
+    ['closer with the base name only', 'a [OOC:aside]x[/ooc] b'],
+    ['inner spaces', 'a [[ ooc ]]x[[ / ooc ]] b'],
+    ['same-name nesting', 'a [[ooc]]1[[ooc]]2[[/ooc]]3[[/ooc]] b'],
+    ['multi-line contents', 'a [ooc]\nline one\nline two\n[/ooc] b'],
+  ])('%s are skipped with their contents', (_label, text) => {
+    expect(sanitizeForTts(text, { ignoredTags: ['ooc'] })).toBe('a b')
+  })
+
+  test('an ignored name wins over a prose tag that is normally read aloud', () => {
+    expect(sanitizeForTts('a <span>hidden</span> b <p>kept</p>', { ignoredTags: ['span'] })).toBe('a b kept')
+  })
+
+  test('only whole names match, and other bracket text is left alone', () => {
+    const text = 'a [statement] [[stats]]1[[/stats]] [state of mind] [link](https://x.test) b'
+    expect(sanitizeForTts(text, { ignoredTags: ['state', 'stat'] }))
+      .toBe('a [statement] [[stats]]1[[/stats]] [state of mind] link b')
+  })
+
+  test('an unclosed block (a cut-off reply) drops the rest; a stray closer drops only itself', () => {
+    expect(sanitizeForTts('Spoken. [[internal_states]] [[loc]]Home', { ignoredTags: ['internal_states'] })).toBe('Spoken.')
+    expect(sanitizeForTts('Spoken. [[/internal_states]] More.', { ignoredTags: ['internal_states'] })).toBe('Spoken. More.')
+  })
+
+  test('HTML comments are skipped whether or not any tags are listed', () => {
+    expect(sanitizeForTts('a <!-- GFX_START --> b <!-- GFX_END --> c')).toBe('a b c')
+  })
+
+  test('normalizes names typed in any delimiter style', () => {
+    expect(['[[Internal_States]]', '[/ooc]', '</loc>', 'state:world', ' <ct> ', '<ooc/>'].map(normalizeTtsIgnoredTagName))
+      .toEqual(['internal_states', 'ooc', 'loc', 'state', 'ct', 'ooc'])
+    expect(['', '1st', 'not valid', '[[]]', '[state', 'state>', 'https://example.test', '<denim:bad/tone>', 'state:world/foo']
+      .map(normalizeTtsIgnoredTagName)).toEqual([null, null, null, null, null, null, null, null, null])
+    expect(normalizeTtsIgnoredTags(['OOC', '[ooc]', 'bad name', 7, 'loc'])).toEqual(['ooc', 'loc'])
+    expect(normalizeTtsIgnoredTags(undefined)).toEqual([])
   })
 })

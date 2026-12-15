@@ -162,6 +162,16 @@ describe('message TTS button with default connection', () => {
       .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
   })
 
+  test('ignored tags are never read and settings saved before the field existed still work', () => {
+    const messageContent = '"Hello there." [[internal_states]][[loc]]Home[[/loc]][[/internal_states]]'
+    useStore.setState({ voiceSettings: { ...settings, ttsIgnoredTags: undefined } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }).map((item) => item.text).join(' '))
+      .toContain('Home')
+    useStore.setState({ voiceSettings: { ...settings, ttsIgnoredTags: ['Internal_States'] } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }))
+      .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
+  })
+
   test('plain TTS strips cues while keeping the rest of the message', () => {
     expect(planMessagePlayback({
       messageName: 'Alice', messageIsUser: false,

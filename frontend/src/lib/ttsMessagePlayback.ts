@@ -18,7 +18,7 @@ import { useStore } from '@/store'
 import { ttsApi } from '@/api/tts'
 import { audioApi } from '@/api/audio'
 import { markFreshlyAttached } from '@/lib/ttsPersistence'
-import { normalizeTtsProseTags, sanitizeForTts, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
+import { normalizeTtsIgnoredTags, normalizeTtsProseTags, sanitizeForTts, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
 import { synthesizeTtsSegments, shouldUseStreamingEndpoint, type SynthesizedTtsSegment } from '@/lib/ttsSynthesis'
 import {
   resolveMessageVoices,
@@ -78,8 +78,10 @@ export function planMessagePlayback(args: {
   const fishModels = [speechOptions.fishModel, narrationOptions.fishModel]
   // Persisted settings can predate the field or arrive from another client.
   const proseTags = normalizeTtsProseTags(voiceSettings.ttsProseTags)
+  const ignoredTags = normalizeTtsIgnoredTags(voiceSettings.ttsIgnoredTags)
   const textOptions: TtsTextOptions = {
     proseTags,
+    ignoredTags,
     preserveAudioCues: speechOptions.preserveAudioCues || narrationOptions.preserveAudioCues,
     fishModel: fishModels.includes('drama-3-preview') ? 'drama-3-preview' : fishModels.find((model) => model && model !== 's1') || fishModels.find(Boolean),
   }
@@ -97,7 +99,7 @@ export function planMessagePlayback(args: {
     const voice = seg.action === 'narration' ? voices.narration : voices.speech
     if (!voice) continue
     const options = seg.action === 'narration' ? narrationOptions : speechOptions
-    const text = sanitizeForTts(seg.text, { ...options, proseTags, stripFishDirections: !!textOptions.fishModel })
+    const text = sanitizeForTts(seg.text, { ...options, proseTags, ignoredTags, stripFishDirections: !!textOptions.fishModel })
     if (!text) continue
     const last = resolved[resolved.length - 1]
     if (last && voiceCoalesceKey(last.voice) === voiceCoalesceKey(voice)) {

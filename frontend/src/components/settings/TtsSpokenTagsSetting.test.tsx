@@ -51,7 +51,8 @@ mock.module('./VoiceSettings.module.css', () => ({
 
 // react-dom picks its input-event strategy at load time, so load it after the DOM exists.
 const { createRoot } = await import('react-dom/client')
-const { default: TtsSpokenTagsSetting, parseTtsSpokenTagDraft, COPY_FEEDBACK_MS } = await import('./TtsSpokenTagsSetting')
+const { default: TtsSpokenTagsSetting, parseTtsSpokenTagDraft } = await import('./TtsSpokenTagsSetting')
+const { COPY_FEEDBACK_MS } = await import('./TtsTagListSetting')
 
 let root: Root | null = null
 let host: HTMLDivElement | null = null
