@@ -109,11 +109,14 @@ import {
   detectExpression,
   detectMultiCharacterExpressions,
   getExpressionDetectionSettings,
-  identifyVisibleExpressionCharacters,
   resolveDetectedExpressionLabel,
   type ExpressionDetectionSettings,
 } from "./expression-detection.service";
-import { selectDecisionExpressions, type ExpressionDecisionTarget } from "./expression-decisions.service";
+import {
+  selectDecisionExpressions,
+  selectVisibleDecisionCharacters,
+  type ExpressionDecisionTarget,
+} from "./expression-decisions.service";
 import { getGalleryCaptions } from "./character-gallery.service";
 import {
   hasExpressions,
@@ -4788,14 +4791,13 @@ async function fireDecisionExpressionDetection(
       && activeSettings.decisionConnectionProfileId === connectionId;
   };
 
+  const decisionInput = {
+    userId, connectionId, recentMessages, signal, maxInputTokens: settings.decisionMaxInputTokens ?? 16_384,
+  };
   if (groups) {
     const names = Object.keys(groups).filter((name) => name !== "_default" && Object.keys(groups[name] ?? {}).length > 0);
     const visible = names.length > 0
-      ? await identifyVisibleExpressionCharacters({
-        userId, chatId, characterId, recentMessages, characterNames: names,
-        connectionId: settings.connectionProfileId, modelOverride: settings.model,
-        signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
-      }, rawGenerate)
+      ? await selectVisibleDecisionCharacters({ ...decisionInput, characterNames: names })
       : Object.keys(groups._default ?? {}).length > 0 ? ["_default"] : null;
     if (!visible || !stillCurrent()) return;
     if (!visible.length) {
@@ -4809,9 +4811,7 @@ async function fireDecisionExpressionDetection(
       previous: chat.metadata?.multi_character_expressions?.[name],
     }));
     const selections = await selectDecisionExpressions({
-      userId, connectionId, recentMessages, targets, signal,
-      maxInputTokens: settings.decisionMaxInputTokens ?? 16_384,
-      captions: getGalleryCaptions(userId, characterId),
+      ...decisionInput, targets, captions: getGalleryCaptions(userId, characterId),
     });
     if (!stillCurrent()) return;
     const currentGroups = getExpressionGroups(userId, characterId);
@@ -4834,7 +4834,7 @@ async function fireDecisionExpressionDetection(
       ? { label: previousLabel, imageId: config.mappings[previousLabel]! }
       : undefined;
   const [sprite] = await selectDecisionExpressions({
-    userId, connectionId, recentMessages, signal, maxInputTokens: settings.decisionMaxInputTokens ?? 16_384,
+    ...decisionInput,
     targets: [{ name: lifecycle.characterName, mappings: config.mappings, previous, defaultLabel: config.defaultExpression }],
     captions: getGalleryCaptions(userId, characterId),
   });

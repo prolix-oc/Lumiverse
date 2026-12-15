@@ -23,14 +23,17 @@ export interface ExpressionDecisionTarget {
   defaultLabel?: string;
 }
 
-interface SelectionInput {
+interface ExpressionDecisionInput {
   userId: string;
   connectionId: string;
   maxInputTokens: number;
   recentMessages: LlmMessage[];
+  signal: AbortSignal;
+}
+
+interface SelectionInput extends ExpressionDecisionInput {
   targets: ExpressionDecisionTarget[];
   captions?: ReadonlyMap<string, string>;
-  signal: AbortSignal;
 }
 
 interface Candidate extends ExpressionImage {
@@ -112,6 +115,89 @@ const isInputLimit = (error: unknown): boolean =>
       /max_tokens_exceeded|context.{0,30}(exceed|limit|length|long)|token limit|too many (input )?tokens|too many (choice )?(questions|options)/i
         .test(`${error.code ?? ""} ${error.detail ?? error.message}`)));
 
+function expressionSceneState(recentMessages: LlmMessage[]) {
+  const latest = recentMessages.at(-1);
+  return {
+    latest_assistant_message: latest?.role === "assistant" && typeof latest.content === "string" ? latest.content : "",
+    previous_messages: recentMessages.slice(0, -1).flatMap(({ role, content }) =>
+      typeof content === "string" ? [{ role, text: content }] : []),
+  };
+}
+
+function estimateDecisionTokens(request: DecisionEvaluationInput): number {
+  return 256 + Math.ceil(Buffer.byteLength(JSON.stringify(request)) / 3);
+}
+
+function packQuestions<T>(questions: T[], fits: (batch: T[]) => boolean): T[][] {
+  const batches: T[][] = [];
+  let batch: T[] = [];
+  for (const question of questions) {
+    if (batch.length && !fits([...batch, question])) {
+      batches.push(batch);
+      batch = [];
+    }
+    batch.push(question);
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+/** A failed or incomplete batch must preserve the existing cast. */
+export async function selectVisibleDecisionCharacters(
+  input: ExpressionDecisionInput & { characterNames: string[] },
+  evaluate = evaluateDecisionAnswers,
+): Promise<string[] | null> {
+  const { userId, connectionId, recentMessages, characterNames } = input;
+  if (!characterNames.length) return [];
+  const state = expressionSceneState(recentMessages);
+  if (!state.latest_assistant_message.trim()) return null;
+
+  const signal = AbortSignal.any([input.signal, AbortSignal.timeout(15_000)]);
+  const tokenBudget = Math.floor(input.maxInputTokens * 0.8);
+  const questions = characterNames.map((name, index) => {
+    const character = JSON.stringify(name.trim().slice(0, 160));
+    const question: DecisionQuestion = {
+      type: "choice",
+      instructions: `Is ${character} visibly present in the scene at the end of the latest reply? Include characters who are still visible while silent or idle. Use earlier text only to resolve references or a continuing scene.`,
+      criteria: {
+        visible: `${character} is visibly present at the end of the latest scene, even if they are quiet or idle.`,
+        not_visible: `${character} is not visible in the final scene, including someone who already left, is only mentioned, is remembered, or is only heard from offscreen.`,
+        unclear: "The reply leaves this character's visibility uncertain.",
+      },
+    };
+    return { id: `presence_${index + 1}`, name, question };
+  });
+  const requestFor = (batch: typeof questions): DecisionEvaluationInput => ({
+    connection_id: connectionId,
+    state,
+    questions: Object.fromEntries(batch.map(({ id, question }) => [id, question])),
+  });
+  const fits = (batch: typeof questions): boolean =>
+    batch.length <= MAX_BATCH_QUESTIONS && estimateDecisionTokens(requestFor(batch)) <= tokenBudget;
+  while (state.previous_messages.length &&
+    (Buffer.byteLength(JSON.stringify(state.previous_messages)) > tokenBudget * 0.75 ||
+      questions.some((question) => !fits([question])))) {
+    state.previous_messages.shift();
+  }
+
+  const visible: string[] = [];
+  for (const batch of packQuestions(questions, fits)) {
+    if (signal.aborted || !fits(batch)) return null;
+    try {
+      const { result, issues } = await evaluate(userId, requestFor(batch), signal);
+      if (signal.aborted || issues.length) return null;
+      for (const { id, name } of batch) {
+        const answer = result.answers[id];
+        if (answer?.type !== "choice") return null;
+        if (answer.choice === "visible") visible.push(name);
+      }
+    } catch {
+      return null;
+    }
+  }
+  return visible;
+}
+
 /** Select against text descriptors and resolve only to sprites from the originating card. */
 export async function selectDecisionExpressions(
   input: SelectionInput,
@@ -120,13 +206,8 @@ export async function selectDecisionExpressions(
   const { userId, connectionId, recentMessages, targets, captions } = input;
   const signal = AbortSignal.any([input.signal, AbortSignal.timeout(20_000)]);
   const tokenBudget = Math.floor(input.maxInputTokens * 0.8);
-  const latest = recentMessages.at(-1);
-  const scene = latest?.role === "assistant" && typeof latest.content === "string" ? latest.content : "";
-  const state = {
-    latest_assistant_message: scene,
-    previous_messages: recentMessages.slice(0, -1).flatMap(({ role, content }) =>
-      typeof content === "string" ? [{ role, text: content }] : []),
-  };
+  const state = expressionSceneState(recentMessages);
+  const scene = state.latest_assistant_message;
   let requests = 0;
   function requestFor(questions: Question[], withoutHistory = false): DecisionEvaluationInput {
     const currentSprites = Object.fromEntries(questions.flatMap(({ currentSprite }) => currentSprite
@@ -145,21 +226,7 @@ export async function selectDecisionExpressions(
   const fits = (questions: Question[]): boolean =>
     questions.length <= MAX_BATCH_QUESTIONS &&
     questions.reduce((count, question) => count + question.candidates.length + 1, 0) <= MAX_BATCH_OPTIONS &&
-    256 + Math.ceil(Buffer.byteLength(JSON.stringify(requestFor(questions))) / 3) <= tokenBudget;
-
-  function pack(questions: Question[]): Question[][] {
-    const batches: Question[][] = [];
-    let batch: Question[] = [];
-    for (const question of questions) {
-      if (batch.length && !fits([...batch, question])) {
-        batches.push(batch);
-        batch = [];
-      }
-      batch.push(question);
-    }
-    if (batch.length) batches.push(batch);
-    return batches;
-  }
+    estimateDecisionTokens(requestFor(questions)) <= tokenBudget;
 
   // Older turns only resolve references. Reserve most of the budget for the latest scene and options.
   while (state.previous_messages.length &&
@@ -230,7 +297,7 @@ export async function selectDecisionExpressions(
         .toSorted((left, right) => Buffer.byteLength(right.description) - Buffer.byteLength(left.description)).slice(0, 2));
       if (rounds.reduce((count, round) => count + round.candidates.length, 0) === ranked.length
         && largestFinalists.length <= MAX_SPRITES && fits([{ ...question, candidates: largestFinalists }])
-        && pack([...firstRound, ...[...tournament.values()].flat(), ...rounds]).length < MAX_REQUESTS - 1) {
+        && packQuestions([...firstRound, ...[...tournament.values()].flat(), ...rounds], fits).length < MAX_REQUESTS - 1) {
         tournament.set(index, rounds);
         continue;
       }
@@ -282,7 +349,7 @@ export async function selectDecisionExpressions(
       }
     }
 
-    for (const batch of pack(questions)) {
+    for (const batch of packQuestions(questions, fits)) {
       await dispatch(batch);
     }
     return winners;

@@ -184,13 +184,8 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   }, [detection.connectionProfileId])
 
   useEffect(() => {
-    if (!detection.connectionProfileId) {
-      setExprModels([])
-      setExprModelLabels({})
-      return
-    }
-    fetchExprModels()
-  }, [fetchExprModels, detection.connectionProfileId])
+    if (detection.selector !== 'decision') fetchExprModels()
+  }, [detection.selector, fetchExprModels])
 
   const saveDetection = useCallback((updated: DetectionSettings) => {
     setDetection(updated)
@@ -525,12 +520,10 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
           />
         </div>
       )}
-      {(grouped || detection.selector !== 'decision') && (
+      {detection.selector !== 'decision' && (
         <>
           <div className={styles.detectionField}>
-            <span className={styles.detectionFieldLabel}>
-              {t(detection.selector === 'decision' ? 'characterEditor.expressionEditor.presenceConnection' : 'characterEditor.expressionEditor.connectionProfile')}
-            </span>
+            <span className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.connectionProfile')}</span>
             <ConnectionSelect
               kind="llm"
               value={detection.connectionProfileId || ''}

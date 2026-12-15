@@ -104,7 +104,7 @@ Expression detection is controlled by the `expressionDetection` setting:
 
 In the character editor’s **Expressions** tab, choose **Automatic**, enable **Use Decision model to pick sprites**, and select a saved [Decision connection](../connections/decisions.md). The setting applies across your characters and uses the model saved on that connection.
 
-On a multi-character card, the sidecar LLM identifies everyone visible in the latest reply. The Decision model then chooses a sprite from each visible character’s own collection. For single-character cards, selection starts with the Decision model. The display keeps the current sprite or uses a default when the model has no suitable choice or the connection fails.
+On a multi-character card, the Decision model identifies who is visible at the end of the latest reply, then chooses a sprite from each of those characters’ collections using the same connection. If the visibility check fails, the current display stays in place. Single-character cards go straight to sprite selection. When the model has no suitable sprite choice, Lumiverse keeps the current sprite or uses the default.
 
 Decision selection reads expression labels and captions from the character’s Gallery. Use descriptive labels or captions such as “red apron, leaning forward, laughing” to distinguish similar sprites or numbered filenames. Large collections are narrowed before the final choice. Set **Decision input limit (tokens)** to the effective limit of your endpoint if it differs from the default of 16,384.
 
