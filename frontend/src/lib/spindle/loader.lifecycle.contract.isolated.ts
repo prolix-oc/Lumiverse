@@ -158,6 +158,7 @@ let tagRegistrations = 0
 let displayRegistrations = 0
 let widgetRegistrations = 0
 const loaderWsClient = {
+  connected: true,
   on(event: string, handler: (payload: unknown) => void) {
     const handlers = loaderWsHandlers.get(event) ?? new Set<(payload: unknown) => void>()
     handlers.add(handler)
@@ -674,6 +675,48 @@ function restoreGlobalProperty(key: string, descriptor: PropertyDescriptor | und
 }
 
 describe('startup queue and force-load lifecycle', () => {
+  test('sends an unsent setup request once after authentication and drops it on unload', async () => {
+    const manifest = placementManifest('startup-settings-reconnect')
+    const id = manifest.identifier
+    const source = `
+      export function setup(context) {
+        const request = { action: 'get-settings' };
+        context.sendToBackend(request);
+        request.action = 'changed-after-send';
+      }
+    `
+    const connect = (payload: unknown) => {
+      for (const handler of loaderWsHandlers.get('CONNECTED') ?? []) handler(payload)
+    }
+    const account = { userId: 'lifecycle-test-user' }
+
+    try {
+      loaderWsClient.connected = false
+      await loadPlacementBundle(id, manifest, source)
+      expect(loaderWsSends).toEqual([])
+
+      loaderWsClient.connected = true
+      connect({})
+      expect(loaderWsSends).toEqual([])
+      connect(account)
+      connect(account)
+      expect(loaderWsSends).toEqual([
+        { type: 'SPINDLE_BACKEND_MSG', extensionId: id, payload: { action: 'get-settings' } },
+      ])
+      await unloadFrontendExtension(id)
+
+      loaderWsClient.connected = false
+      await loadPlacementBundle(id, manifest, source)
+      await unloadFrontendExtension(id)
+      loaderWsClient.connected = true
+      connect(account)
+      expect(loaderWsSends).toHaveLength(1)
+    } finally {
+      loaderWsClient.connected = true
+      await unloadFrontendExtension(id)
+    }
+  })
+
   test('replays backend and process events queued during one active bootstrap exactly once', async () => {
     const queueId = 'startup-queue-generation-contract'
     const manifest = placementManifest(queueId)

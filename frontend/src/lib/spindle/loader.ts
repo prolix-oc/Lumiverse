@@ -101,6 +101,7 @@ import {
   type FrontendUIEventsHelper,
 } from './ui-events-helper'
 import { wsClient } from '@/ws/client'
+import { EventType } from '@/ws/events'
 import { spindleApi } from '@/api/spindle'
 import { charactersApi } from '@/api/characters'
 import * as chatsApiModule from '@/api/chats'
@@ -992,6 +993,13 @@ async function doLoadFrontendExtension(
     }
 
     const backendHandlers = new Set<(payload: unknown) => void>()
+    const pendingStartupBackendMessages: Array<{ type: string; extensionId: string; payload: unknown }> = []
+    let stopWaitingForBackend: (() => void) | undefined
+    const clearStartupBackendMessages = () => {
+      pendingStartupBackendMessages.length = 0
+      stopWaitingForBackend?.()
+      stopWaitingForBackend = undefined
+    }
     const macroCatalogHandlers = new Map<string, (payload: unknown) => void>()
     const pendingMacroCatalogCancellers = new Set<() => void>()
     const processHandlers = new Map<string, FrontendProcessHandler>()
@@ -2092,12 +2100,35 @@ async function doLoadFrontendExtension(
       frontendSessionId,
       sendToBackend(payload: unknown): void {
         assertFrontendActive()
-        // Send via WebSocket to the backend worker
-        wsClient.send({
-          type: 'SPINDLE_BACKEND_MSG',
-          extensionId,
-          payload,
-        })
+        const message = { type: 'SPINDLE_BACKEND_MSG', extensionId, payload }
+        if (loaded.setupComplete || wsClient.connected) {
+          wsClient.send(message)
+          return
+        }
+
+        // Setup can outlive the socket that triggered frontend hydration.
+        // Keep calls that never reached a socket until the next open.
+        if (pendingStartupBackendMessages.length >= MAX_PENDING_STARTUP_ITEMS) {
+          throw new Error('Too many pending Spindle startup messages')
+        }
+        pendingStartupBackendMessages.push(JSON.parse(JSON.stringify(message)))
+        if (!stopWaitingForBackend) {
+          const accountId = useStore.getState().user?.id
+          const timeout = setTimeout(clearStartupBackendMessages, FRONTEND_READY_TIMEOUT_MS)
+          const unsubscribe = wsClient.on(EventType.CONNECTED, (connection: { userId?: string }) => {
+            // The client also emits CONNECTED before server authentication.
+            if (!connection.userId) return
+            const messages = pendingStartupBackendMessages.splice(0)
+            clearStartupBackendMessages()
+            if (currentGeneration() && frontendLifecycleActive && connection.userId === accountId) {
+              for (const queued of messages) wsClient.send(queued)
+            }
+          })
+          stopWaitingForBackend = () => {
+            unsubscribe()
+            clearTimeout(timeout)
+          }
+        }
       },
       onBackendMessage(handler: (payload: unknown) => void): () => void {
         assertFrontendActive()
@@ -2366,6 +2397,7 @@ async function doLoadFrontendExtension(
         clearCharacterEditorSubscriptions()
         clearConnectionEditorSubscriptions()
         clearReadyTimeout(loaded)
+        clearStartupBackendMessages()
         for (const cancel of [...pendingMacroCatalogCancellers]) cancel()
         pendingMacroCatalogCancellers.clear()
         for (const cancel of [...pendingCorsProxyCancellers]) cancel()
