@@ -68,7 +68,10 @@ test("legacy Auto settings still select through the sidecar", async () => {
 test("the generation hook skips presence for a flat card and writes the selected sprite", async () => {
   const raw = spyOn(generation, "rawGenerate");
   const evaluate = spyOn(decisions, "evaluateDecisionAnswers").mockImplementation(async (_user, request) => {
-    expect(request.state).toMatchObject({ latest_assistant_message: "Mira laughed." });
+    expect(request.state).toMatchObject({
+      latest_assistant_message: "Mira laughed.",
+      current_sprites: { character_1: { label: "neutral", description: "neutral" } },
+    });
     expect(Object.keys(request.questions)).toEqual(["character_1"]);
     return pickFirst(request);
   });
@@ -80,12 +83,31 @@ test("the generation hook skips presence for a flat card and writes the selected
 
 test("one presence call feeds a single Decision batch and replaces the visible cast", async () => {
   groupedExpressions();
+  const scene = "Mira laughed while Rowan frowned sadly.";
+  getDb().query("UPDATE messages SET content = ?, swipes = ? WHERE id = ?").run(scene, JSON.stringify([scene]), messageId);
+  chats.mergeChatMetadata(user, chatId, {
+    multi_character_expressions: {
+      Mira: { label: "neutral", imageId: "neutral" },
+      Absent: { label: "neutral", imageId: "other-neutral" },
+    },
+  });
   const raw = spyOn(generation, "rawGenerate").mockResolvedValue({ content: '["Mira","Rowan"]', finish_reason: "stop" });
   const evaluate = spyOn(decisions, "evaluateDecisionAnswers").mockImplementation(async (_user, request) => {
     expect(raw).toHaveBeenCalledTimes(1);
+    expect(request.state).toEqual({
+      latest_assistant_message: scene,
+      previous_messages: [],
+      current_sprites: { character_1: { label: "neutral", description: "neutral" } },
+    });
     expect(request.questions).toMatchObject({
-      character_1: { instructions: expect.stringContaining('"Mira"') },
-      character_2: { instructions: expect.stringContaining('"Rowan"') },
+      character_1: {
+        instructions: expect.stringContaining('Choose one option for "Mira"'),
+        criteria: { sprite_1: "laughing", sprite_2: "neutral" },
+      },
+      character_2: {
+        instructions: expect.stringContaining('Choose one option for "Rowan"'),
+        criteria: { sprite_1: "sad", sprite_2: "happy" },
+      },
     });
     expect(Object.keys(request.questions)).toHaveLength(2);
     return pickFirst(request);

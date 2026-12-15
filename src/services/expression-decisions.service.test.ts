@@ -29,28 +29,65 @@ function model(select: (options: Record<string, unknown>) => string = (options) 
   });
 }
 
-test("batches a Choice per visible character and uses gallery captions as option descriptions", async () => {
+test("batches a Choice and current sprite context for each visible character", async () => {
   const evaluate = model();
   const selected = await selectDecisionExpressions({
     ...input,
     targets: [
-      { name: "Mira", mappings: { "001": "red-apron", neutral: "neutral" } },
-      { name: "Rowan", mappings: { worried: "rowan-worried", calm: "rowan-calm" } },
+      { name: "Mira", mappings: { "001": "red-apron", neutral: "neutral" }, previous: { label: "neutral", imageId: "neutral" } },
+      { name: "Rowan", mappings: { worried: "rowan-worried", calm: "rowan-calm" }, previous: { label: "calm", imageId: "rowan-calm" } },
     ],
-    captions: new Map([["red-apron", "Leaning forward and laughing in a red apron"]]),
+    captions: new Map([
+      ["red-apron", "Leaning forward and laughing in a red apron"],
+      ["neutral", "Standing with a relaxed face"],
+    ]),
   }, evaluate);
 
   expect(evaluate).toHaveBeenCalledTimes(1);
   const request = evaluate.mock.calls[0]![1];
+  expect(request.state).toMatchObject({
+    current_sprites: {
+      character_1: { label: "neutral", description: "neutral: Standing with a relaxed face" },
+      character_2: { label: "calm", description: "calm" },
+    },
+  });
   expect(request.questions).toMatchObject({
-    character_1: { instructions: expect.stringContaining('"Mira"'), criteria: {
-      sprite_1: expect.stringContaining("red apron"), sprite_2: "neutral",
+    character_1: { instructions: expect.stringContaining('Choose one option for "Mira"'), criteria: {
+      sprite_1: expect.stringContaining("red apron"), sprite_2: "neutral: Standing with a relaxed face",
     } },
-    character_2: { instructions: expect.stringContaining('"Rowan"'), criteria: {
+    character_2: { instructions: expect.stringContaining('Choose one option for "Rowan"'), criteria: {
       sprite_1: "worried", sprite_2: "calm",
     } },
   });
   expect(selected).toEqual([{ label: "001", imageId: "red-apron" }, { label: "worried", imageId: "rowan-worried" }]);
+});
+
+test("associates current sprites with the right question when names cannot distinguish targets", async () => {
+  const evaluate = model(() => "keep_current");
+  const targets = [
+    { name: "Mira", previous: { label: "sad", imageId: "mira-sad" } },
+    { name: "Mira", previous: { label: "calm", imageId: "other-calm" } },
+    { name: "character_1", previous: { label: "laughing", imageId: "other-laughing" } },
+    { previous: { label: "worried", imageId: "unnamed-worried" } },
+  ].map((target) => ({
+    ...target, mappings: { neutral: "neutral", [target.previous.label]: target.previous.imageId },
+  }));
+  const selections = await selectDecisionExpressions({ ...input, targets }, evaluate);
+  const request = evaluate.mock.calls[0]![1];
+  expect(request.state).toEqual({
+    latest_assistant_message: input.recentMessages[0]!.content,
+    previous_messages: [],
+    current_sprites: {
+      character_1: { label: "sad", description: "sad" },
+      character_2: { label: "calm", description: "calm" },
+      character_3: { label: "laughing", description: "laughing" },
+      character_4: { label: "worried", description: "worried" },
+    },
+  });
+  for (const [id, question] of Object.entries(request.questions)) {
+    expect(question.instructions).toContain(`current_sprites.${id}`);
+  }
+  expect(selections).toEqual(targets.map(({ previous }) => previous));
 });
 
 test("handles empty, single, and opaque packs without making a Decision request", async () => {
@@ -80,6 +117,11 @@ test("keeps the previous sprite for an abstention and preserves valid answers fr
       { mappings: { laugh: "e", grin: "f" } },
     ],
   }, evaluate);
+  expect(simulate.mock.calls[0]![1].state).toEqual({
+    latest_assistant_message: input.recentMessages[0]!.content,
+    previous_messages: [],
+    current_sprites: { character_1: { label: "sad", description: "sad" } },
+  });
   expect(selections).toEqual([
     { label: "sad", imageId: "b" }, { label: "neutral", imageId: "d" }, { label: "laugh", imageId: "e" },
   ]);
@@ -99,9 +141,17 @@ test("shortlists a match from the end of a dense pack in one call", async () => 
 test("ranks every described sprite in an affordable tournament and compares the finalists together", async () => {
   const mappings = Object.fromEntries(Array.from({ length: 600 }, (_, index) => [`violet_pose_${index}`, `id-${index}`]));
   const evaluate = model((options) => Object.keys(options).find((key) => options[key] === "violet pose 599") ?? Object.keys(options)[0]!);
-  const selections = await selectDecisionExpressions({ ...input, targets: [{ mappings }] }, evaluate);
+  const previous = { label: "violet_pose_350", imageId: "id-350" };
+  const selections = await selectDecisionExpressions({ ...input, targets: [{ mappings, previous }] }, evaluate);
   const requests = evaluate.mock.calls.map(([, request]) => request);
   expect(requests).toHaveLength(3);
+  for (const request of requests) {
+    expect(request.state).toEqual({
+      latest_assistant_message: input.recentMessages[0]!.content,
+      previous_messages: [],
+      current_sprites: { character_1: { label: previous.label, description: "violet pose 350" } },
+    });
+  }
   const firstRound = requests.slice(0, -1).flatMap((request) => Object.values(request.questions));
   expect(firstRound).toHaveLength(15);
   expect(firstRound.flatMap((question) => question.type === "choice" ? Object.keys(question.criteria).slice(0, -1) : [])).toHaveLength(600);
@@ -110,7 +160,7 @@ test("ranks every described sprite in an affordable tournament and compares the 
   expect(selections).toEqual([{ label: "violet_pose_599", imageId: "id-599" }]);
 });
 
-test("uses a smaller request on a provider context rejection", async () => {
+test("keeps the current sprite in a smaller request after a provider context rejection", async () => {
   const simulate = model();
   const mappings = Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`apron_${index}`, `id-${index}`]));
   const evaluate = mock(async (user: string, request: DecisionEvaluationInput) => {
@@ -120,7 +170,16 @@ test("uses a smaller request on a provider context rejection", async () => {
     }
     return simulate(user, request);
   });
-  const selections = await selectDecisionExpressions({ ...input, targets: [{ mappings }] }, evaluate);
+  const prior = { role: "user" as const, content: "Which apron did Mira put on?" };
+  const selections = await selectDecisionExpressions({
+    ...input, recentMessages: [prior, ...input.recentMessages],
+    targets: [{ mappings, previous: { label: "apron_70", imageId: "id-70" } }],
+  }, evaluate);
   expect(selections).toEqual([{ label: "apron_0", imageId: "id-0" }]);
   expect(evaluate).toHaveBeenCalledTimes(2);
+  const current_sprites = { character_1: { label: "apron_70", description: "apron 70" } };
+  expect(evaluate.mock.calls[0]![1].state).toMatchObject({
+    previous_messages: [{ role: prior.role, text: prior.content }], current_sprites,
+  });
+  expect(evaluate.mock.calls[1]![1].state).toMatchObject({ previous_messages: [], current_sprites });
 });
