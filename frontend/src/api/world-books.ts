@@ -1,4 +1,4 @@
-import { get, post, postBlob, put, patch, del, type RequestOptions } from './client'
+import { get, post, put, patch, del, type RequestOptions } from './client'
 import type { LorebookEntryToggle, LorebookSummary } from '../../../src/shared/lorebook-controls'
 import type {
   WorldBook, CreateWorldBookInput, UpdateWorldBookInput,
@@ -10,7 +10,7 @@ import type {
   RenameWorldBookFolderResponse, DeleteWorldBookFolderResponse,
   WorldBookEntryFolderActionInput, WorldBookEntryOrganizationSummary,
 } from '@/types/api'
-import { triggerBlobDownload } from '@/lib/downloads'
+import { triggerBlobDownload, triggerUrlDownload } from '@/lib/downloads'
 
 export type WorldBookExportFormat = 'lumiverse' | 'character_book' | 'sillytavern'
 
@@ -182,8 +182,11 @@ export const worldBooksApi = {
     return post<{ updated: number }>('/world-books/bulk-move-folder', { ids, folder })
   },
 
-  bulkExport(ids: string[], format: WorldBookExportFormat = 'lumiverse') {
-    return postBlob('/world-books/bulk-export', { ids, format })
+  async downloadWorldBookArchive(ids: string[], format: WorldBookExportFormat) {
+    const prepared = await post<{ archiveUrl: string; filename: string }>(
+      '/world-books/bulk-export/prepare', { ids, format },
+    )
+    await triggerUrlDownload(prepared.archiveUrl, prepared.filename)
   },
 
   async downloadWorldBook(bookId: string, bookName: string, format: WorldBookExportFormat = 'lumiverse') {

@@ -1,4 +1,6 @@
 import { Hono, type Context } from "hono";
+import { Readable } from "node:stream";
+import { appendZipEntry, preparedZipDownloads, streamZip, zipDownloadResponse } from "../utils/zip-download";
 import { HistoryReadError, readChatHistory } from "../services/chat-history.service";
 import type { HistoryRequest } from "../db/chat-history-search";
 import type { ChatHistoryScope } from "../shared/chat-history-search";
@@ -587,6 +589,57 @@ app.delete("/:id", async (c) => {
   const deleted = await svc.deleteChatAsync(userId, c.req.param("id"));
   if (!deleted) return c.json({ error: "Not found" }, 404);
   return c.json({ success: true });
+});
+
+const chatExports = preparedZipDownloads<Array<{ id: string; name: string }>>("/api/v1/chats/bulk-export");
+
+function chatArchiveName(value: string, fallback: string): string {
+  return value.trim().replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").slice(0, 96).replace(/[. ]+$/g, "").toWellFormed() || fallback;
+}
+
+app.post("/bulk-export/prepare", async (c) => {
+  const userId = c.get("userId");
+  const body = await c.req.json<{ name?: unknown; chats?: unknown }>().catch(() => null);
+  if (!Array.isArray(body?.chats) || body.chats.length === 0 || !body.chats.every(chat =>
+    chat && typeof chat.id === "string" && typeof chat.name === "string"
+  )) return c.json({ error: "Select at least one chat to export" }, 400);
+
+  const selection = new Map<string, { id: string; name: string }>();
+  const usedNames = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+  for (const chat of body.chats as Array<{ id: string; name: string }>) {
+    if (selection.has(chat.id) || !svc.getChat(userId, chat.id)) continue;
+    const base = chatArchiveName(chat.name, "chat");
+    let name = `${base}.json`;
+    let suffix = nextSuffix.get(base) ?? 2;
+    while (usedNames.has(name)) name = `${base}-${suffix++}.json`;
+    nextSuffix.set(base, suffix);
+    usedNames.add(name);
+    selection.set(chat.id, { id: chat.id, name });
+  }
+  const filename = `${chatArchiveName(typeof body.name === "string" ? body.name : "", "chats")}-chats.zip`;
+  if (!selection.size) return c.json({ error: "No selected chats could be exported" }, 404);
+  return c.json({
+    ...chatExports.prepare(userId, filename, [...selection.values()]),
+    count: selection.size,
+  });
+});
+
+app.get("/bulk-export/:downloadId", (c) => {
+  const userId = c.get("userId");
+  const head = c.req.raw.method === "HEAD";
+  const prepared = chatExports.get(userId, c.req.param("downloadId"), !head);
+  if (!prepared) return c.json({ error: "Export session not found. Prepare the export again." }, 404);
+  const stream = head ? null : streamZip(async (archive, signal) => {
+    for (const { id, name } of prepared.input) {
+      signal.throwIfAborted();
+      const chat = svc.getChat(userId, id);
+      if (!chat) continue;
+      const source = Readable.from(svc.streamChatJson(userId, chat, signal), { objectMode: false });
+      await appendZipEntry(archive, source, { name }, signal);
+    }
+  }, { signal: c.req.raw.signal });
+  return zipDownloadResponse(stream, prepared.filename);
 });
 
 app.get("/:id/export", (c) => {

@@ -1,9 +1,13 @@
 import { Hono } from "hono";
 import * as svc from "../services/theme-assets.service";
+import { buildThemeArchiveManifest, normalizeThemePack, type ThemePack } from "../utils/theme-pack";
+import { appendZipEntry, appendZipFile, preparedZipDownloads, streamZip, zipDownloadResponse } from "../utils/zip-download";
 
 const app = new Hono();
 
 const MAX_THEME_ASSET_UPLOAD_BYTES = 50 * 1024 * 1024;
+const themeExports = preparedZipDownloads<ThemePack>("/api/v1/theme-assets/export");
+const COMPRESSED_THEME_MIMES = new Set(["image/apng", "image/avif", "image/gif", "image/jpeg", "image/png", "image/webp", "font/woff", "font/woff2"]);
 
 function parseTags(raw: FormDataEntryValue | null): string[] {
   if (typeof raw !== "string" || !raw.trim()) return [];
@@ -93,6 +97,56 @@ app.get("/bundles/:bundleId/*", async (c) => {
   } catch (err: any) {
     return c.json({ error: err.message || "Invalid asset slug" }, 400);
   }
+});
+
+app.post("/export/prepare", async (c) => {
+  const body = await c.req.json<ThemePack>().catch(() => null);
+  const normalized = body?.format === 2 ? normalizeThemePack({ ...body, assets: [] }) : null;
+  if (!body || !normalized?.components || Array.isArray(normalized.components)) return c.json({ error: "Invalid theme pack" }, 400);
+  // Use the authored text in the export. Import normalization has its own field limits.
+  const draft = {
+    ...normalized,
+    name: body.name,
+    author: typeof body.author === "string" ? body.author : "",
+    description: typeof body.description === "string" ? body.description : "",
+    globalCSS: body.globalCSS,
+  };
+  const filename = (draft.name.toLowerCase().replace(/\s+/g, "-").replace(/[\\/:*?"<>|\x00-\x1F\x7F]/g, "_") || "theme") + ".lumitheme";
+  return c.json(themeExports.prepare(c.get("userId"), filename, draft));
+});
+
+app.get("/export/:downloadId", async (c) => {
+  const userId = c.get("userId");
+  const head = c.req.raw.method === "HEAD";
+  const prepared = themeExports.get(userId, c.req.param("downloadId"), !head);
+  if (!prepared) return c.json({ error: "Export session not found. Prepare the export again." }, 404);
+  if (head) return zipDownloadResponse(null, prepared.filename);
+  const draft = prepared.input;
+  const assets = svc.listThemeAssets(userId, draft.bundleId);
+  const sources: svc.StoredAssetContent[] = [];
+  for (const asset of assets) {
+    c.req.raw.signal.throwIfAborted();
+    const content = await svc.getThemeAssetContentById(userId, asset.id);
+    if (!content) return c.json({ error: "A theme asset was removed during export. Try exporting again." }, 409);
+    sources.push(content);
+  }
+  const manifest = buildThemeArchiveManifest(draft, sources.map(({ asset }) => ({
+    slug: asset.slug,
+    originalFilename: asset.original_filename,
+    mimeType: asset.mime_type,
+    tags: asset.tags,
+    metadata: asset.metadata,
+  })));
+  const stream = streamZip(async (archive, signal) => {
+    for (const [index, entry] of manifest.assets.entries()) {
+      signal.throwIfAborted();
+      if (!await appendZipFile(archive, sources[index].filepath, {
+        name: entry.archivePath, store: COMPRESSED_THEME_MIMES.has(entry.mimeType),
+      }, signal)) throw new Error("A theme asset was removed during export. Try exporting again.");
+    }
+    await appendZipEntry(archive, JSON.stringify(manifest, null, 2), { name: "theme.json" }, signal);
+  }, { signal: c.req.raw.signal });
+  return zipDownloadResponse(stream, prepared.filename);
 });
 
 app.get("/:id", (c) => {

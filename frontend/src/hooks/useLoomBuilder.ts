@@ -596,7 +596,7 @@ export function useLoomBuilder() {
     if (ids.length === 0) return 0
     await Promise.all(ids.map((id) => flushPresetForGeneration(id)))
     const prepared = await presetsApi.prepareBulkExport(ids)
-    presetsApi.downloadPreparedExport(prepared.archiveUrl, prepared.filename)
+    await presetsApi.downloadPreparedExport(prepared.archiveUrl, prepared.filename)
     return prepared.count
   }, [])
 

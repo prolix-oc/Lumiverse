@@ -19,6 +19,7 @@ import styles from './DataPortability.module.css'
 
 interface ExportProgress {
   phase: string
+  cancelled?: boolean
   table?: string
   processed?: number
   total?: number
@@ -96,6 +97,11 @@ export default function DataPortability() {
             setExportProgress(null)
             setExporting(false)
           }, 1200)
+        }
+        if (payload.phase === 'failed') {
+          setExportProgress(null)
+          setExporting(false)
+          if (!payload.cancelled) setExportError(t('dataPortability.exportPrepareFailed'))
         }
       }),
     )

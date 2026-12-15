@@ -40,7 +40,7 @@ export interface UpdateThemeAssetInput {
   metadata?: Record<string, unknown>;
 }
 
-interface StoredAssetContent {
+export interface StoredAssetContent {
   asset: ThemeAsset;
   filepath: string;
 }

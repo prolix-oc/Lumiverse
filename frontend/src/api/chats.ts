@@ -2,6 +2,7 @@ import type { ChatHistoryPage, ChatHistoryScope } from '../../../src/shared/chat
 import type { AttachedLorebook } from '../../../src/shared/lorebook-controls'
 export type { ChatHistoryHit, ChatHistoryScope, ChatHistoryPage } from '../../../src/shared/chat-history-search'
 import { get, post, put, patch, del, upload, type RequestOptions } from './client'
+import { triggerUrlDownload } from '@/lib/downloads'
 import type {
   Chat, Character, CreateChatInput, CreateGroupChatInput, RecentChat, Message,
   CreateMessageInput, UpdateMessageInput, PaginatedResult,
@@ -168,6 +169,14 @@ export const chatsApi = {
 
   exportChat(id: string) {
     return get<{ chat: Chat; messages: Message[] }>(`/chats/${id}/export`)
+  },
+
+  async downloadChatArchive(name: string, chats: Array<{ id: string; name: string }>) {
+    const prepared = await post<{ archiveUrl: string; filename: string; count: number }>(
+      '/chats/bulk-export/prepare', { name, chats },
+    )
+    await triggerUrlDownload(prepared.archiveUrl, prepared.filename)
+    return prepared.count
   },
 
   deleteCharacterChats(characterId: string) {

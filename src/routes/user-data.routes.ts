@@ -10,7 +10,7 @@ import { Hono } from "hono";
 import { buildExportStream } from "../services/user-data/export.service";
 import {
   createTicket,
-  consumePrepareEntry,
+  getPrepareEntry,
   stashPrepareEntry,
 } from "../services/user-data/secret-ticket.service";
 import { listSecretKeys, getSecret as readSecret } from "../services/secrets.service";
@@ -63,15 +63,15 @@ function lookupUserSlug(userId: string): string {
 
 // ─── Export ──────────────────────────────────────────────────────────────
 
-function streamingResponse(stream: ReadableStream<Uint8Array>, filename: string): Response {
+function streamingResponse(stream: ReadableStream<Uint8Array> | null, filename: string): Response {
   return new Response(stream, {
     status: 200,
     headers: {
-      "Content-Type": "application/zip",
+      // Android can append .zip when a custom extension is served as application/zip.
+      "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${filename}"`,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      "Transfer-Encoding": "chunked",
       // Tell nginx-family proxies (including NPMPlus) to stream this response
       // directly to the client instead of buffering the whole archive into
       // memory / disk first. Without this, archives over the proxy_buffers
@@ -90,6 +90,7 @@ app.get("/export", (c) => {
   const includeExtensionData = c.req.query("includeExtensionData") === "1";
   const slug = lookupUserSlug(userId);
   const filename = `lumiverse-${slug}-${exportTimestamp()}.lvbak`;
+  if (c.req.raw.method === "HEAD") return streamingResponse(null, filename);
   const stream = buildExportStream({
     userId,
     includeVectors,
@@ -205,8 +206,9 @@ app.post("/export/prepare", async (c) => {
 app.get("/export/archive/:archiveId", (c) => {
   const userId = c.get("userId");
   const archiveId = c.req.param("archiveId");
-  const entry = consumePrepareEntry(archiveId);
-  if (!entry || entry.userId !== userId) {
+  const head = c.req.raw.method === "HEAD";
+  const entry = getPrepareEntry(userId, archiveId, !head);
+  if (!entry) {
     return c.json(
       { error: "Export session not found. Call /export/prepare first." },
       404,
@@ -216,6 +218,7 @@ app.get("/export/archive/:archiveId", (c) => {
   // ticket share the exact same HHMMSS suffix on disk.
   const filename =
     entry.archiveFilename || `lumiverse-${lookupUserSlug(userId)}-${exportTimestamp()}.lvbak`;
+  if (head) return streamingResponse(null, filename);
   const stream = buildExportStream({
     userId: entry.userId,
     includeVectors: entry.includeVectors,

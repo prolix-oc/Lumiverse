@@ -198,21 +198,8 @@ function normalizeArchiveManifest(data: any): ThemePackArchiveManifest | null {
   }
 }
 
-function toArchiveManifest(pack: ThemePack): { manifest: ThemePackArchiveManifest; files: Record<string, Uint8Array> } {
-  const files: Record<string, Uint8Array> = {}
-  const assets: ThemePackArchiveAsset[] = pack.assets.map((asset, index) => {
-    const archivePath = `assets/${String(index + 1).padStart(3, '0')}-${sanitizeAssetFileName(asset.originalFilename)}`
-    files[archivePath] = base64ToBytes(asset.dataBase64)
-    return {
-      slug: asset.slug,
-      originalFilename: asset.originalFilename,
-      mimeType: asset.mimeType,
-      tags: asset.tags,
-      metadata: asset.metadata,
-      archivePath,
-    }
-  })
-  const manifest: ThemePackArchiveManifest = {
+export function buildThemeArchiveManifest(pack: ThemePack, assets: readonly Omit<ThemePackAsset, 'dataBase64'>[] = pack.assets): ThemePackArchiveManifest {
+  return {
     format: 3,
     name: pack.name,
     author: pack.author,
@@ -223,10 +210,15 @@ function toArchiveManifest(pack: ThemePack): { manifest: ThemePackArchiveManifes
     globalCSS: pack.globalCSS,
     globalCSSEnabled: pack.globalCSSEnabled,
     components: pack.components,
-    assets,
+    assets: assets.map((asset, index) => ({
+      slug: asset.slug,
+      originalFilename: asset.originalFilename,
+      mimeType: asset.mimeType,
+      tags: asset.tags,
+      metadata: asset.metadata,
+      archivePath: `assets/${String(index + 1).padStart(3, '0')}-${sanitizeAssetFileName(asset.originalFilename)}`,
+    })),
   }
-  files[THEME_JSON] = strToU8(JSON.stringify(manifest, null, 2))
-  return { manifest, files }
 }
 
 function fromArchiveBytes(bytes: Uint8Array): ThemePackImportResult {
@@ -410,7 +402,11 @@ export function validateThemePack(data: any): data is ThemePack {
 
 /** Encode a theme pack with Lumiverse's canonical .lumitheme archive codec. */
 export function encodeThemePackArchive(pack: ThemePack): Uint8Array {
-  const { files } = toArchiveManifest(pack)
+  const manifest = buildThemeArchiveManifest(pack)
+  const files = Object.fromEntries(manifest.assets.map(({ archivePath }, index) => [
+    archivePath, base64ToBytes(pack.assets[index].dataBase64),
+  ]))
+  files[THEME_JSON] = strToU8(JSON.stringify(manifest, null, 2))
   return Uint8Array.from(zipSync(files, { level: 6 }))
 }
 

@@ -1,10 +1,10 @@
 import sharp from "../utils/sharp-config";
 import { convertImageToPng, readImageMetadata } from "../utils/image-pipeline";
 import { extname } from "path";
-import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { Readable } from "node:stream";
-import { ZipArchive } from "archiver";
+import type { ZipArchive } from "archiver";
+import { appendZipEntry, streamZip } from "../utils/zip-download";
 import { LANDING_PERSPECTIVE_LAYERS_KEY, getCharacter, normalizeLandingPerspectiveLayers, getCharacterAsync } from "./characters.service";
 import { getExpressionConfig, getExpressionGroups } from "./expressions.service";
 import { listGallery } from "./character-gallery.service";
@@ -415,49 +415,20 @@ async function writeCharxEntries(archive: ZipArchive, entries: ReadonlyMap<strin
         source = stripCardTextChunks(Buffer.from(await Bun.file(entry.path).arrayBuffer()));
         signal.throwIfAborted();
       } else {
-        source = createReadStream(entry.path, { highWaterMark: CHARX_STREAM_BUFFER, signal });
-        source.on("error", error => archive.destroy(error));
+        source = createReadStream(entry.path, { highWaterMark: CHARX_STREAM_BUFFER });
       }
     }
-    const written = once(archive, "entry", { signal });
-    archive.append(source, { name, store });
-    await written;
+    await appendZipEntry(archive, source, { name, store }, signal);
   }
-  signal.throwIfAborted();
-  await archive.finalize();
 }
 
 function streamCharx(entries: ReadonlyMap<string, CharxEntry>, options: CharxExportOptions): ReadableStream<Uint8Array> {
-  const archive = new ZipArchive({ highWaterMark: CHARX_STREAM_BUFFER, zlib: { level: 3 } });
-  const abandoned = new AbortController();
-  const signal = options.signal ? AbortSignal.any([options.signal, abandoned.signal]) : abandoned.signal;
-  const abortArchive = () => archive.destroy(signal.reason);
-  let failure: Error | undefined;
-  archive.on("warning", error => archive.destroy(error));
-  archive.on("error", (error: Error) => {
-    failure = error;
-    archive.destroy(error);
+  reportCharxProgress(options, { phase: "compressing" });
+  return streamZip((archive, signal) => writeCharxEntries(archive, entries, signal), {
+    signal: options.signal,
+    onComplete: bytes => reportCharxProgress(options, { phase: "complete", bytes }),
+    onFailure: error => reportCharxProgress(options, { phase: "failed", error: error?.message || "CHARX download cancelled" }),
   });
-  archive.once("end", () => reportCharxProgress(options, { phase: "complete", bytes: archive.pointer() }));
-  archive.once("close", () => {
-    signal.removeEventListener("abort", abortArchive);
-    if (!archive.readableEnded) {
-      abandoned.abort();
-      archive.abort();
-      reportCharxProgress(options, { phase: "failed", error: failure?.message || "CHARX download cancelled" });
-    }
-  });
-
-  const stream = Readable.toWeb(archive, {
-    strategy: { highWaterMark: CHARX_STREAM_BUFFER, size: (chunk: Uint8Array) => chunk.byteLength },
-  }) as unknown as ReadableStream<Uint8Array>;
-  signal.addEventListener("abort", abortArchive, { once: true });
-  if (signal.aborted) abortArchive();
-  else {
-    reportCharxProgress(options, { phase: "compressing" });
-    void writeCharxEntries(archive, entries, signal).catch(error => archive.destroy(error));
-  }
-  return stream;
 }
 
 /** Sanitize a string for use as a filename component inside the archive. */

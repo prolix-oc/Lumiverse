@@ -3,7 +3,8 @@ import { readDatabaseRows } from "../db/queries";
 import { executeDatabaseOperation, type DatabaseExecutionError } from "../db/execution";
 import { getDb } from "../db/connection";
 import type { SQLQueryBindings } from "bun:sqlite";
-import { zipSync, strToU8 } from "fflate";
+import { Readable } from "node:stream";
+import { appendZipEntry, streamZip } from "../utils/zip-download";
 import type {
   WorldBook, WorldBookEntry,
   CreateWorldBookInput, UpdateWorldBookInput,
@@ -1368,25 +1369,21 @@ export function bulkUpdateWorldBooksFolder(userId: string, ids: string[], folder
 export function bulkExportWorldBooks(
   userId: string,
   ids: string[],
-  format: WorldBookExportFormat = "lumiverse"
-): { filename: string; bytes: Uint8Array } {
-  const entries: Record<string, Uint8Array> = {};
-  const usedNames = new Set<string>();
-
-  for (const id of dedupeWorldBookIds(ids)) {
-    const payload = exportWorldBook(userId, id, format);
-    if (!payload) continue;
-
-    const bookName = typeof payload.name === "string" ? payload.name : "";
-    const baseName = sanitizeWorldBookExportFilenameBase(bookName, id);
-    const entryName = makeUniqueWorldBookExportEntryName(baseName, usedNames);
-    entries[entryName] = strToU8(JSON.stringify(payload, null, 2));
-  }
-
-  return {
-    filename: buildWorldBooksExportFilename(),
-    bytes: zipSync(entries),
-  };
+  format: WorldBookExportFormat = "lumiverse",
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  return streamZip(async (archive, activeSignal) => {
+    const usedNames = new Set<string>();
+    for (const id of dedupeWorldBookIds(ids)) {
+      activeSignal.throwIfAborted();
+      const book = getWorldBook(userId, id);
+      if (!book) continue;
+      const baseName = sanitizeWorldBookExportFilenameBase(book.name, id);
+      const name = makeUniqueWorldBookExportEntryName(baseName, usedNames);
+      const source = Readable.from(streamWorldBookJson(userId, book, format, activeSignal), { objectMode: false });
+      await appendZipEntry(archive, source, { name }, activeSignal);
+    }
+  }, { signal });
 }
 
 function dedupeWorldBookIds(ids: string[]): string[] {
@@ -1409,7 +1406,7 @@ function makeUniqueWorldBookExportEntryName(baseName: string, usedNames: Set<str
   return candidate;
 }
 
-function buildWorldBooksExportFilename(date: Date = new Date()): string {
+export function buildWorldBooksExportFilename(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
   const day = `${date.getDate()}`.padStart(2, "0");
@@ -2887,29 +2884,53 @@ export function exportWorldBook(
   if (!book) return null;
   const entries = listEntries(userId, worldBookId);
 
-  switch (format) {
-    case "lumiverse":
-      return exportLumiverse(book, entries);
-    case "character_book":
-      return exportCharacterBookFormat(book, entries);
-    case "sillytavern":
-      return exportSillyTavern(book, entries);
-  }
+  const mapped = entries.map((entry, index) => exportBookEntry(entry, index, format));
+  return {
+    ...worldBookExportHeader(book, format),
+    entries: format === "sillytavern" ? Object.fromEntries(mapped.map((entry, index) => [String(index), entry])) : mapped,
+    ...(format === "lumiverse" ? { exported_at: Math.floor(Date.now() / 1000) } : {}),
+  };
 }
 
-function exportLumiverse(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
-  return {
-    version: 1,
-    type: "lumiverse_world_book",
-    name: book.name,
-    description: book.description,
-    metadata: book.metadata,
-    entries: entries.map((entry) => {
-      const { id, world_book_id, vector_index_status, vector_indexed_at, vector_index_error, created_at, updated_at, ...rest } = entry;
-      return rest;
-    }),
-    exported_at: Math.floor(Date.now() / 1000),
-  };
+function worldBookExportHeader(book: WorldBook, format: WorldBookExportFormat) {
+  return format === "lumiverse"
+    ? { version: 1, type: "lumiverse_world_book", name: book.name, description: book.description, metadata: book.metadata }
+    : { name: book.name, description: book.description };
+}
+
+function exportBookEntry(entry: WorldBookEntry, index: number, format: WorldBookExportFormat) {
+  if (format === "character_book") return entryToCharacterBookSpec(entry, index);
+  if (format === "sillytavern") return entryToSillyTavern(entry, index);
+  const { id, world_book_id, vector_index_status, vector_indexed_at, vector_index_error, created_at, updated_at, ...rest } = entry;
+  return rest;
+}
+
+function* streamWorldBookJson(
+  userId: string, book: WorldBook, format: WorldBookExportFormat, signal: AbortSignal,
+): Generator<string> {
+  const keyed = format === "sillytavern";
+  const exportedAt = Math.floor(Date.now() / 1000);
+  const header = JSON.stringify(worldBookExportHeader(book, format), null, 2).slice(0, -2);
+  yield header + ',\n  "entries": ' + (keyed ? "{" : "[");
+  const statement = getDb().prepare("SELECT e.* FROM world_book_entries e JOIN world_books w ON e.world_book_id = w.id WHERE w.id = ? AND w.user_id = ? ORDER BY e.order_value ASC");
+  let index = 0;
+  let chunk = "";
+  try {
+    for (const row of statement.iterate(book.id, userId)) {
+      signal.throwIfAborted();
+      const entry = exportBookEntry(rowToEntry(row), index, format);
+      chunk += (index ? ",\n    " : "\n    ") + (keyed ? '"' + index + '": ' : "") + JSON.stringify(entry, null, 2).replaceAll("\n", "\n    ");
+      index++;
+      if (chunk.length >= 64 * 1024) {
+        yield chunk;
+        chunk = "";
+      }
+    }
+  } finally {
+    statement.finalize();
+  }
+  yield chunk + (index ? "\n  " : "") + (keyed ? "}" : "]") +
+    (format === "lumiverse" ? ',\n  "exported_at": ' + exportedAt : "") + "\n}";
 }
 
 function entryToCharacterBookSpec(entry: WorldBookEntry, index: number): Record<string, any> {
@@ -2957,68 +2978,51 @@ function entryToCharacterBookSpec(entry: WorldBookEntry, index: number): Record<
   };
 }
 
-function exportCharacterBookFormat(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
+function entryToSillyTavern(entry: WorldBookEntry, i: number): Record<string, any> {
   return {
-    name: book.name,
-    description: book.description,
-    entries: entries.map((entry, i) => entryToCharacterBookSpec(entry, i)),
-  };
-}
-
-function exportSillyTavern(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
-  return {
-    name: book.name,
-    description: book.description,
-    entries: Object.fromEntries(
-      entries.map((entry, i) => [
-        String(i),
-        {
-          // ST renders rows via data.entries[entry.uid]; use matching numeric IDs.
-          // Legacy aliases must not mask edited canonical values on reimport.
-          ...Object.fromEntries(Object.entries(entry.extensions).filter(([key]) => ![
-            "keys", "secondary_keys", "enabled", "disabled", "insertion_order", "order_value",
-            "case_sensitive", "match_whole_words", "group_override", "group_weight",
-            "scan_depth", "automation_id", "prevent_recursion", "exclude_recursion",
-            "delay_until_recursion", "outlet_name", "role", "folder", "tags", "revision",
-          ].includes(key))),
-          uid: i,
-          key: entry.key,
-          keysecondary: entry.keysecondary,
-          content: entry.content,
-          comment: entry.comment,
-          disable: entry.disabled,
-          order: entry.order_value,
-          position: entry.position,
-          depth: entry.depth,
-          selective: entry.selective,
-          constant: entry.constant,
-          caseSensitive: entry.case_sensitive,
-          matchWholeWords: entry.match_whole_words,
-          role: entry.role === "user" ? 1 : entry.role === "assistant" ? 2 : 0,
-          group: entry.group_name,
-          groupOverride: entry.group_override,
-          groupWeight: entry.group_weight,
-          probability: entry.probability,
-          scanDepth: entry.scan_depth,
-          automationId: entry.automation_id ?? "",
-          selectiveLogic: entry.selective_logic,
-          useProbability: entry.use_probability,
-          use_regex: entry.use_regex,
-          preventRecursion: entry.prevent_recursion,
-          excludeRecursion: entry.exclude_recursion,
-          delayUntilRecursion: entry.delay_until_recursion ? 1 : 0,
-          priority: entry.priority,
-          sticky: entry.sticky,
-          cooldown: entry.cooldown,
-          delay: entry.delay,
-          vectorized: entry.vectorized,
-          outletName: entry.outlet_name ?? "",
-          ...(entry.wi_marker ? { wi_marker: entry.wi_marker } : {}),
-          ...(entry.wi_marker_side ? { wi_marker_side: entry.wi_marker_side } : {}),
-          displayIndex: i,
-        },
-      ])
-    ),
+    // ST renders rows via data.entries[entry.uid]; use matching numeric IDs.
+    // Legacy aliases must not mask edited canonical values on reimport.
+    ...Object.fromEntries(Object.entries(entry.extensions).filter(([key]) => ![
+      "keys", "secondary_keys", "enabled", "disabled", "insertion_order", "order_value",
+      "case_sensitive", "match_whole_words", "group_override", "group_weight",
+      "scan_depth", "automation_id", "prevent_recursion", "exclude_recursion",
+      "delay_until_recursion", "outlet_name", "role", "folder", "tags", "revision",
+    ].includes(key))),
+    uid: i,
+    key: entry.key,
+    keysecondary: entry.keysecondary,
+    content: entry.content,
+    comment: entry.comment,
+    disable: entry.disabled,
+    order: entry.order_value,
+    position: entry.position,
+    depth: entry.depth,
+    selective: entry.selective,
+    constant: entry.constant,
+    caseSensitive: entry.case_sensitive,
+    matchWholeWords: entry.match_whole_words,
+    role: entry.role === "user" ? 1 : entry.role === "assistant" ? 2 : 0,
+    group: entry.group_name,
+    groupOverride: entry.group_override,
+    groupWeight: entry.group_weight,
+    probability: entry.probability,
+    scanDepth: entry.scan_depth,
+    automationId: entry.automation_id ?? "",
+    selectiveLogic: entry.selective_logic,
+    useProbability: entry.use_probability,
+    use_regex: entry.use_regex,
+    preventRecursion: entry.prevent_recursion,
+    excludeRecursion: entry.exclude_recursion,
+    delayUntilRecursion: entry.delay_until_recursion ? 1 : 0,
+    priority: entry.priority,
+    sticky: entry.sticky,
+    cooldown: entry.cooldown,
+    delay: entry.delay,
+    vectorized: entry.vectorized,
+    outletName: entry.outlet_name ?? "",
+    ...(entry.wi_marker ? { wi_marker: entry.wi_marker } : {}),
+    ...(entry.wi_marker_side ? { wi_marker_side: entry.wi_marker_side } : {}),
+    displayIndex: i,
   };
 }
 

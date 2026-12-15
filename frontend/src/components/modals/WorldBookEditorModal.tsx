@@ -16,7 +16,6 @@ import WorldBookColumnHandle from '@/components/shared/WorldBookColumnHandle'
 import { useFolders } from '@/hooks/useFolders'
 import { useWorldBookListLiveSync } from '@/hooks/useWorldBookListLiveSync'
 import Pagination from '@/components/shared/Pagination'
-import { triggerBlobDownload } from '@/lib/downloads'
 import { upsertById } from '@/lib/worldBookList'
 import { toast } from '@/lib/toast'
 import { scheduleMicrotask } from '@/lib/schedule-microtask'
@@ -44,10 +43,6 @@ const BOOK_EXPORT_FORMAT_OPTIONS = [
 type BookSortBy = (typeof BOOK_SORT_OPTIONS)[number]['value']
 type BookSortDir = 'asc' | 'desc'
 type BookPageSize = (typeof BOOK_PAGE_SIZE_OPTIONS)[number]
-
-function getBlobFilename(blob: Blob): string | null {
-  return typeof File !== 'undefined' && blob instanceof File && blob.name ? blob.name : null
-}
 
 export default function WorldBookEditorModal() {
   const { t } = useTranslation('modals', { keyPrefix: 'worldBookEditor' })
@@ -377,8 +372,7 @@ export default function WorldBookEditorModal() {
     if (!bulkExportIds || bulkExportIds.length === 0) return
     setBulkActionPending(true)
     try {
-      const blob = await worldBooksApi.bulkExport(bulkExportIds, bulkExportFormat)
-      await triggerBlobDownload(blob, getBlobFilename(blob) || 'world-books.zip')
+      await worldBooksApi.downloadWorldBookArchive(bulkExportIds, bulkExportFormat)
       setBulkExportIds(null)
     } catch {
     } finally {

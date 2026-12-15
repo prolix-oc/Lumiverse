@@ -18,10 +18,15 @@ import { uuidv4 } from "../../utils/uuid";
 // fflate-based writer had no ZIP64 support at all, which made any export
 // over 4 GB produce a broken file with no recovery path on import.
 
-import { ZipArchive, type ArchiverError, type ZipEntryData } from "archiver";
-import { PassThrough, Readable, Writable } from "stream";
+import type { ZipArchive } from "archiver";
+import { PassThrough, Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { once } from "node:events";
+import { createWriteStream } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { appendZipEntry, appendZipFile, streamZip } from "../../utils/zip-download";
 import { join, basename } from "path";
-import { existsSync } from "fs";
 import { eventBus } from "../../ws/bus";
 import { EventType } from "../../ws/events";
 import { getDb } from "../../db/connection";
@@ -59,12 +64,6 @@ import { extensionStorageFiles } from "./extension-storage";
 /** Yield to the event loop every N NDJSON rows so /generate, WS pings, etc. stay snappy. */
 const YIELD_INTERVAL_ROWS = 1024;
 
-/** Yield to the event loop every N bytes streamed for a single binary file. */
-const YIELD_BINARY_BYTES = 4 * 1024 * 1024;
-
-/** Concurrent binary-file copies into the archive. SSD-friendly. */
-const FILE_CONCURRENCY = 8;
-
 /**
  * Compression level for NDJSON entries. NDJSON is mostly plaintext with high
  * redundancy; level 3 hits ~95 % of level-6's ratio at 2-3× the throughput,
@@ -84,37 +83,29 @@ const NDJSON_FLUSH_BYTES = 256 * 1024;
 // JSON string escaping (up to 6x expansion), and avoid a second huge string.
 const INLINE_SETTING_VALUE_CHARS = 8 * 1024 * 1024;
 
-function externalizeSettingValue(
-  archive: ZipArchive,
+async function stageSettingValue(
+  directory: string,
   row: Record<string, any>,
-  signal?: AbortSignal,
-): Record<string, any> {
-  const value = row.value;
-  if (typeof value !== "string" || value.length <= INLINE_SETTING_VALUE_CHARS) return row;
+  signal: AbortSignal,
+): Promise<{ row: Record<string, any>; file: FileRefCollected }> {
+  const value: string = row.value;
   if (Buffer.byteLength(value, "utf8") > MAX_SETTING_VALUE_FILE_BYTES) {
-    throw new Error(`Setting ${JSON.stringify(row.key)} exceeds the portable settings value limit`);
+    throw new Error("Setting " + JSON.stringify(row.key) + " exceeds the portable settings value limit");
   }
-  const valueFile = `settings-values/${uuidv4()}.json`;
-  const source = Readable.from((async function* () {
-    let yieldedBytes = 0;
+  const name = uuidv4() + ".json";
+  const valueFile = "settings-values/" + name;
+  const absolutePath = join(directory, name);
+  const source = Readable.from((function* () {
     for (let start = 0; start < value.length;) {
-      signal?.throwIfAborted();
       let end = Math.min(start + 64 * 1024, value.length);
-      // Encoding each chunk independently must not split a surrogate pair.
+      // Encoding each chunk independently must preserve surrogate pairs.
       if (end < value.length && value.charCodeAt(end - 1) >= 0xd800 && value.charCodeAt(end - 1) <= 0xdbff) end--;
-      const chunk = Buffer.from(value.slice(start, end), "utf8");
+      yield Buffer.from(value.slice(start, end), "utf8");
       start = end;
-      yield chunk;
-      yieldedBytes += chunk.byteLength;
-      if (yieldedBytes >= YIELD_BINARY_BYTES) {
-        yieldedBytes = 0;
-        await yieldAndCheck(signal);
-      }
     }
   })());
-  source.on("error", (err) => archive.emit("error", err));
-  archive.append(source, { name: valueFile });
-  return { ...row, value: null, valueFile };
+  await pipeline(source, createWriteStream(absolutePath, { flags: "wx", mode: 0o600 }), { signal });
+  return { row: { ...row, value: null, valueFile }, file: { absolutePath, archivePath: valueFile } };
 }
 
 // ---------------------------------------------------------------------------
@@ -158,21 +149,12 @@ export interface ExportOptions {
  * and resolves errors via the standard ReadableStream error path.
  */
 export function buildExportStream(opts: ExportOptions): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      void runExport(opts, controller).catch((err) => {
-        try {
-          controller.error(err);
-        } catch {
-          /* already errored */
-        }
-      });
-    },
-    cancel() {
-      // Client disconnect. The route binds opts.signal to the request
-      // body — Bun tears it down on the same lifecycle, which propagates
-      // into the in-flight SQLite iterators and the archiver sink.
-    },
+  const archiveId = opts.archiveId || uuidv4();
+  return streamZip((archive, signal) => runExport({ ...opts, archiveId }, archive, signal), {
+    signal: opts.signal,
+    archive: { zlib: { level: NDJSON_COMPRESSION }, forceZip64: true },
+    onComplete: () => emitProgress(opts.userId, { phase: "complete", archiveId, schemaVersion: ARCHIVE_SCHEMA_VERSION }),
+    onFailure: error => emitProgress(opts.userId, { phase: "failed", archiveId, cancelled: opts.signal?.aborted || !error }),
   });
 }
 
@@ -307,40 +289,6 @@ interface FileRefCollected {
 }
 
 /**
- * Bridge a Node.js Writable (the archiver's sink) to a Web
- * ReadableStreamDefaultController. Each chunk flushed by archiver is
- * forwarded to the controller; an enqueue after the controller has been
- * closed (client disconnect mid-archive) is swallowed.
- */
-function makeControllerSink(
-  controller: ReadableStreamDefaultController<Uint8Array>,
-): Writable {
-  return new Writable({
-    write(chunk, _encoding, callback) {
-      try {
-        // chunk is a Buffer; slice so we hand a fresh Uint8Array to the
-        // stream (Bun's controller copies the view's bytes).
-        const view = chunk instanceof Uint8Array
-          ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-          : new Uint8Array(0);
-        controller.enqueue(view);
-        callback();
-      } catch (err) {
-        callback(err as Error);
-      }
-    },
-    final(callback) {
-      try {
-        controller.close();
-      } catch {
-        /* already closed (e.g. we errored) */
-      }
-      callback();
-    },
-  });
-}
-
-/**
  * Open a streaming NDJSON entry backed by a PassThrough. The caller pushes
  * row-by-row; `close()` finalises the stream so archiver emits the entry's
  * data descriptor + central-directory record.
@@ -350,21 +298,20 @@ function makeControllerSink(
  * time, and a 256 KB call into zlib is roughly the sweet spot for
  * high-row-count tables.
  */
-function openNdjsonEntry(archive: ZipArchive, archivePath: string) {
+function openNdjsonEntry(archive: ZipArchive, archivePath: string, signal: AbortSignal) {
   // Size the PassThrough buffer to the coalescing target so writing a full
   // flush block doesn't stall waiting for archiver/zlib to drain.
   const stream = new PassThrough({ highWaterMark: NDJSON_FLUSH_BYTES });
-  archive.append(stream as unknown as Readable, { name: archivePath });
+  const completed = appendZipEntry(archive, stream, { name: archivePath }, signal);
+  // A producer can fail before reaching close(). The archive also observes that error.
+  void completed.catch(() => {});
   const encoder = new TextEncoder();
   let rowCount = 0;
   const pending: Uint8Array[] = [];
   let pendingBytes = 0;
 
-  function flush(final: boolean): void {
-    if (pendingBytes === 0) {
-      if (final) stream.end();
-      return;
-    }
+  function flush(): Promise<unknown> | undefined {
+    if (pendingBytes === 0) return;
     let combined: Uint8Array;
     if (pending.length === 1) {
       combined = pending[0];
@@ -378,12 +325,11 @@ function openNdjsonEntry(archive: ZipArchive, archivePath: string) {
     }
     pending.length = 0;
     pendingBytes = 0;
-    stream.write(combined);
-    if (final) stream.end();
+    if (!stream.write(combined)) return once(stream, "drain", { signal });
   }
 
   return {
-    write(row: Record<string, any>): void {
+    write(row: Record<string, any>): Promise<unknown> | undefined {
       const json = JSON.stringify(row);
       const recordBytes = Buffer.byteLength(json, "utf8");
       if (recordBytes > NDJSON_MAX_RECORD_BYTES) {
@@ -396,65 +342,15 @@ function openNdjsonEntry(archive: ZipArchive, archivePath: string) {
       pending.push(line);
       pendingBytes += line.byteLength;
       rowCount++;
-      if (pendingBytes >= NDJSON_FLUSH_BYTES) flush(false);
+      if (pendingBytes >= NDJSON_FLUSH_BYTES) return flush();
     },
-    close(): number {
-      flush(true);
+    async close(): Promise<number> {
+      await flush();
+      stream.end();
+      await completed;
       return rowCount;
     },
   };
-}
-
-/**
- * Stream a single on-disk file into the archive. Skipped silently if the
- * file doesn't exist. Binary payloads (images, avatars) are stored
- * uncompressed — they're already compressed and zlib would just burn CPU.
- */
-async function streamFileIntoArchive(
-  archive: ZipArchive,
-  absPath: string,
-  archivePath: string,
-  signal?: AbortSignal,
-): Promise<boolean> {
-  if (!existsSync(absPath)) return false;
-  const file = Bun.file(absPath);
-  const entryOpts: ZipEntryData = { name: archivePath, store: true };
-  if (file.size === 0) {
-    // Add an empty entry so the import path still sees it.
-    archive.append(Buffer.alloc(0), entryOpts);
-    return true;
-  }
-  archive.file(absPath, entryOpts);
-  if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
-  return true;
-}
-
-/**
- * Run a worker pool of `concurrency` over the given items, calling `fn`
- * for each. Errors propagate after the pool drains.
- */
-async function withConcurrency<T>(
-  items: readonly T[],
-  concurrency: number,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  if (items.length === 0) return;
-  let next = 0;
-  const errors: any[] = [];
-  const workers = Math.min(Math.max(1, concurrency), items.length);
-  async function worker(): Promise<void> {
-    while (true) {
-      const i = next++;
-      if (i >= items.length) return;
-      try {
-        await fn(items[i]);
-      } catch (err) {
-        errors.push(err);
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: workers }, () => worker()));
-  if (errors.length > 0) throw errors[0];
 }
 
 // ---------------------------------------------------------------------------
@@ -472,7 +368,7 @@ const WORLD_BOOK_EMBEDDINGS_TABLE = "embeddings_world_books";
 async function exportLancedbVectors(
   userId: string,
   archive: ZipArchive,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
   onProgress: (table: string, count: number) => void,
 ): Promise<{ counts: Record<string, number> }> {
   const counts: Record<string, number> = {};
@@ -490,85 +386,85 @@ async function exportLancedbVectors(
   } catch {
     return { counts };
   }
-  let names: string[] = [];
   try {
-    names = await conn.tableNames();
-  } catch {
-    return { counts };
-  }
-  for (const tableName of [EMBEDDINGS_TABLE, WORLD_BOOK_EMBEDDINGS_TABLE]) {
-    if (!names.includes(tableName)) continue;
-    let table: any;
+    let names: string[] = [];
     try {
-      table = await conn.openTable(tableName);
+      names = await conn.tableNames();
     } catch {
-      continue;
+      return { counts };
     }
-    const archivePath = `lancedb/${tableName}.ndjson`;
-    // Vector rows are large (each Float32Array is base64'd into ~6× its byte
-    // length) so this is the single biggest beneficiary of off-thread deflate.
-    // archiver doesn't expose a worker-thread DEFLATE knob, but the
-    // PassThrough + 64 KB coalescing keeps zlib's call overhead bounded.
-    const entry = openNdjsonEntry(archive, archivePath);
-    let count = 0;
-    try {
-      // QueryBase implements AsyncIterable<RecordBatch>, so we can stream
-      // record batches instead of buffering the entire result via toArray().
-      // Each batch holds ~1k rows; we iterate rows within and continue.
-      const query = table
-        .query()
-        .where(`user_id = '${userId.replace(/'/g, "''")}'`)
-        .select([
-          "id",
-          "user_id",
-          "source_type",
-          "source_id",
-          "owner_id",
-          "chunk_index",
-          "vector",
-          "metadata_json",
-          "updated_at",
-        ]);
-
-      for await (const batch of query as AsyncIterable<any>) {
-        // RecordBatch.toArray() materializes only this batch (~1k rows).
-        const rows = typeof batch?.toArray === "function" ? batch.toArray() : [];
-        for (const row of rows as any[]) {
-          const vec = row.vector;
-          let vectorB64: string | null = null;
-          if (vec && typeof vec === "object") {
-            const arr =
-              vec instanceof Float32Array
-                ? vec
-                : Array.isArray(vec)
-                  ? new Float32Array(vec)
-                  : null;
-            if (arr) {
-              vectorB64 = Buffer.from(
-                arr.buffer,
-                arr.byteOffset,
-                arr.byteLength,
-              ).toString("base64");
-            }
-          }
-          // Strip the importer user_id; importer reassigns from auth context.
-          const { user_id: _drop, vector: _v, ...rest } = row;
-          entry.write({ ...rest, vector_b64: vectorB64 });
-          count++;
-        }
-        await yieldAndCheck(signal);
-        onProgress(tableName, count);
+    for (const tableName of [EMBEDDINGS_TABLE, WORLD_BOOK_EMBEDDINGS_TABLE]) {
+      if (!names.includes(tableName)) continue;
+      let table: any;
+      try {
+        table = await conn.openTable(tableName);
+      } catch {
+        continue;
       }
-    } catch (err) {
-      console.warn(`[user-data export] LanceDB ${tableName} dump failed:`, err);
+      const archivePath = `lancedb/${tableName}.ndjson`;
+      // Vector rows are large (each Float32Array is base64'd into ~6× its byte
+      // length) so this is the single biggest beneficiary of off-thread deflate.
+      // archiver doesn't expose a worker-thread DEFLATE knob, but the
+      // PassThrough + 64 KB coalescing keeps zlib's call overhead bounded.
+      const entry = openNdjsonEntry(archive, archivePath, signal);
+      let count = 0;
+      try {
+        // QueryBase implements AsyncIterable<RecordBatch>, so we can stream
+        // record batches instead of buffering the entire result via toArray().
+        // Each batch holds ~1k rows; we iterate rows within and continue.
+        const query = table
+          .query()
+          .where(`user_id = '${userId.replace(/'/g, "''")}'`)
+          .select([
+            "id",
+            "user_id",
+            "source_type",
+            "source_id",
+            "owner_id",
+            "chunk_index",
+            "vector",
+            "metadata_json",
+            "updated_at",
+          ]);
+
+        for await (const batch of query as AsyncIterable<any>) {
+          // RecordBatch.toArray() materializes only this batch (~1k rows).
+          const rows = typeof batch?.toArray === "function" ? batch.toArray() : [];
+          for (const row of rows as any[]) {
+            const vec = row.vector;
+            let vectorB64: string | null = null;
+            if (vec && typeof vec === "object") {
+              const arr =
+                vec instanceof Float32Array
+                  ? vec
+                  : Array.isArray(vec)
+                    ? new Float32Array(vec)
+                    : null;
+              if (arr) {
+                vectorB64 = Buffer.from(
+                  arr.buffer,
+                  arr.byteOffset,
+                  arr.byteLength,
+                ).toString("base64");
+              }
+            }
+            // Strip the importer user_id; importer reassigns from auth context.
+            const { user_id: _drop, vector: _v, ...rest } = row;
+            await entry.write({ ...rest, vector_b64: vectorB64 });
+            count++;
+          }
+          await yieldAndCheck(signal);
+          onProgress(tableName, count);
+        }
+      } catch (err) {
+        signal.throwIfAborted();
+        console.warn(`[user-data export] LanceDB ${tableName} dump failed:`, err);
+      }
+      counts[tableName] = await entry.close();
+      onProgress(tableName, count);
     }
-    counts[tableName] = entry.close();
-    onProgress(tableName, count);
-  }
-  try {
-    conn.close?.();
-  } catch {
-    /* ignore */
+  } finally {
+    try { conn.close?.(); } catch { /* Already closed. */ }
   }
   return { counts };
 }
@@ -578,56 +474,15 @@ async function exportLancedbVectors(
 // ---------------------------------------------------------------------------
 
 async function runExport(
-  opts: ExportOptions,
-  controller: ReadableStreamDefaultController<Uint8Array>,
+  opts: ExportOptions & { archiveId: string },
+  archive: ZipArchive,
+  signal: AbortSignal,
 ): Promise<void> {
-  const { userId, includeVectors, signal } = opts;
-  const archiveId = opts.archiveId || uuidv4();
+  const { userId, includeVectors, archiveId } = opts;
   const counts: Record<string, number> = {};
   const missingFiles: string[] = [];
   const secretsExported: string[] = [];
   let secretsSkipped = 0;
-
-  // Pipe archiver's output into the HTTP response stream. forceZip64 keeps
-  // the archive valid past 4 GB (32-bit ZIP32 header fields would wrap to
-  // 0 and silently corrupt the central directory otherwise).
-  const archive = new ZipArchive({
-    zlib: { level: NDJSON_COMPRESSION },
-    forceZip64: true,
-  });
-
-  let fatalErr: unknown = null;
-  archive.on("warning", (err: ArchiverError) => {
-    // archiver's "warning" is for recoverable issues (e.g. ENOENT on a
-    // globbed file). For an explicit export we never pass globs, so any
-    // warning here is unexpected — surface it but don't tear down the
-    // archive yet.
-    if ((err as NodeJS.ErrnoException).code !== "ENOENT") {
-      console.warn(`[user-data export] archiver warning: ${err.message}`);
-    }
-  });
-  archive.on("error", (err: ArchiverError) => {
-    fatalErr = err;
-    try {
-      controller.error(err);
-    } catch {
-      /* already errored */
-    }
-  });
-
-  const sink = makeControllerSink(controller);
-  sink.on("error", (err) => {
-    // A disconnected or errored Web stream can reject queued ZIP chunks.
-    // Handle the Node stream error and stop producing the abandoned archive.
-    fatalErr = err;
-    archive.abort();
-    try {
-      controller.error(err);
-    } catch {
-      /* already errored */
-    }
-  });
-  archive.pipe(sink);
 
   // Snapshot of the embedding config (drives import-side compatibility check).
   let embeddingConfig: ArchiveEmbeddingConfig = { provider: null, model: null, dimension: null };
@@ -658,9 +513,7 @@ async function runExport(
     hasEncryptedSecrets: !!opts.secrets,
     secretsCount: opts.secrets?.secretKeys.length ?? 0,
   });
-  archive.append(JSON.stringify(manifest, null, 2), {
-    name: "manifest.json",
-  });
+  await appendZipEntry(archive, JSON.stringify(manifest, null, 2), { name: "manifest.json" }, signal);
 
   emitProgress(userId, { phase: "start", archiveId, includeVectors });
 
@@ -674,59 +527,75 @@ async function runExport(
     if (EXCLUDED_TABLES.has(spec.table)) return;
     const built = buildSelectForTable(spec.table, userId, spec);
     if (!built) return;
-    const entry = openNdjsonEntry(archive, `database/${spec.table}.ndjson`);
+    const entry = openNdjsonEntry(archive, `database/${spec.table}.ndjson`, signal);
     let rowsOut = 0;
     let lastEmittedAt = 0;
     const stmt = getDb().prepare(built.sql);
     emitProgress(userId, { phase: "table_start", table: spec.table });
 
+    let settingsDir: string | undefined;
+    const settingsFiles: FileRefCollected[] = [];
     try {
-      for (const raw of stmt.iterate(...built.params) as Iterable<Record<string, any>>) {
-        if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+      try {
+        for (const raw of stmt.iterate(...built.params) as Iterable<Record<string, any>>) {
+          if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
 
-        // Drop secret-looking settings rows defensively.
-        if (spec.table === "settings" && isSecretSettingKey(String(raw.key ?? ""))) continue;
+          // Drop secret-looking settings rows defensively.
+          if (spec.table === "settings" && isSecretSettingKey(String(raw.key ?? ""))) continue;
 
-        let scrubbed = scrubRow(raw, spec.scrubColumns);
-        if (spec.table === "settings") scrubbed = externalizeSettingValue(archive, scrubbed, signal);
-        entry.write(scrubbed);
-        rowsOut++;
+          let scrubbed = scrubRow(raw, spec.scrubColumns);
+          if (spec.table === "settings" && typeof scrubbed.value === "string" && scrubbed.value.length > INLINE_SETTING_VALUE_CHARS) {
+            settingsDir ??= await mkdtemp(join(tmpdir(), "lumiverse-export-settings-"));
+            const staged = await stageSettingValue(settingsDir, scrubbed, signal);
+            settingsFiles.push(staged.file);
+            scrubbed = staged.row;
+          }
+          await entry.write(scrubbed);
+          rowsOut++;
 
-        // Collect file references for later streaming.
-        if (spec.fileRefs) {
-          for (const ref of spec.fileRefs) {
-            const paths = ref.resolve(raw, env.dataDir);
-            for (const abs of paths) {
-              const inner = ref.archivePath ? ref.archivePath(raw, abs) : basename(abs);
-              fileQueue.push({
-                absolutePath: abs,
-                archivePath: `files/${ref.bucket}/${inner}`,
-              });
+          // Collect file references for later streaming.
+          if (spec.fileRefs) {
+            for (const ref of spec.fileRefs) {
+              const paths = ref.resolve(raw, env.dataDir);
+              for (const abs of paths) {
+                const inner = ref.archivePath ? ref.archivePath(raw, abs) : basename(abs);
+                fileQueue.push({
+                  absolutePath: abs,
+                  archivePath: `files/${ref.bucket}/${inner}`,
+                });
+              }
             }
           }
-        }
 
-        if (rowsOut % YIELD_INTERVAL_ROWS === 0) {
-          const now = Date.now();
-          if (now - lastEmittedAt >= 100) {
-            emitProgress(userId, {
-              phase: "table",
-              table: spec.table,
-              processed: rowsOut,
-            });
-            lastEmittedAt = now;
+          if (rowsOut % YIELD_INTERVAL_ROWS === 0) {
+            const now = Date.now();
+            if (now - lastEmittedAt >= 100) {
+              emitProgress(userId, {
+                phase: "table",
+                table: spec.table,
+                processed: rowsOut,
+              });
+              lastEmittedAt = now;
+            }
+            await yieldAndCheck(signal);
           }
-          await yieldAndCheck(signal);
+        }
+      } finally {
+        // Bun iterators can retain their WAL read snapshot on early exit.
+        // Release it deterministically on cancellation and serialization errors.
+        stmt.finalize();
+      }
+
+      counts[spec.table] = await entry.close();
+      for (const file of settingsFiles) {
+        if (!await appendZipFile(archive, file.absolutePath, { name: file.archivePath }, signal)) {
+          throw new Error("A staged settings export value is missing");
         }
       }
+      emitProgress(userId, { phase: "table_done", table: spec.table, processed: rowsOut });
     } finally {
-      // Bun iterators can retain their WAL read snapshot on early exit.
-      // Release it deterministically on cancellation and serialization errors.
-      stmt.finalize();
+      if (settingsDir) await rm(settingsDir, { recursive: true, force: true, maxRetries: 3 });
     }
-
-    counts[spec.table] = entry.close();
-    emitProgress(userId, { phase: "table_done", table: spec.table, processed: rowsOut });
   }
 
   // Helper for child tables that are owned via a parent FK (chat / vault / world_book).
@@ -738,7 +607,7 @@ async function runExport(
     const synthSpec: TableSpec = { table, ownership } as TableSpec;
     const built = buildSelectForTable(table, userId, synthSpec);
     if (!built) return;
-    const entry = openNdjsonEntry(archive, `database/${table}.ndjson`);
+    const entry = openNdjsonEntry(archive, `database/${table}.ndjson`, signal);
     let rowsOut = 0;
     let lastEmittedAt = 0;
     const stmt = getDb().prepare(built.sql);
@@ -747,7 +616,7 @@ async function runExport(
     try {
       for (const raw of stmt.iterate(...built.params) as Iterable<Record<string, any>>) {
         if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
-        entry.write(raw);
+        await entry.write(raw);
         rowsOut++;
         if (rowsOut % YIELD_INTERVAL_ROWS === 0) {
           const now = Date.now();
@@ -766,7 +635,7 @@ async function runExport(
       stmt.finalize();
     }
 
-    counts[table] = entry.close();
+    counts[table] = await entry.close();
     emitProgress(userId, { phase: "table_done", table, processed: rowsOut });
   }
 
@@ -778,7 +647,7 @@ async function runExport(
     const sql =
       `SELECT ${columns.map(ident).join(", ")} FROM ${ident(table)} ` +
       `WHERE world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)`;
-    const entry = openNdjsonEntry(archive, `database/${table}.ndjson`);
+    const entry = openNdjsonEntry(archive, `database/${table}.ndjson`, signal);
     let rowsOut = 0;
     let lastEmittedAt = 0;
     const stmt = getDb().prepare(sql);
@@ -787,7 +656,7 @@ async function runExport(
     try {
       for (const raw of stmt.iterate(userId) as Iterable<Record<string, any>>) {
         if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
-        entry.write(raw);
+        await entry.write(raw);
         rowsOut++;
         if (rowsOut % YIELD_INTERVAL_ROWS === 0) {
           const now = Date.now();
@@ -806,7 +675,7 @@ async function runExport(
       stmt.finalize();
     }
 
-    counts[table] = entry.close();
+    counts[table] = await entry.close();
     emitProgress(userId, { phase: "table_done", table, processed: rowsOut });
   }
 
@@ -835,15 +704,13 @@ async function runExport(
   try {
     const sound = getCompletionSound(userId);
     if (sound) {
-      const ok = await streamFileIntoArchive(
-        archive,
-        sound.filepath,
-        `files/notification-sounds/${basename(sound.filepath)}`,
-        signal,
-      );
+      const ok = await appendZipFile(archive, sound.filepath, {
+        name: `files/notification-sounds/${basename(sound.filepath)}`, store: true,
+      }, signal);
       if (!ok) missingFiles.push(sound.filepath);
     }
   } catch {
+    signal.throwIfAborted();
     /* sound optional */
   }
 
@@ -864,16 +731,15 @@ async function runExport(
 
   emitProgress(userId, { phase: "files", total: deduped.length });
   let filesDone = 0;
-  await withConcurrency(deduped, FILE_CONCURRENCY, async (entry) => {
-    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
-    const ok = await streamFileIntoArchive(archive, entry.absolutePath, entry.archivePath, signal);
+  for (const entry of deduped) {
+    const ok = await appendZipFile(archive, entry.absolutePath, { name: entry.archivePath, store: true }, signal);
     if (!ok) missingFiles.push(entry.absolutePath);
     filesDone++;
     if ((filesDone & 31) === 0) {
       emitProgress(userId, { phase: "files", processed: filesDone, total: deduped.length });
       await yieldAndCheck(signal);
     }
-  });
+  }
   emitProgress(userId, { phase: "files_done", processed: filesDone });
 
   // ---- 5) Optional LanceDB vector dump -----------------------------
@@ -894,19 +760,19 @@ async function runExport(
     emitProgress(userId, { phase: "secrets_start" });
     const ctx = opts.secrets;
     const wanted = new Set(ctx.secretKeys);
-    const indexEntry = openNdjsonEntry(archive, "secrets/index.json");
-    const blobEntry = openNdjsonEntry(archive, "secrets/encrypted.ndjson");
+    const indexEntry = openNdjsonEntry(archive, "secrets/index.json", signal);
 
     // Sidecar with public metadata only — names of the keys, no values.
     // Lets the importer surface "will restore N keys" before the user
     // uploads the ticket. Stored as a single JSON object (not NDJSON-shaped),
     // wrapped by openNdjsonEntry which appends a trailing newline.
-    indexEntry.write({
+    await indexEntry.write({
       version: 1,
       archiveId,
       keys: [...ctx.secretKeys].sort(),
     });
-    indexEntry.close();
+    await indexEntry.close();
+    const blobEntry = openNdjsonEntry(archive, "secrets/encrypted.ndjson", signal);
 
     for (const key of ctx.secretKeys) {
       if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
@@ -933,10 +799,10 @@ async function runExport(
         continue;
       }
       const enc = await encryptSecret(ctx.smk, key, plaintext);
-      blobEntry.write(enc);
+      await blobEntry.write(enc);
       secretsExported.push(key);
     }
-    blobEntry.close();
+    await blobEntry.close();
     emitProgress(userId, {
       phase: "secrets_done",
       exported: secretsExported.length,
@@ -946,24 +812,5 @@ async function runExport(
 
   // ---- 6) Stats trailer (counts + missing-files report) -------------
   const stats = { counts, missingFiles };
-  archive.append(JSON.stringify(stats, null, 2), {
-    name: "manifest-stats.json",
-  });
-
-  // ---- 7) Finalize the archive ------------------------------------
-  try {
-    await archive.finalize();
-  } catch (err) {
-    if (!fatalErr) {
-      try {
-        controller.error(err);
-      } catch {
-        /* already errored */
-      }
-    }
-    throw err;
-  }
-  if (fatalErr) throw fatalErr;
-
-  emitProgress(userId, { phase: "complete", archiveId, schemaVersion: ARCHIVE_SCHEMA_VERSION });
+  await appendZipEntry(archive, JSON.stringify(stats, null, 2), { name: "manifest-stats.json" }, signal);
 }

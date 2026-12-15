@@ -6,7 +6,6 @@ import {
   ArrowRight, Check, SortAsc, FileText, Clock, Plus, Gamepad2,
   ListChecks, X, Square, CheckSquare,
 } from 'lucide-react'
-import { strToU8, zipSync } from 'fflate'
 import { useNavigate } from 'react-router'
 import { CloseButton } from '@/components/shared/CloseButton'
 import { Button } from '@/components/shared/FormComponents'
@@ -275,30 +274,12 @@ export default function ManageChatsModal() {
     if (selectedChats.length === 0) return
     setBulkBusy(true)
     try {
-      const exportResults = await Promise.allSettled(selectedChats.map(async (chat, index) => ({
-        chat,
-        index,
-        data: await chatsApi.exportChat(chat.id),
-      })))
-      const files: Record<string, Uint8Array> = {}
-      let exportedCount = 0
-      for (const result of exportResults) {
-        if (result.status !== 'fulfilled') continue
-        const item = result.value
-        const displayName = formatChatName(item.chat)
-        const baseName = sanitizeDownloadSegment(displayName, `chat-${item.index + 1}`)
-        const idSuffix = item.chat.id.slice(0, 8)
-        files[`${baseName}-${idSuffix}.json`] = strToU8(JSON.stringify(item.data, null, 2))
-        exportedCount++
-      }
-      const failedCount = selectedChats.length - exportedCount
-      if (exportedCount === 0) {
-        toast.error(t('bulkExportFailed'))
-        return
-      }
-      const archive = Uint8Array.from(zipSync(files, { level: 6 }))
       const contextName = sanitizeDownloadSegment(groupLabel || characterName, 'chats')
-      await triggerBlobDownload(new Blob([archive], { type: 'application/zip' }), `${contextName}-chats.zip`)
+      const exportedCount = await chatsApi.downloadChatArchive(contextName, selectedChats.map((chat, index) => ({
+        id: chat.id,
+        name: `${sanitizeDownloadSegment(formatChatName(chat), `chat-${index + 1}`)}-${chat.id.slice(0, 8)}`,
+      })))
+      const failedCount = selectedChats.length - exportedCount
       if (failedCount > 0) {
         toast.warning(t('bulkExportPartial', { exported: exportedCount, failed: failedCount }))
       } else {

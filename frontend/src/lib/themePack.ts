@@ -1,18 +1,7 @@
-import { encodeThemePackArchive, decodeThemePackArchive, type ThemePack, type ThemePackImportResult } from '../../../src/utils/theme-pack'
-import { triggerBlobDownload } from './downloads'
+import { decodeThemePackArchive, type ThemePack, type ThemePackImportResult } from '../../../src/utils/theme-pack'
 export * from '../../../src/utils/theme-pack'
 const EXTENSION = '.lumitheme'
 const LEGACY_EXTENSION = '.lumiverse-theme'
-const MIME = 'application/zip'
-/** Download a theme pack as a .lumitheme zip bundle. */
-export async function exportThemePack(pack: ThemePack): Promise<void> {
-  const archiveCopy = encodeThemePackArchive(pack)
-  const blobBytes = new Uint8Array(archiveCopy.byteLength)
-  blobBytes.set(archiveCopy)
-  const blob = new Blob([blobBytes.buffer], { type: MIME })
-  await triggerBlobDownload(blob, `${pack.name.toLowerCase().replace(/\s+/g, '-') || 'theme'}${EXTENSION}`)
-}
-
 /** Prompt the user to select a theme bundle and parse it. */
 export function importThemePack(): Promise<ThemePackImportResult | null> {
   return new Promise((resolve) => {

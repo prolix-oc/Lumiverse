@@ -1,5 +1,7 @@
 import { get, post, patch, del, upload, uploadWithProgress, getBlob, BASE_URL } from './client'
 import type { ThemeAsset } from '@/types/api'
+import type { ThemePack } from '@/lib/themePack'
+import { triggerUrlDownload } from '@/lib/downloads'
 
 export interface UploadThemeAssetInput {
   bundleId: string
@@ -15,6 +17,11 @@ export interface UpdateThemeAssetInput {
 }
 
 export const themeAssetsApi = {
+  async downloadThemePack(pack: ThemePack) {
+    const prepared = await post<{ archiveUrl: string; filename: string }>('/theme-assets/export/prepare', pack)
+    await triggerUrlDownload(prepared.archiveUrl, prepared.filename)
+  },
+
   list(bundleId: string) {
     return get<ThemeAsset[]>('/theme-assets', { bundle_id: bundleId })
   },

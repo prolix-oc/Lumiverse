@@ -1,6 +1,7 @@
 import { isDatabaseUnavailable } from "../db/execution";
 import { createHash } from "node:crypto";
 import { Hono } from "hono";
+import { zipDownloadResponse } from "../utils/zip-download";
 import { bodyLimit } from "hono/body-limit";
 import * as svc from "../services/presets.service";
 import * as stashSvc from "../services/prompt-stash.service";
@@ -73,23 +74,15 @@ app.post("/bulk-export/prepare", async (c) => {
 });
 
 app.get("/bulk-export/:downloadId", async (c) => {
-  const prepared = presetExportSvc.consumePreparedPresetExport(c.get("userId"), c.req.param("downloadId"));
+  const head = c.req.raw.method === "HEAD";
+  const prepared = presetExportSvc.consumePreparedPresetExport(c.get("userId"), c.req.param("downloadId"), !head);
   if (!prepared) return c.json({ error: "Export session not found. Prepare the export again." }, 404);
-  const stream = presetExportSvc.buildPresetBulkExportStream(
+  const stream = head ? null : presetExportSvc.buildPresetBulkExportStream(
     prepared.userId,
     prepared.presetIds,
     c.req.raw.signal,
   );
-  return new Response(stream, {
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${prepared.filename}"`,
-      "Cache-Control": "no-store",
-      "X-Content-Type-Options": "nosniff",
-      "Transfer-Encoding": "chunked",
-      "X-Accel-Buffering": "no",
-    },
-  });
+  return zipDownloadResponse(stream, prepared.filename);
 });
 
 app.post("/", presetBodyLimit, async (c) => {

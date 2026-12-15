@@ -2,6 +2,7 @@ import { BASE_URL, get, post, put, del } from './client'
 import type { Preset, PresetRegistryItem, CreatePresetInput, UpdatePresetInput, PaginatedResult } from '@/types/api'
 import type { PromptBlock } from '@/lib/loom/types'
 import { shareRead } from '@/lib/shared-read'
+import { triggerUrlDownload } from '@/lib/downloads'
 
 export interface StashedPromptBlock {
   id: string
@@ -63,13 +64,7 @@ export const presetsApi = {
   },
 
   downloadPreparedExport(archiveUrl: string, filename: string) {
-    const anchor = document.createElement('a')
-    anchor.href = archiveUrl.startsWith('/') ? archiveUrl : `${BASE_URL}${archiveUrl}`
-    anchor.download = filename
-    anchor.style.display = 'none'
-    document.body.appendChild(anchor)
-    anchor.click()
-    document.body.removeChild(anchor)
+    return triggerUrlDownload(archiveUrl.startsWith('/') ? archiveUrl : `${BASE_URL}${archiveUrl}`, filename)
   },
 
   listStash() {

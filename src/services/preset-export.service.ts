@@ -1,6 +1,5 @@
 import { uuidv4 } from "../utils/uuid";
-import { ZipArchive, type ArchiverError } from "archiver";
-import { Writable } from "stream";
+import { appendZipEntry, streamZip } from "../utils/zip-download";
 import type { Preset, PromptBlock } from "../types/preset";
 import * as presetsSvc from "./presets.service";
 import { exportRegexScripts, exportRegexScriptsAsync } from "./regex-scripts.service";
@@ -214,28 +213,11 @@ function rememberPreparedExport(userId: string, presetIds: string[]): PreparedPr
   };
 }
 
-export function consumePreparedPresetExport(userId: string, downloadId: string): PreparedPresetExport | null {
+export function consumePreparedPresetExport(userId: string, downloadId: string, consume = true): PreparedPresetExport | null {
   const entry = preparedExports.get(downloadId);
   if (!entry || entry.userId !== userId || Date.now() - entry.createdAt > PREPARE_TTL_MS) return null;
-  preparedExports.delete(downloadId);
+  if (consume) preparedExports.delete(downloadId);
   return entry;
-}
-
-function controllerSink(controller: ReadableStreamDefaultController<Uint8Array>): Writable {
-  return new Writable({
-    write(chunk, _encoding, callback) {
-      try {
-        controller.enqueue(new Uint8Array(chunk));
-        callback();
-      } catch (error) {
-        callback(error as Error);
-      }
-    },
-    final(callback) {
-      try { controller.close(); } catch { /* already closed */ }
-      callback();
-    },
-  });
 }
 
 export function buildPresetBulkExportStream(
@@ -243,42 +225,15 @@ export function buildPresetBulkExportStream(
   presetIds: readonly string[],
   signal?: AbortSignal,
 ): ReadableStream<Uint8Array> {
-  let archive: ZipArchive | null = null;
-  let cancelled = false;
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      void (async () => {
-        archive = new ZipArchive({ zlib: { level: 6 }, forceZip64: true });
-        archive.on("warning", (error: ArchiverError) => {
-          if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.warn(`[preset export] ${error.message}`);
-        });
-        archive.on("error", (error: ArchiverError) => {
-          try { controller.error(error); } catch { /* already closed */ }
-        });
-        const sink = controllerSink(controller);
-        sink.on("error", (error) => { archive?.abort(); try { controller.error(error); } catch { /* already closed */ } });
-        archive.pipe(sink);
-
-        const usedNames = new Set<string>();
-        for (const id of dedupePresetIds(presetIds)) {
-          if (cancelled || signal?.aborted) throw signal?.reason ?? new DOMException("Aborted", "AbortError");
-          const preset = await presetsSvc.getPresetAsync(userId, id);
-          if (!preset || preset.provider !== "loom") continue;
-          const entryName = uniqueEntryName(sanitizeEntryBase(preset.name, id), usedNames);
-          const payload = await buildPortablePresetExportAsync(userId, preset);
-          if (cancelled || signal?.aborted) throw signal?.reason ?? new DOMException("Aborted", "AbortError");
-          archive.append(JSON.stringify(payload, null, 2), { name: entryName });
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-        }
-        await archive.finalize();
-      })().catch((error) => {
-        archive?.abort();
-        try { controller.error(error); } catch { /* already closed */ }
-      });
-    },
-    cancel() {
-      cancelled = true;
-      archive?.abort();
-    },
-  });
+  return streamZip(async (archive, activeSignal) => {
+    const usedNames = new Set<string>();
+    for (const id of dedupePresetIds(presetIds)) {
+      activeSignal.throwIfAborted();
+      const preset = await presetsSvc.getPresetAsync(userId, id);
+      if (!preset || preset.provider !== "loom") continue;
+      const entryName = uniqueEntryName(sanitizeEntryBase(preset.name, id), usedNames);
+      const payload = await buildPortablePresetExportAsync(userId, preset);
+      await appendZipEntry(archive, JSON.stringify(payload, null, 2), { name: entryName }, activeSignal);
+    }
+  }, { signal, archive: { zlib: { level: 6 }, forceZip64: true } });
 }

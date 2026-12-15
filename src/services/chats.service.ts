@@ -4158,6 +4158,29 @@ export function exportChat(userId: string, chatId: string): { chat: Chat; messag
   return { chat, messages };
 }
 
+/** Match the single-chat export without materializing its message list. */
+export function* streamChatJson(userId: string, chat: Chat, signal: AbortSignal): Generator<string> {
+  yield '{\n  "chat": ' + JSON.stringify(chat, null, 2).replaceAll("\n", "\n  ") + ',\n  "messages": [';
+  const statement = getDb().prepare(`SELECT m.* FROM messages m JOIN chats c ON m.chat_id = c.id
+    WHERE m.chat_id = ? AND c.user_id = ? ORDER BY m.index_in_chat ASC`);
+  let first = true;
+  let chunk = "";
+  try {
+    for (const row of statement.iterate(chat.id, userId)) {
+      signal.throwIfAborted();
+      chunk += (first ? "\n    " : ",\n    ") + JSON.stringify(rowToMessage(row), null, 2).replaceAll("\n", "\n    ");
+      first = false;
+      if (chunk.length >= 64 * 1024) {
+        yield chunk;
+        chunk = "";
+      }
+    }
+  } finally {
+    statement.finalize();
+  }
+  yield chunk + (first ? "]\n}" : "\n  ]\n}");
+}
+
 // --- Chat Vectorization (Incremental) ---
 
 import * as vectorizationQueue from "./vectorization-queue.service";

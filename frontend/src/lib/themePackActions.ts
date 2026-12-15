@@ -2,7 +2,7 @@ import type { TFunction } from 'i18next'
 import type { SavedTheme, SettingsSlice } from '@/types/store'
 import type { themeAssetsApi } from '@/api/theme-assets'
 import type { toast } from '@/lib/toast'
-import { createThemePack, exportThemePack, importThemePack, packSummary, type ThemePackAsset } from './themePack'
+import { createThemePack, importThemePack, packSummary } from './themePack'
 import { disableImportedThemePackTsx } from './componentOverrideSecurity'
 import { generateUUID } from './uuid'
 
@@ -10,16 +10,8 @@ type ThemePackState = Pick<SettingsSlice, 'theme' | 'customCSS' | 'componentOver
 
 interface ThemePackServices {
   t: TFunction<'modals', 'customCss'>
-  themeAssetsApi: Pick<typeof themeAssetsApi, 'list' | 'getBlob' | 'upload'>
+  themeAssetsApi: Pick<typeof themeAssetsApi, 'downloadThemePack' | 'upload'>
   toast: Pick<typeof toast, 'success' | 'error' | 'info'>
-}
-
-async function blobToBase64(blob: Blob): Promise<string> {
-  const buffer = await blob.arrayBuffer()
-  let binary = ''
-  const bytes = new Uint8Array(buffer)
-  for (let i = 0; i < bytes.length; i += 1) binary += String.fromCharCode(bytes[i])
-  return btoa(binary)
 }
 
 function base64ToFile(dataBase64: string, filename: string, mimeType: string): File {
@@ -39,30 +31,12 @@ export function createThemePackActions(
   { theme, customCSS, componentOverrides, savedThemes, applyThemePack, addSavedTheme }: ThemePackState,
   { t, themeAssetsApi, toast }: ThemePackServices,
 ) {
-  const buildPackAssets = async (): Promise<ThemePackAsset[]> => {
-    const bundleId = customCSS.bundleId
-    if (!bundleId) return []
-    const assets = await themeAssetsApi.list(bundleId)
-    return Promise.all(assets.map(async (asset) => {
-      const blob = await themeAssetsApi.getBlob(asset.id)
-      return {
-        slug: asset.slug,
-        originalFilename: asset.original_filename,
-        mimeType: asset.mime_type,
-        tags: asset.tags,
-        metadata: asset.metadata || {},
-        dataBase64: await blobToBase64(blob),
-      }
-    }))
-  }
-
   const handleExportPack = async () => {
     try {
-      const assets = await buildPackAssets()
-      const pack = createThemePack(theme, customCSS, componentOverrides, assets, {
+      const pack = createThemePack(theme, customCSS, componentOverrides, [], {
         name: activeSavedThemeName(savedThemes, customCSS.bundleId) || theme?.name || t('customThemeName'),
       })
-      await exportThemePack(pack)
+      await themeAssetsApi.downloadThemePack(pack)
       toast.success(t('exportSuccess'))
     } catch (err: any) {
       toast.error(err?.body?.error || err?.message || t('exportFailed'))
