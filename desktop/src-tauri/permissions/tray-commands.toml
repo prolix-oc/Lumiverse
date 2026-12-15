@@ -26,7 +26,7 @@ commands.allow = [
   "reload_frontend",
   "save_frontend_bounds",
   "frontend_visible",
-  "frontend_exists",
+  "frontend_window_state",
   "show_frontend_url_settings",
   "show_extension_widget",
   "return_extension_widget_from_tray"

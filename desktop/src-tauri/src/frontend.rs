@@ -365,6 +365,38 @@ pub fn emit_frontend_presence<R: tauri::Runtime>(
     let _ = app.emit_to(FRONTEND_LABEL, "desktop-presence-changed", presence);
 }
 
+/// Native window state consumed by the tray menu. The title bar's close button
+/// hides the frontend to the tray instead of destroying it, so `exists` alone
+/// cannot represent whether the integrated browser is open.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWindowState {
+    exists: bool,
+    visible: bool,
+}
+
+impl FrontendWindowState {
+    const CLOSED: Self = Self {
+        exists: false,
+        visible: false,
+    };
+}
+
+fn frontend_window_state_for<R: tauri::Runtime>(app: &AppHandle<R>) -> FrontendWindowState {
+    match app.get_webview_window(FRONTEND_LABEL) {
+        Some(window) => FrontendWindowState {
+            exists: true,
+            visible: window.is_visible().unwrap_or(false),
+        },
+        None => FrontendWindowState::CLOSED,
+    }
+}
+
+fn emit_frontend_window_state<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let state = frontend_window_state_for(app);
+    let _ = app.emit_to("main", "desktop-frontend-window-state", state);
+}
+
 /// A small, local-only cache written by the trusted frontend after it has
 /// resolved its theme. It lets a new remote WebView draw a familiar titlebar
 /// and surface before the full page bundle has loaded.
@@ -846,6 +878,7 @@ fn reveal_frontend_window<R: tauri::Runtime>(
     window.show().map_err(|error| error.to_string())?;
     window.set_focus().map_err(|error| error.to_string())?;
     emit_frontend_presence(app, window);
+    emit_frontend_window_state(app);
     Ok(())
 }
 
@@ -856,6 +889,7 @@ pub fn hide_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) {
         let _ = window.hide();
         let _ = set_frontend_task_switcher_visible(app, &window, false);
         emit_frontend_presence(app, &window);
+        emit_frontend_window_state(app);
     }
 }
 
@@ -1089,6 +1123,11 @@ pub fn show_frontend(
                         "[desktop-appearance] failed to clear Wayland background effect: {error}"
                     );
                 }
+                let _ = close_app.emit_to(
+                    "main",
+                    "desktop-frontend-window-state",
+                    FrontendWindowState::CLOSED,
+                );
             }
             _ => {}
         }
@@ -1113,6 +1152,7 @@ pub fn show_frontend(
     )?;
     window.set_focus().map_err(|e| e.to_string())?;
     emit_frontend_presence(&app, &window);
+    emit_frontend_window_state(&app);
     Ok(())
 }
 
@@ -1149,6 +1189,7 @@ pub fn close_frontend(
         }
     }
 
+    emit_frontend_window_state(&app);
     app.emit_to(
         "main",
         "desktop-widget-catalog",
@@ -1212,8 +1253,8 @@ pub fn frontend_presence(app: AppHandle) -> Option<FrontendPresence> {
 }
 
 #[tauri::command]
-pub fn frontend_exists(app: AppHandle) -> bool {
-    app.get_webview_window(FRONTEND_LABEL).is_some()
+pub fn frontend_window_state(app: AppHandle) -> FrontendWindowState {
+    frontend_window_state_for(&app)
 }
 
 /// The frontend owns the live Spindle placement registry. It publishes only

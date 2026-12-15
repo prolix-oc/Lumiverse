@@ -34,6 +34,7 @@ import { createDiscordPresenceRefreshQueue } from "./discord-presence";
 import { restoreDesktopSession, type DesktopUpdateResume } from "./update-resume";
 import { installDesktopRelease, type DesktopUpdateChannel, type DesktopUpdateInfo, type DesktopReleaseUpdate } from "./desktop-updates";
 import { type InstanceConnection, type InstanceConnectionChange, LOCAL_INSTANCE_CONNECTION } from "./instance-connection";
+import { frontendMenuState, type FrontendWindowState } from "./frontend-menu";
 import {
   pendingRemoteSnapshot,
   type RemoteInstanceSnapshot,
@@ -254,15 +255,25 @@ function formatElapsed(elapsedMs: number | null | undefined): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-async function updateFrontendMenu(): Promise<void> {
-  const running = serverState === "running" || externalRunning;
-  const frontendAvailable = running || isRemoteMode();
-  const exists = await invoke<boolean>("frontend_exists").catch(() => false);
+// Serialize menu reconciliation so overlapping native state events and menu
+// actions cannot apply an older snapshot after a newer one.
+let frontendMenuUpdate = Promise.resolve();
 
-  await openIntegratedBrowserItem.setEnabled(frontendAvailable || exists);
-  await closeIntegratedBrowserItem.setEnabled(exists);
-  await openDefaultBrowserItem.setEnabled(frontendAvailable);
-  await reloadIntegratedBrowserItem.setEnabled(exists);
+function updateFrontendMenu(): Promise<void> {
+  const task = frontendMenuUpdate.then(async () => {
+    const running = serverState === "running" || externalRunning;
+    const frontendAvailable = running || isRemoteMode();
+    const windowState = await invoke<FrontendWindowState>("frontend_window_state")
+      .catch((): FrontendWindowState => ({ exists: false, visible: false }));
+    const menu = frontendMenuState(frontendAvailable, windowState);
+
+    await openIntegratedBrowserItem.setEnabled(menu.open);
+    await closeIntegratedBrowserItem.setEnabled(menu.close);
+    await openDefaultBrowserItem.setEnabled(menu.defaultBrowser);
+    await reloadIntegratedBrowserItem.setEnabled(menu.reload);
+  });
+  frontendMenuUpdate = task.catch(() => {});
+  return task;
 }
 
 // Window creation is asynchronous on Windows. Keep repeated activation and
@@ -1629,6 +1640,9 @@ async function boot(): Promise<void> {
 
   await refreshNetworkAccess();
   await buildTray();
+  await listen("desktop-frontend-window-state", () => {
+    void updateFrontendMenu().catch((error) => console.warn("Unable to reconcile tray browser state", error));
+  });
   await updateMenu();
   void checkDesktopUpdates();
   setInterval(() => { void checkDesktopUpdates(); }, 6 * 60 * 60 * 1000);

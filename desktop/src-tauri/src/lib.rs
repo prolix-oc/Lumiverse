@@ -290,7 +290,7 @@ pub fn run() {
             frontend::save_frontend_bounds,
             frontend::frontend_visible,
             frontend::frontend_presence,
-            frontend::frontend_exists,
+            frontend::frontend_window_state,
             frontend::configure_frontend_appearance,
             frontend::cache_frontend_startup_appearance,
             frontend::show_frontend_url_settings,
