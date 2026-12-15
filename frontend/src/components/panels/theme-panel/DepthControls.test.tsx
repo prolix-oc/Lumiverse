@@ -117,3 +117,29 @@ test('commits the final range value after pointer release and cancels a pending 
     window.cancelAnimationFrame = originalCancel
   }
 })
+
+test('offers the floating chat bar toggle only while liquid glass is live', () => {
+  const changes: boolean[] = []
+  const render = (props: { liquidGlass: boolean; onFloatingChatToolbarToggle?: (v: boolean) => void; floatingChatToolbar?: boolean }) =>
+    act(() => root.render(
+      <DepthControls radiusScale={1} enableGlass liquidGlass={props.liquidGlass} fontScale={1} uiScale={1}
+        floatingChatToolbar={props.floatingChatToolbar}
+        onRadiusChange={() => {}} onGlassToggle={() => {}} onLiquidGlassToggle={() => {}} onFontScaleChange={() => {}} onUiScaleChange={() => {}}
+        onFloatingChatToolbarToggle={props.onFloatingChatToolbarToggle} />,
+    ))
+  const switcher = () => host.querySelector<HTMLButtonElement>('button[aria-label="floatingTopBar.label"]')
+
+  render({ liquidGlass: false, onFloatingChatToolbarToggle: (v) => changes.push(v) })
+  expect(switcher()).toBeNull()
+
+  render({ liquidGlass: true, floatingChatToolbar: true, onFloatingChatToolbarToggle: (v) => changes.push(v) })
+  expect(switcher()?.getAttribute('aria-checked')).toBe('true')
+  act(() => switcher()!.click())
+  expect(changes).toEqual([false])
+
+  render({ liquidGlass: true, floatingChatToolbar: false, onFloatingChatToolbarToggle: (v) => changes.push(v) })
+  expect(switcher()?.getAttribute('aria-checked')).toBe('false')
+
+  render({ liquidGlass: true, onFloatingChatToolbarToggle: undefined })
+  expect(switcher()).toBeNull()
+})

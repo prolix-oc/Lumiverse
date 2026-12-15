@@ -98,10 +98,17 @@ export function applyGlassAttributes(
     root.removeAttribute('data-glass')
   }
 
-  if (isLiquidGlassActive(config, prefersReducedMotion)) {
+  const liquidGlassOn = isLiquidGlassActive(config, prefersReducedMotion)
+  if (liquidGlassOn) {
     root.setAttribute('data-liquid-glass', '')
   } else {
     root.removeAttribute('data-liquid-glass')
+  }
+
+  if (liquidGlassOn && config.floatingChatToolbar !== false) {
+    root.setAttribute('data-floating-chat-toolbar', '')
+  } else {
+    root.removeAttribute('data-floating-chat-toolbar')
   }
 }
 

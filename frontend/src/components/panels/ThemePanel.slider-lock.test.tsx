@@ -39,11 +39,13 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); host.remove() })
 
-test('locks all six sliders on touch devices and lets the user unlock and relock', () => {
+test('locks all sliders on touch devices and lets the user unlock and relock', () => {
   coarse = true
   act(() => root.render(<ThemePanel />))
   const sliders = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="range"]'))
-  expect(sliders).toHaveLength(6)
+  // Three accent sliders, three depth sliders, and the fifteen material
+  // sliders the liquid-glass studio adds; every one must follow the lock.
+  expect(sliders).toHaveLength(21)
   expect(sliders.every((input) => input.disabled)).toBe(true)
   const button = host.querySelector<HTMLButtonElement>('button[aria-pressed]')!
   expect(button.getAttribute('aria-pressed')).toBe('true')
@@ -65,7 +67,9 @@ test('keeps desktop sliders unlocked until explicitly locked', () => {
 test('each editing section has a synchronized unlock button and protects primary colors', () => {
   coarse = true
   act(() => root.render(<ThemePanel />))
-  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('button[aria-pressed]'))
+  // Preset chips are aria-pressed toggles too, but they live in the material
+  // studio's group, not directly under a section like the three lock buttons.
+  const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('section > button[aria-pressed]'))
   expect(buttons).toHaveLength(3)
   expect(buttons.every((button) => button.parentElement?.tagName === 'SECTION')).toBe(true)
   const swatches = Array.from(host.querySelectorAll<HTMLButtonElement>('button[aria-label^="hue:"]'))

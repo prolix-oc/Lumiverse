@@ -3097,6 +3097,45 @@
       "hint": "Refracts and blurs the backdrop behind surfaces. Requires glass effects.",
       "requiresGlass": "Turn on glass effects first"
     },
+    "floatingTopBar": {
+      "label": "Floating chat bar",
+      "hint": "Keeps the chat actions as a glass pill and lets messages start at the top. Off restores the full top dock."
+    },
+    "liquidGlassStudio": {
+      "title": "Material",
+      "hint": "Every value saves with the theme. Drag a slider, or start from a preset.",
+      "reset": "Reset material",
+      "presets": "Material presets",
+      "preset": {
+        "subtle": "Subtle",
+        "balanced": "Balanced",
+        "bold": "Bold",
+        "crystal": "Crystal"
+      },
+      "group": {
+        "lens": "Lens",
+        "edge": "Edge",
+        "body": "Body",
+        "highlights": "Highlights"
+      },
+      "refraction": "Refraction",
+      "cornerRadius": "Roundness",
+      "blurRadius": "Blur",
+      "saturation": "Color",
+      "edgeIntensity": "Edge strength",
+      "edgeDistance": "Edge falloff",
+      "rimIntensity": "Rim strength",
+      "rimDistance": "Rim falloff",
+      "cornerBoost": "Corner glow",
+      "baseIntensity": "Center strength",
+      "baseDistance": "Center falloff",
+      "rippleEffect": "Ripple",
+      "tintOpacity": "Tint",
+      "specularStrength": "Specular",
+      "rimStrength": "Rim highlight",
+      "warp": "Center warp",
+      "warpHint": "Refracts the middle of a surface like a magnifying lens."
+    },
     "renderingMode": {
       "label": "Rendering",
       "hint": "Efficiency uses an opaque window without desktop blur on all platforms. Restart the desktop app after changing window transparency. Quality also enables high-refresh rendering on supported macOS displays.",

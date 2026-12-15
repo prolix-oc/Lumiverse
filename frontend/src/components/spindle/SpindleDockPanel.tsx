@@ -197,6 +197,7 @@ export default function SpindleDockPanel({ panel }: Props) {
         isResizing && styles.resizing,
       )}
       style={sizeStyle}
+      data-liquid-glass-surface=""
     >
       {!panel.chromeless && (
         <div className={styles.header}>

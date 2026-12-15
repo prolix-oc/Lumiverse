@@ -53,6 +53,12 @@
   gap: 8px;
 }
 
+:global([data-glass]) .popover {
+  background: var(--lcs-glass-bg, var(--lumiverse-fill));
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 .popoverTitle {
   font-size: calc(11px * var(--lumiverse-font-scale, 1));
   font-weight: 600;

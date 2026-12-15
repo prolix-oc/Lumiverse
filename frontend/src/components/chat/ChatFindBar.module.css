@@ -10,6 +10,11 @@
   transition: opacity 180ms ease, transform 180ms ease;
 }
 
+:global([data-glass]) .bar {
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 .searchIcon {
   flex: 0 0 auto;
   color: var(--lumiverse-text-dim);

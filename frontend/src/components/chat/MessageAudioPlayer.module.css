@@ -404,6 +404,12 @@
   z-index: 50;
 }
 
+:global([data-glass]) .volumePopover {
+  background: var(--lcs-glass-bg, var(--lumiverse-surface-raised));
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
 @media (max-width: 480px) {
   .player {
     min-width: 180px;

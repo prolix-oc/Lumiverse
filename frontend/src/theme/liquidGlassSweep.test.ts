@@ -126,6 +126,31 @@ describe('liquid glass refraction sweep', () => {
     expect(body).toMatch(/pointer-events:\s*none/)
   })
 
+  test('softens the composer lens instead of dropping it', () => {
+    // The lens is sized in bounding-box units, so the full-strength field on a
+    // wide, short composer pulls the chat lines behind it toward the middle.
+    // The composer keeps a refraction at a fraction of that strength, and
+    // softens its backdrop first so the movement reads as glass.
+    const composer = read('components/chat/InputArea.module.css')
+    const rule = composer.match(/:global\(html\[data-liquid-glass\]\)\s*\.container\s*\{([^}]*)\}/)
+    expect(rule).not.toBeNull()
+    expect(rule![1]).toMatch(/--lcs-liquid-min-blur:\s*9px/)
+
+    const global = read('theme/global.css')
+    const surface = global.match(/html\[data-liquid-glass\] \[data-liquid-glass-surface\] \{([^}]*)\}/)
+    expect(surface).not.toBeNull()
+    expect(surface![1]).toMatch(
+      /blur\(max\(var\(--lcs-liquid-min-blur, 0px\), var\(--lcs-liquid-blur, 10px\)\)\)/,
+    )
+
+    const softRule = global.match(/html\[data-liquid-glass\] \[data-liquid-glass-soft-lens\] \{([^}]*)\}/)
+    expect(softRule).not.toBeNull()
+    expect(softRule![1]).toMatch(/--lcs-liquid-filter:\s*url\(#liquid-glass-lens-soft\)/)
+    expect(readFileSync(join(srcDir, 'components/chat/InputArea.tsx'), 'utf8')).toMatch(
+      /data-liquid-glass-soft-lens=""/,
+    )
+  })
+
   test('sizes the filter region to the element, and fills it in bounding-box units', () => {
     // Two things keep the map on the surface. `backdrop-filter` is clipped to
     // the element, so a region wider than the element is discarded. And

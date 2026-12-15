@@ -102,6 +102,14 @@
     inset 0 -1px 0 var(--lcs-glass-border);
 }
 
+/* The composer sits over moving chat text, so its backdrop is frosted harder
+   than a free-standing pane: the tint and rim stay, and the blur leaves the
+   transcript behind as a ghost of itself — readable as texture, not as words —
+   while the softened lens keeps the edge refracting. */
+:global(html[data-liquid-glass]) .container {
+  --lcs-liquid-min-blur: 9px;
+}
+
 .container > :not([data-composer-formatting]) {
   position: relative;
 }

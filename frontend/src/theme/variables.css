@@ -153,6 +153,7 @@
   --lcs-liquid-specular: transparent;
   --lcs-liquid-rim: transparent;
   --lcs-liquid-blur: 0px;
+  --lcs-liquid-saturation: 1;
   /* `--lcs-liquid-filter` (the displacement filter appended to every glass
      surface's `backdrop-filter`) is deliberately not declared here: it is
      filled only inside the `@supports` probe in global.css, so an engine that

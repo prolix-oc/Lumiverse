@@ -51,6 +51,20 @@ describe('applyGlassAttributes', () => {
     applyGlassAttributes({ ...glassBase, liquidGlass: false }, false)
     expect(document.documentElement.hasAttribute('data-liquid-glass')).toBe(false)
   })
+
+  test('floats the chat toolbar by default and honors the opt-out', () => {
+    applyGlassAttributes(glassBase, false)
+    expect(document.documentElement.hasAttribute('data-floating-chat-toolbar')).toBe(true)
+    applyGlassAttributes({ ...glassBase, floatingChatToolbar: false }, false)
+    expect(document.documentElement.hasAttribute('data-floating-chat-toolbar')).toBe(false)
+    applyGlassAttributes({ ...glassBase, floatingChatToolbar: true }, false)
+    expect(document.documentElement.hasAttribute('data-floating-chat-toolbar')).toBe(true)
+  })
+
+  test('never floats the chat toolbar without liquid glass', () => {
+    applyGlassAttributes({ ...glassBase, liquidGlass: false, floatingChatToolbar: true }, false)
+    expect(document.documentElement.hasAttribute('data-floating-chat-toolbar')).toBe(false)
+  })
 })
 
 describe('toOpaqueRgb', () => {

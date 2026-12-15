@@ -2,7 +2,8 @@ import { useState, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Toggle } from '@/components/shared/Toggle'
 import { MIN_UI_SCALE, MAX_UI_SCALE, normalizeUiScale } from '@/lib/uiScale'
-import type { DesktopBackground, RenderingMode } from '@/types/theme'
+import type { DesktopBackground, LiquidGlassControls, RenderingMode } from '@/types/theme'
+import LiquidGlassStudio from './LiquidGlassStudio'
 import styles from './DepthControls.module.css'
 
 interface DepthControlsProps {
@@ -10,11 +11,16 @@ interface DepthControlsProps {
   radiusScale: number
   enableGlass: boolean
   liquidGlass: boolean
+  liquidGlassControls?: LiquidGlassControls
+  floatingChatToolbar?: boolean
   fontScale: number
   uiScale: number
   onRadiusChange: (v: number) => void
   onGlassToggle: (v: boolean) => void
   onLiquidGlassToggle: (v: boolean) => void
+  onLiquidGlassControlsChange?: (patch: Partial<LiquidGlassControls>) => void
+  onLiquidGlassControlsReset?: () => void
+  onFloatingChatToolbarToggle?: (v: boolean) => void
   onFontScaleChange: (v: number) => void
   onUiScaleChange: (v: number) => void
   showDesktopBackgroundControls?: boolean
@@ -152,6 +158,11 @@ export default function DepthControls({
   onRadiusChange,
   onGlassToggle,
   onLiquidGlassToggle,
+  liquidGlassControls,
+  floatingChatToolbar = true,
+  onLiquidGlassControlsChange,
+  onLiquidGlassControlsReset,
+  onFloatingChatToolbarToggle,
   onFontScaleChange,
   onUiScaleChange,
   showDesktopBackgroundControls = false,
@@ -262,6 +273,30 @@ export default function DepthControls({
           title={enableGlass ? undefined : t('liquidGlass.requiresGlass')}
         />
       </div>
+
+      {liquidGlass && enableGlass && onFloatingChatToolbarToggle && (
+        <div className={styles.switchRow}>
+          <span className={styles.switchText}>
+            <span className={styles.label}>{t('floatingTopBar.label')}</span>
+            <span className={styles.hint}>{t('floatingTopBar.hint')}</span>
+          </span>
+          <Toggle.Switch
+            checked={floatingChatToolbar}
+            onChange={onFloatingChatToolbarToggle}
+            disabled={slidersLocked}
+            aria-label={t('floatingTopBar.label')}
+          />
+        </div>
+      )}
+
+      {liquidGlass && enableGlass && liquidGlassControls && onLiquidGlassControlsChange && onLiquidGlassControlsReset && (
+        <LiquidGlassStudio
+          controls={liquidGlassControls}
+          onChange={onLiquidGlassControlsChange}
+          onReset={onLiquidGlassControlsReset}
+          disabled={slidersLocked}
+        />
+      )}
 
       {showDesktopBackgroundControls && onDesktopBackgroundChange && (
         <>

@@ -471,6 +471,74 @@
 
 /* Suite owns alternate native-action placement. Keep the original core rail
    alignment unless ChatView explicitly opts into that Suite-owned contract. */
+/* The toolbar paints the glass wash but had no backdrop filter, so it read as a
+   flat strip beside the refracting input bar. It sits over the app wallpaper,
+   not inside another pane, so it gets the full blur + displacement. */
+:global([data-glass]) .chatToolbar {
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
+/* Over a dark scene the strip's 55% deep wash is indistinguishable from the
+   page, so the three native actions looked like loose glyphs. Give the action
+   row its own glass capsule: the liquid tint, a specular lip, an inset rim,
+   and the same displacement filter. The bar underneath keeps the wash and adds
+   the same edge highlights, so the chrome reads as one piece of material. */
+:global([data-liquid-glass]) .chatToolbar {
+  background: color-mix(in srgb, var(--lcs-glass-bg, var(--lumiverse-bg)) 70%, var(--lcs-liquid-tint, transparent));
+  box-shadow:
+    inset 0 1px 0 -1px var(--lcs-liquid-specular, transparent),
+    inset 0 -1px 0 var(--lcs-liquid-rim, transparent);
+}
+
+:global([data-liquid-glass]) .nativeDockActions {
+  padding: 2px 4px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--lcs-liquid-tint, transparent) 80%, transparent);
+  border: 1px solid var(--lcs-glass-border, var(--lumiverse-border));
+  box-shadow:
+    inset 1px 1px 0 -1px var(--lcs-liquid-specular, transparent),
+    inset 0 0 4px 0 var(--lcs-liquid-specular, transparent),
+    inset 0 0 2px 1px var(--lcs-liquid-rim, transparent);
+  backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+  -webkit-backdrop-filter: blur(var(--lcs-glass-blur, 8px)) saturate(var(--lcs-liquid-saturation, 1.35)) var(--lcs-liquid-filter, );
+}
+
+:global([data-liquid-glass]) .nativeDockActions .toolbarBtn {
+  opacity: 1;
+  color: var(--lumiverse-text-muted);
+  border-radius: 999px;
+}
+
+:global([data-liquid-glass]) .nativeDockActions .toolbarBtn:hover {
+  color: var(--lumiverse-text);
+  background: color-mix(in srgb, var(--lcs-liquid-specular, transparent) 16%, transparent);
+}
+
+/* Native-only top dock: the strip is gone, the action capsule floats over the
+   conversation, and the message list starts at the top of the page. Extensions
+   or a docked Quick Toolbar still need the rail, so those keep the bar. */
+:global(html[data-floating-chat-toolbar]) .chatColumnInner > .chatToolbar[data-dock-request='strip']:not([data-spindle-occupied]):not(:has(> [data-component='QuickToolbar'])) {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: auto;
+  width: auto;
+  min-height: 0;
+  padding: 6px 12px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  z-index: 20;
+  pointer-events: none;
+}
+
+:global(html[data-floating-chat-toolbar]) .chatColumnInner > .chatToolbar[data-dock-request='strip']:not([data-spindle-occupied]):not(:has(> [data-component='QuickToolbar'])) .nativeDockActions {
+  pointer-events: auto;
+}
+
 .chatToolbar[data-native-action-side] {
   justify-content: flex-start;
   padding: 6px 8px;
