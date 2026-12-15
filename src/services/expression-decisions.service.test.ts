@@ -213,7 +213,7 @@ function stagedChoice(choose: (questionId: string, request: DecisionEvaluationIn
 }
 
 test("stages a structured sprite pack by state before choosing its emotion", async () => {
-  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_1" : "sprite_1");
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_1" : id === "character_1_tone" ? "neutral" : "sprite_1");
   const selections = await selectDecisionExpressions({
     ...input,
     recentMessages: [{ role: "assistant", content: "She laughed happily at his joke." }],
@@ -228,8 +228,19 @@ test("stages a structured sprite pack by state before choosing its emotion", asy
       instructions: expect.stringContaining("independent visual states"),
       criteria: { state_1: "clothed", state_2: "nude" },
     },
+    character_1_tone: {
+      type: "choice",
+      instructions: expect.stringContaining("calm, ordinary moment"),
+      criteria: {
+        neutral: expect.stringContaining("calm, ordinary"),
+        emotional: expect.stringContaining("specific emotion"),
+      },
+    },
   });
   expect(stateRequest!.state).not.toHaveProperty("current_sprites");
+  expect(stateRequest!.questions.character_1_state).toMatchObject({
+    instructions: expect.stringContaining("clothed = fully or mostly dressed"),
+  });
   expect(expressionRequest!.questions).toEqual({
     character_1: {
       type: "choice",
@@ -245,7 +256,7 @@ test("stages a structured sprite pack by state before choosing its emotion", asy
 });
 
 test("keeps a structured pack's current state and sprite when the model abstains", async () => {
-  const evaluate = stagedChoice(() => "keep_current");
+  const evaluate = stagedChoice((id) => id === "character_1_tone" ? "neutral" : "keep_current");
   const previous = { label: "hero-clothed-neutral", imageId: "c-neutral" };
   const selections = await selectDecisionExpressions({
     ...input,
@@ -270,7 +281,7 @@ test("keeps a structured pack's current state and sprite when the model abstains
 });
 
 test("drops keep_current and current state after a staged state change", async () => {
-  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : "sprite_4");
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : id === "character_1_tone" ? "neutral" : "sprite_4");
   const previous = { label: "hero-clothed-neutral", imageId: "c-neutral" };
   const selections = await selectDecisionExpressions({
     ...input,
@@ -291,7 +302,7 @@ test("drops keep_current and current state after a staged state change", async (
 });
 
 test("resolves keep_current within the selected state group instead of the global default", async () => {
-  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : "keep_current");
+  const evaluate = stagedChoice((id) => id === "character_1_state" ? "state_2" : id === "character_1_tone" ? "neutral" : "keep_current");
   const selections = await selectDecisionExpressions({
     ...input,
     recentMessages: [{ role: "assistant", content: "She stood naked in the doorway." }],
@@ -317,4 +328,62 @@ test("does not stage packs that only share a common word", async () => {
   expect(evaluate).toHaveBeenCalledTimes(1);
   expect(Object.keys(evaluate.mock.calls[0]![1].questions)).toEqual(["character_1"]);
   expect(selections).toEqual([{ label: "red_apron", imageId: "a" }]);
+});
+
+test("promotes the strongest non-neutral choice when the tone gate detects emotion", async () => {
+  const evaluate = mock(async (_user: string, request: DecisionEvaluationInput) => {
+    validateDecisionInput(request);
+    const answers: Record<string, unknown> = {};
+    for (const [id, question] of Object.entries(request.questions)) {
+      if (question.type !== "choice") throw new Error("Expected Choice");
+      if (id === "character_1_state") {
+        answers[id] = { type: "choice", choice: "state_1", confidence: 1, probabilities: { state_1: 1, state_2: 0 } };
+      } else if (id === "character_1_tone") {
+        answers[id] = { type: "choice", choice: "emotional", confidence: 1, probabilities: { neutral: 0, emotional: 1 } };
+      } else {
+        answers[id] = {
+          type: "choice", choice: "sprite_3", confidence: 0.4,
+          probabilities: { sprite_1: 0.2, sprite_2: 0.3, sprite_3: 0.4, keep_current: 0.1 },
+        };
+      }
+    }
+    return inspectDecisionAnswers({ model: "fixture", answers }, request.questions);
+  });
+  const selections = await selectDecisionExpressions({
+    ...input,
+    recentMessages: [{ role: "assistant", content: "She looked up at him with longing and pulled him close." }],
+    targets: [{ name: "Hero", mappings: stagedMappings, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(selections).toEqual([{ label: "hero-clothed-anger", imageId: "c-anger" }]);
+});
+
+test("leaves neutral selected when the tone gate says neutral", async () => {
+  const evaluate = mock(async (_user: string, request: DecisionEvaluationInput) => {
+    validateDecisionInput(request);
+    const answers: Record<string, unknown> = {};
+    for (const [id, question] of Object.entries(request.questions)) {
+      if (question.type !== "choice") throw new Error("Expected Choice");
+      if (id === "character_1_state") {
+        answers[id] = { type: "choice", choice: "state_1", confidence: 1, probabilities: { state_1: 1, state_2: 0 } };
+      } else if (id === "character_1_tone") {
+        answers[id] = { type: "choice", choice: "neutral", confidence: 1, probabilities: { neutral: 1, emotional: 0 } };
+      } else {
+        answers[id] = {
+          type: "choice", choice: "sprite_3", confidence: 0.4,
+          probabilities: { sprite_1: 0.2, sprite_2: 0.3, sprite_3: 0.4, keep_current: 0.1 },
+        };
+      }
+    }
+    return inspectDecisionAnswers({ model: "fixture", answers }, request.questions);
+  });
+  const selections = await selectDecisionExpressions({
+    ...input,
+    recentMessages: [{ role: "assistant", content: "She sat quietly by the window." }],
+    targets: [{ name: "Hero", mappings: stagedMappings, defaultLabel: "hero-clothed-neutral" }],
+  }, evaluate);
+
+  expect(evaluate).toHaveBeenCalledTimes(2);
+  expect(selections).toEqual([{ label: "hero-clothed-neutral", imageId: "c-neutral" }]);
 });
