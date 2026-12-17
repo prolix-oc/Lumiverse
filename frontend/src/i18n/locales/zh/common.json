@@ -37,6 +37,7 @@
     "done": "完成",
     "apply": "应用",
     "reset": "重置",
+    "undo": "撤销",
     "restoreDefault": "恢复服务器默认",
     "enabled": "已启用",
     "disabled": "已禁用"
@@ -48,6 +49,7 @@
     "zh-TW": "繁體中文",
     "ja": "日本語",
     "fr": "Français",
+    "it": "Italiano",
     "de": "德语",
     "ko": "한국어",
     "helper": "选择应用中菜单、按钮和标签的显示语言。"
@@ -97,6 +99,7 @@
     "contextFixedOverBudget": "固定提示词开销（{{fixed}} tokens）已超出输入预算 {{over}} tokens。仅聊天历史可被裁剪，请缩减系统/世界书/预设内容、增大上下文或降低 Max Tokens。",
     "contextNoHistoryRoom": "固定提示词开销已占满预算，无法容纳聊天历史。系统提示词等固定块不会被裁剪；请增大上下文、降低 Max Tokens 或缩短固定提示词。",
     "contextClipped": "已裁剪 {{messages}} 条聊天历史以适配剩余预算（丢弃 {{tokens}} tokens）。",
+    "contextAnchorNearLimit": "受保护的上下文距锚点上限仅剩 {{remaining}} tokens。请增大上下文大小或降低最大回复长度，否则将无法容纳。",
     "contextClipped_plural": "已裁剪 {{messages}} 条聊天历史以适配剩余预算（丢弃 {{tokens}} tokens）。",
     "componentCrashed": "自定义 {{name}} 崩溃 — 已回退为默认组件",
     "overrideError": "{{name}} 覆盖：{{error}}",
