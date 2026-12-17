@@ -95,7 +95,7 @@
       "description": "配置敘事結構與故事節拍"
     },
     "panel-dream-weaver": {
-      "label": "夢境編織",
+      "label": "Weaver",
       "description": "從想象中創建角色"
     },
     "panel-connections": {
@@ -119,8 +119,8 @@
       "description": "編輯世界書條目"
     },
     "panel-cortex": {
-      "label": "記憶皮層",
-      "description": "查看並管理記憶皮層條目"
+      "label": "Memory Cortex",
+      "description": "查看並管理Memory Cortex條目"
     },
     "panel-databank": {
       "label": "資料庫",
@@ -136,7 +136,7 @@
     },
     "panel-prompt": {
       "label": "編排",
-      "description": "選擇 Lumia、Loom、主權之手與上下文過濾"
+      "description": "選擇 Lumia、Loom、Sovereign Hand與上下文過濾"
     },
     "panel-council": {
       "label": "議會",
@@ -215,8 +215,8 @@
       "description": "配置嵌入模型與向量存儲"
     },
     "settings-memoryCortex": {
-      "label": "記憶皮層設置",
-      "description": "配置記憶皮層提取與顯著性"
+      "label": "Memory Cortex設置",
+      "description": "配置Memory Cortex提取與顯著性"
     },
     "settings-notifications": {
       "label": "通知",
