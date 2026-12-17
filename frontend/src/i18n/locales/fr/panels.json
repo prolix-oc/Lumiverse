@@ -3955,7 +3955,7 @@
       "sourceChat": "CHAT",
       "sourcePersona": "PERSONA",
       "sourceCharacter": "PERSONNAGE",
-      "sourceConnection": "CONNECTICUT",
+      "sourceConnection": "CONN",
       "sourceDefault": "DÉFAUT",
       "reapplied": "Profil par défaut réappliqué",
       "alreadyDefault": "Les états de blocage correspondent déjà aux valeurs par défaut"
