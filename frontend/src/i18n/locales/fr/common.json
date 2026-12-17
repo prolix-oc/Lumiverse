@@ -37,6 +37,7 @@
     "done": "Terminé",
     "apply": "Appliquer",
     "reset": "Réinitialiser",
+    "undo": "Défaire",
     "restoreDefault": "Restaurer les paramètres par défaut du serveur",
     "enabled": "Activé",
     "disabled": "Désactivé"
@@ -48,6 +49,7 @@
     "zh-TW": "Chinois traditionnel",
     "ja": "日本語",
     "fr": "Français",
+    "it": "Italien",
     "de": "Allemand",
     "ko": "한국어",
     "helper": "Choisissez la langue des menus, boutons et libellés dans l'application."
@@ -97,6 +99,7 @@
     "contextFixedOverBudget": "La surcharge d'invite fixe (jetons {{fixed}}) dépasse déjà le budget d'entrée de {{over}} jetons. L'historique des discussions est la seule section éligible aux clips, donc réduisez le contenu système/WI/préréglé, augmentez la taille du contexte ou réduisez le nombre maximum de jetons.",
     "contextNoHistoryRoom": "La surcharge d'invite fixe ne laisse aucune place à l'historique des discussions. L'invite système et les autres blocs fixes ne sont pas coupés ; augmentez la taille du contexte, réduisez le nombre maximum de jetons ou raccourcissez le contenu de l'invite fixe.",
     "contextClipped": "Messages d'historique de discussion {{messages}} coupés pour s'adapter au budget d'historique restant (jetons {{tokens}} supprimés).",
+    "contextAnchorNearLimit": "Le contexte protégé se trouve à {{remaining}} jetons de sa limite d'ancrage. Augmentez la taille du contexte ou réduisez la réponse maximale avant qu'il ne puisse plus tenir.",
     "contextClipped_plural": "Messages d'historique de discussion {{messages}} coupés pour correspondre au budget d'historique restant (jetons {{tokens}} supprimés).",
     "componentCrashed": "Personnalisé {{name}} a planté - retour à la valeur par défaut",
     "overrideError": "{{name}} remplacement : {{error}}",
