@@ -1499,6 +1499,29 @@
     "vectorNotInit": "ベクトル ストアは初期化されていません。これは、エンベディングが最初に使用されるときに自動的に作成されます。",
     "vectorLoading": "ベクトル ストアのステータスをロード中..."
   },
+  "storageStatus": {
+    "title": "画像ストレージ",
+    "driverLabel": "ドライバー",
+    "statusLabel": "状態",
+    "reachable": "接続可能",
+    "unreachable": "接続不可",
+    "localOnly": "ローカルのみ",
+    "lastCheck": "最終確認",
+    "lastWrite": "最終アップロード",
+    "materialised": "ストレージから読み込み",
+    "persisted": "ストレージへ保存",
+    "check": "確認",
+    "checking": "確認中…",
+    "requestFailed": "ヘルスエンドポイントに接続できません: {{error}}",
+    "degradedHint": "オブジェクトストレージが最後の検査に応答しませんでした。キャッシュ済みの画像は引き続き表示され、新しいアップロードは復旧までこのサーバーに保持されます。",
+    "localHint": "画像はこのサーバーのディスクに保存されています。MEDIA_STORAGE=s3 と MEDIA_S3_* 変数を設定すると、S3 互換バケットに保存できます。",
+    "loading": "サーバーからの応答はまだありません。",
+    "driver": {
+      "local": "ローカルディスク",
+      "s3": "S3 互換バケット",
+      "unknown": "不明"
+    }
+  },
   "embeddings": {
     "title": "埋め込み",
     "loading": "エンベディング設定をロード中...",

@@ -1415,6 +1415,29 @@
     "vectorNotInit": "向量存储未初始化。首次使用嵌入时将自动创建。",
     "vectorLoading": "正在加载向量存储状态…"
   },
+  "storageStatus": {
+    "title": "图片存储",
+    "driverLabel": "驱动",
+    "statusLabel": "状态",
+    "reachable": "可访问",
+    "unreachable": "无法访问",
+    "localOnly": "仅本地",
+    "lastCheck": "上次检查",
+    "lastWrite": "上次上传",
+    "materialised": "从存储加载",
+    "persisted": "上传到存储",
+    "check": "检查",
+    "checking": "检查中…",
+    "requestFailed": "无法访问健康检查接口：{{error}}",
+    "degradedHint": "对象存储未响应上次探测。已缓存的图片仍可使用；新上传会保留在本服务器上，直到存储恢复。",
+    "localHint": "图片保存在本服务器磁盘上。设置 MEDIA_STORAGE=s3 及 MEDIA_S3_* 变量可改为存放在兼容 S3 的存储桶中。",
+    "loading": "尚未收到服务器响应。",
+    "driver": {
+      "local": "本地磁盘",
+      "s3": "兼容 S3 的存储桶",
+      "unknown": "未知"
+    }
+  },
   "embeddings": {
     "title": "嵌入",
     "loading": "正在加载嵌入设置…",

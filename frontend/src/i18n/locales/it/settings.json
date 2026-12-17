@@ -1415,6 +1415,29 @@
     "vectorNotInit": "Nessuno store vettoriale inizializzato. Verrà creato automaticamente al primo utilizzo degli embedding.",
     "vectorLoading": "Caricamento stato store vettoriale..."
   },
+  "storageStatus": {
+    "title": "Archivio immagini",
+    "driverLabel": "Driver",
+    "statusLabel": "Stato",
+    "reachable": "Raggiungibile",
+    "unreachable": "Non raggiungibile",
+    "localOnly": "Solo locale",
+    "lastCheck": "Ultimo controllo",
+    "lastWrite": "Ultimo caricamento",
+    "materialised": "Caricate dall'archivio",
+    "persisted": "Salvate nell'archivio",
+    "check": "Controlla",
+    "checking": "Controllo…",
+    "requestFailed": "Endpoint di stato non raggiungibile: {{error}}",
+    "degradedHint": "L'archivio oggetti non ha risposto all'ultimo controllo. Le immagini già in cache continuano a funzionare; i nuovi caricamenti restano su questo server finché non torna.",
+    "localHint": "Le immagini sono sul disco di questo server. Imposta MEDIA_STORAGE=s3 e le variabili MEDIA_S3_* per conservarle in un bucket compatibile S3.",
+    "loading": "Nessuna risposta dal server.",
+    "driver": {
+      "local": "Disco locale",
+      "s3": "Bucket compatibile S3",
+      "unknown": "Sconosciuto"
+    }
+  },
   "embeddings": {
     "title": "Embedding",
     "loading": "Caricamento impostazioni embedding...",

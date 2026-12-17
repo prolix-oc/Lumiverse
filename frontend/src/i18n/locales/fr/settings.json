@@ -1499,6 +1499,29 @@
     "vectorNotInit": "Aucun magasin de vecteurs initialisé. Il sera créé automatiquement lors de la première utilisation des intégrations.",
     "vectorLoading": "Chargement de l'état du magasin de vecteurs..."
   },
+  "storageStatus": {
+    "title": "Stockage d'images",
+    "driverLabel": "Pilote",
+    "statusLabel": "État",
+    "reachable": "Accessible",
+    "unreachable": "Inaccessible",
+    "localOnly": "Local uniquement",
+    "lastCheck": "Dernière vérification",
+    "lastWrite": "Dernier envoi",
+    "materialised": "Chargées depuis le stockage",
+    "persisted": "Envoyées au stockage",
+    "check": "Vérifier",
+    "checking": "Vérification…",
+    "requestFailed": "Point de contrôle injoignable : {{error}}",
+    "degradedHint": "Le stockage objet n'a pas répondu à la dernière vérification. Les images en cache continuent de fonctionner ; les nouveaux envois restent sur ce serveur jusqu'à son retour.",
+    "localHint": "Les images sont sur le disque de ce serveur. Définissez MEDIA_STORAGE=s3 et les variables MEDIA_S3_* pour les conserver dans un bucket compatible S3.",
+    "loading": "Aucune réponse du serveur pour l'instant.",
+    "driver": {
+      "local": "Disque local",
+      "s3": "Bucket compatible S3",
+      "unknown": "Inconnu"
+    }
+  },
   "embeddings": {
     "title": "Intégrations",
     "loading": "Chargement des paramètres d'intégration...",

@@ -6,6 +6,13 @@
     "server": "Der abgesicherte Theme-Modus ist für diesen Server aktiv. Benutzerdefiniertes CSS und Komponenten-Überschreibungen sind vorübergehend deaktiviert; entfernen Sie LUMIVERSE_SAFE_THEME und starten Sie neu, um sie wiederherzustellen.",
     "both": "Der abgesicherte Theme-Modus ist sowohl über die URL als auch über die Servereinstellungen aktiv. Benutzerdefiniertes CSS und Komponenten-Überschreibungen sind vorübergehend deaktiviert."
   },
+  "storageBanner": {
+    "title": "Bildspeicher nicht erreichbar",
+    "body": "Vorhandene Bilder werden weiterhin aus dem Cache geladen. Neues bleibt auf dem Server und wird übertragen, sobald der Speicher wieder antwortet.",
+    "retry": "Jetzt prüfen",
+    "checking": "Prüfe…",
+    "dismiss": "Ausblenden"
+  },
   "windowFileDrop": {
     "dropToImport": "Dateien zum Importieren ablegen",
     "chooseDestination": "Wohin sollen diese Dateien importiert werden?",

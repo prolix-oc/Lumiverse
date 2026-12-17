@@ -1499,6 +1499,29 @@
     "vectorNotInit": "向量存儲未初始化。首次使用嵌入時將自動創建。",
     "vectorLoading": "正在加載向量存儲狀態…"
   },
+  "storageStatus": {
+    "title": "圖片儲存",
+    "driverLabel": "驅動",
+    "statusLabel": "狀態",
+    "reachable": "可連線",
+    "unreachable": "無法連線",
+    "localOnly": "僅本機",
+    "lastCheck": "上次檢查",
+    "lastWrite": "上次上傳",
+    "materialised": "從儲存載入",
+    "persisted": "上傳至儲存",
+    "check": "檢查",
+    "checking": "檢查中…",
+    "requestFailed": "無法連線健康檢查端點：{{error}}",
+    "degradedHint": "物件儲存未回應上次探測。已快取的圖片仍可使用；新上傳會保留在本伺服器上，直到儲存恢復。",
+    "localHint": "圖片保存在本伺服器磁碟上。設定 MEDIA_STORAGE=s3 及 MEDIA_S3_* 變數可改為存放在相容 S3 的儲存桶中。",
+    "loading": "尚未收到伺服器回應。",
+    "driver": {
+      "local": "本機磁碟",
+      "s3": "相容 S3 的儲存桶",
+      "unknown": "未知"
+    }
+  },
   "embeddings": {
     "title": "嵌入",
     "loading": "正在加載嵌入設置…",

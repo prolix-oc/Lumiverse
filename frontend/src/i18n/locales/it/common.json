@@ -6,6 +6,13 @@
     "server": "La modalità tema sicuro è attiva per questo server. Il CSS personalizzato e gli override dei componenti sono temporaneamente disattivati; rimuovi LUMIVERSE_SAFE_THEME e riavvia per ripristinarli.",
     "both": "La modalità tema sicuro è attiva sia dall’URL sia dal server. Il CSS personalizzato e gli override dei componenti sono temporaneamente disattivati."
   },
+  "storageBanner": {
+    "title": "Archivio immagini non raggiungibile",
+    "body": "Le immagini già presenti continuano a caricarsi dalla cache. Le nuove restano sul server e verranno copiate quando l'archivio torna disponibile.",
+    "retry": "Controlla ora",
+    "checking": "Controllo…",
+    "dismiss": "Nascondi"
+  },
   "windowFileDrop": {
     "dropToImport": "Trascina i file qui per importarli",
     "chooseDestination": "Dove vuoi importare questi file?",
