@@ -118,7 +118,7 @@
     "cortex": {
       "shortName": "記憶",
       "tabName": "Memory Cortex",
-      "tabDescription": "查看並管理Memory Cortex條目",
+      "tabDescription": "查看並管理 Memory Cortex 條目",
       "tabHeaderTitle": "記憶"
     },
     "databank": {
@@ -142,7 +142,7 @@
     "prompt": {
       "shortName": "編排",
       "tabName": "編排",
-      "tabDescription": "選擇 Lumia、Loom、Sovereign Hand與上下文過濾",
+      "tabDescription": "選擇 Lumia、Loom、Sovereign Hand 與上下文過濾",
       "tabHeaderTitle": "編排"
     },
     "council": {
@@ -2740,7 +2740,7 @@
       "stats": "統計",
       "links": "鏈接"
     },
-    "warmupTitle": "Memory Cortex仍在預熱",
+    "warmupTitle": "Memory Cortex 仍在預熱",
     "warmupText_one": "此聊天目前只有 {{count}} 條消息。對話再有幾輪後，皮層映射、關係與召回上下文會更豐富。",
     "warmupText_other": "此聊天目前只有 {{count}} 條消息。對話再有幾輪後，皮層映射、關係與召回上下文會更豐富。",
     "searchPlaceholder": "搜索實體…",

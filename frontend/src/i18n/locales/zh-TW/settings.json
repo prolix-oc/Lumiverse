@@ -55,8 +55,8 @@
     },
     "memoryCortex": {
       "shortName": "Memory Cortex",
-      "tabName": "Memory Cortex設置",
-      "tabDescription": "配置Memory Cortex提取與顯著性"
+      "tabName": "Memory Cortex 設置",
+      "tabDescription": "配置 Memory Cortex 提取與顯著性"
     },
     "notifications": {
       "shortName": "通知",
@@ -1248,11 +1248,11 @@
     "active": "已啟用",
     "off": "關閉",
     "loading": "加載中…",
-    "enable": "啟用Memory Cortex",
+    "enable": "啟用 Memory Cortex",
     "enableHint": "在現有長期記憶之上增加實體追蹤、重要性評分與情感召回，原有記憶系統仍獨立工作。",
-    "warmup": "打開聊天時預熱Memory Cortex",
+    "warmup": "打開聊天時預熱 Memory Cortex",
     "warmupHint": "可選自動預熱。關閉時仍可從輸入欄手動重建。",
-    "disabledNotice1": "Memory Cortex已關閉。現有長期聊天記憶（向量檢索）仍可用。",
+    "disabledNotice1": "Memory Cortex 已關閉。現有長期聊天記憶（向量檢索）仍可用。",
     "disabledNotice2": "啟用後可增加實體追蹤、敘事重要性評分與情感感知召回。",
     "mode": "模式",
     "presetSimple": "簡單",
@@ -1264,7 +1264,7 @@
     "formattingSection": "記憶在故事中的呈現方式",
     "useLtmFormatting": "使用長期聊天記憶格式化",
     "useLtmFormattingHint": "保留「設置 > 高級 > 長期聊天記憶 > 格式化」模板注入長期記憶塊。關閉後使用下方皮層格式化模式。",
-    "loadFailed": "加載Memory Cortex設置失敗",
+    "loadFailed": "加載 Memory Cortex 設置失敗",
     "saveFailed": "保存設置失敗",
     "presetFailed": "應用預設失敗",
     "presetApplied": "已應用「{{mode}}」預設",
