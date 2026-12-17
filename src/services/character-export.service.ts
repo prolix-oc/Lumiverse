@@ -1,8 +1,8 @@
 import sharp from "../utils/sharp-config";
-import { convertImageToPng, readImageMetadata } from "../utils/image-pipeline";
+import { convertImageToPng, convertImageToWebp, readImageMetadata } from "../utils/image-pipeline";
+import { readImageAnimationType, transformAnimatedImage } from "../utils/animated-image";
 import { extname } from "path";
 import { createReadStream } from "node:fs";
-import { Readable } from "node:stream";
 import type { ZipArchive } from "archiver";
 import { appendZipEntry, streamZip } from "../utils/zip-download";
 import { LANDING_PERSPECTIVE_LAYERS_KEY, getCharacter, normalizeLandingPerspectiveLayers, getCharacterAsync } from "./characters.service";
@@ -19,11 +19,13 @@ import { isNsfwExpressionLabel, stableCharxAlternateAvatarId } from "./character
 import { getCharacterBoundScripts } from "./regex-scripts.service";
 import { getCharacterWorldBookIds } from "../utils/character-world-books";
 import { mapWithConcurrency } from "../utils/concurrency";
+import type { CharxExportProgress } from "../shared/charx-export";
 import type { Character } from "../types/character";
 
 /** Concurrent metadata lookups used to resolve the archive's source files. */
 const CHARX_ASSET_LOOKUP_CONCURRENCY = 8;
 const CHARX_STREAM_BUFFER = 64 * 1024;
+const CHARX_WEBP_QUALITY = 80;
 const COMPRESSED_ASSET_EXTENSIONS = new Set([
   ".apng", ".avif", ".gif", ".heic", ".heif", ".jpeg", ".jpg", ".m4v", ".mov", ".mp4", ".png", ".webm", ".webp",
 ]);
@@ -379,13 +381,10 @@ export interface LumiverseModulesExport {
   regex_scripts?: import("./character-card.service").BundledRegexScript[];
 }
 
-export type CharxExportProgress =
-  | { phase: "collecting_assets"; completed: number; total: number }
-  | { phase: "compressing" }
-  | { phase: "complete"; bytes: number }
-  | { phase: "failed"; error: string };
+export type CharxImageMode = "original" | "webp";
 
 export interface CharxExportOptions {
+  images?: CharxImageMode;
   /** Best-effort lifecycle updates for callers that can surface export progress. */
   onProgress?: (progress: CharxExportProgress) => void;
   signal?: AbortSignal;
@@ -399,32 +398,84 @@ function reportCharxProgress(options: CharxExportOptions, progress: CharxExportP
   }
 }
 
-type CharxEntry = string | (CharxImageSource & { cleanAvatar: boolean });
-
-async function writeCharxEntries(archive: ZipArchive, entries: ReadonlyMap<string, CharxEntry>, signal: AbortSignal): Promise<void> {
-  for (const [name, entry] of entries) {
-    signal.throwIfAborted();
-    // Open and queue one entry at a time. A slow download must not pull the next asset into memory.
-    let source: string | Buffer | Readable;
-    let store = false;
-    if (typeof entry === "string") {
-      source = entry;
-    } else {
-      store = COMPRESSED_ASSET_EXTENSIONS.has(entry.ext.toLowerCase());
-      if (entry.cleanAvatar) {
-        source = stripCardTextChunks(Buffer.from(await Bun.file(entry.path).arrayBuffer()));
-        signal.throwIfAborted();
-      } else {
-        source = createReadStream(entry.path, { highWaterMark: CHARX_STREAM_BUFFER });
-      }
-    }
-    await appendZipEntry(archive, source, { name, store }, signal);
-  }
+interface CharxImageEntry {
+  stem: string;
+  image: CharxImageSource;
+  cleanAvatar?: boolean;
+  onWritten?: (path: string) => void;
 }
 
-function streamCharx(entries: ReadonlyMap<string, CharxEntry>, options: CharxExportOptions): ReadableStream<Uint8Array> {
+type PreparedCharxImage = CharxImageSource & { bytes?: Buffer };
+
+async function prepareCharxImage(
+  image: CharxImageSource,
+  mode: CharxImageMode,
+  cleanAvatar: boolean,
+  signal: AbortSignal,
+): Promise<PreparedCharxImage> {
+  const encodeWebp = mode === "webp" && /^\.a?png$/i.test(image.ext);
+  if (!cleanAvatar && !encodeWebp) return image;
+
+  const file = Bun.file(image.path);
+  const signature = Buffer.from(await file.slice(0, PNG_SIGNATURE.length).arrayBuffer());
+  signal.throwIfAborted();
+  if (!signature.equals(PNG_SIGNATURE)) return image;
+
+  const bytes = cleanAvatar ? stripCardTextChunks(Buffer.from(await file.arrayBuffer())) : undefined;
+  signal.throwIfAborted();
+
+  if (encodeWebp) {
+    try {
+      const animated = await readImageAnimationType(image.path) === "apng";
+      signal.throwIfAborted();
+      let webp: Buffer | undefined;
+      if (animated) {
+        const { width, height } = await readImageMetadata(image.path);
+        signal.throwIfAborted();
+        if (width && height) {
+          webp = await transformAnimatedImage(image.path, { width, height, quality: CHARX_WEBP_QUALITY });
+        }
+      } else {
+        webp = await convertImageToWebp(bytes ?? image.path, CHARX_WEBP_QUALITY);
+      }
+      signal.throwIfAborted();
+      if (webp && webp.length < (bytes?.length ?? file.size)) {
+        return { ...image, ext: ".webp", bytes: webp };
+      }
+    } catch {
+      // Keep the source file if it cannot be transcoded, including oversized animations.
+      signal.throwIfAborted();
+    }
+  }
+  return { ...image, bytes };
+}
+
+async function appendCharxImage(archive: ZipArchive, image: PreparedCharxImage, name: string, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  const source = image.bytes ?? createReadStream(image.path, { highWaterMark: CHARX_STREAM_BUFFER });
+  await appendZipEntry(archive, source, { name, store: COMPRESSED_ASSET_EXTENSIONS.has(image.ext.toLowerCase()) }, signal);
+}
+
+async function writeCharxCard(
+  archive: ZipArchive,
+  card: Record<string, any>,
+  avatar: CharxImageSource | undefined,
+  mode: CharxImageMode,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const image = avatar && await prepareCharxImage(avatar, mode, true, signal);
+  const name = image ? `assets/icon/image/main${image.ext}` : null;
+  if (name && image) {
+    card.data.assets = [{ type: "icon", name: "main", uri: `embeded://${name}`, ext: image.ext.slice(1).toLowerCase() }];
+  }
+  await appendZipEntry(archive, JSON.stringify(card, null, 2), { name: "card.json" }, signal);
+  if (name && image) await appendCharxImage(archive, image, name, signal);
+  return name;
+}
+
+function streamCharx(writeEntries: Parameters<typeof streamZip>[0], options: CharxExportOptions): ReadableStream<Uint8Array> {
   reportCharxProgress(options, { phase: "compressing" });
-  return streamZip((archive, signal) => writeCharxEntries(archive, entries, signal), {
+  return streamZip(writeEntries, {
     signal: options.signal,
     onComplete: bytes => reportCharxProgress(options, { phase: "complete", bytes }),
     onFailure: error => reportCharxProgress(options, { phase: "failed", error: error?.message || "CHARX download cancelled" }),
@@ -461,30 +512,15 @@ export async function exportAsCharx(
       localToPortable,
     );
   }
-  const entries = new Map<string, CharxEntry>();
+  const images: CharxImageEntry[] = [];
   const assetTasks: Array<() => Promise<void>> = [];
-  const nextSuffix = new Map<string, number>();
-  function addCharxImage(stem: string, image: CharxImageSource, cleanAvatar = false): string {
-    const base = stem + image.ext;
-    let name = base;
-    let index = nextSuffix.get(base) ?? 2;
-    while (entries.has(name)) name = `${stem}_${index++}${image.ext}`;
-    nextSuffix.set(base, index);
-    entries.set(name, { ...image, cleanAvatar });
-    return name;
-  }
 
-  // card.json at root
-  entries.set("card.json", JSON.stringify(ccsv3, null, 2));
-
-  // Primary avatar — CHARX spec: assets/{category}/{type}/{filename}.
-  // Strip any stale card tEXt chunks so the archive's avatar can't shadow
-  // card.json for readers that peek at PNG text chunks.
+  let primaryAvatar: CharxImageSource | undefined;
   assetTasks.push(async () => {
     for (const imageId of getExportAvatarImageIds(character)) {
       const img = await resolveCharxImage(userId, imageId);
       if (img) {
-        addCharxImage("assets/icon/image/main", img, true);
+        primaryAvatar = img;
         break;
       }
     }
@@ -502,7 +538,11 @@ export async function exportAsCharx(
         const img = await resolveCharxImage(userId, imageId);
         if (img) {
           const safeName = sanitizeArchiveName(label);
-          exprMappings[label] = addCharxImage(`assets/other/image/expr_${safeName}`, img);
+          images.push({
+            stem: `assets/other/image/expr_${safeName}`,
+            image: img,
+            onWritten: path => { exprMappings[label] = path; },
+          });
         }
       });
     }
@@ -522,7 +562,11 @@ export async function exportAsCharx(
           const img = await resolveCharxImage(userId, imageId);
           if (img) {
             const safeLabel = sanitizeArchiveName(label);
-            labelMappings[label] = addCharxImage(`assets/other/image/exprg_${safeName}--${safeLabel}`, img);
+            images.push({
+              stem: `assets/other/image/exprg_${safeName}--${safeLabel}`,
+              image: img,
+              onWritten: path => { labelMappings[label] = path; },
+            });
             if (isNsfwExpressionLabel(label)) modules.has_nsfw_expressions = true;
           }
         });
@@ -538,7 +582,7 @@ export async function exportAsCharx(
       const img = await resolveCharxImage(userId, item.image_id);
       if (img) {
         const token = parseGalleryImageReference(item.reference);
-        addCharxImage(`assets/other/image/${galleryArchiveStem(token ?? item.id)}`, img);
+        images.push({ stem: `assets/other/image/${galleryArchiveStem(token ?? item.id)}`, image: img });
       }
     });
   }
@@ -569,10 +613,12 @@ export async function exportAsCharx(
       assetTasks.push(async () => {
         const img = await resolveCharxImage(userId, entry.image_id);
         if (img) {
-          const archivePath = addCharxImage(`assets/icon/image/${stableId}`, img, true);
-          // Asset lookups run concurrently. Key by the source position instead of
-          // pushing in completion order so re-import preserves the avatar strip.
-          altAvatarsByPosition.set(position, { id: stableId, label: entry.label, path: archivePath });
+          images.push({
+            stem: `assets/icon/image/${stableId}`,
+            image: img,
+            cleanAvatar: true,
+            onWritten: path => { altAvatarsByPosition.set(position, { id: stableId, label: entry.label, path }); },
+          });
         }
       });
     }
@@ -585,12 +631,17 @@ export async function exportAsCharx(
       const img = await resolveCharxImage(userId, layer.image_id);
       if (!img) return;
       const safeName = sanitizeArchiveName(layer.label || layer.id || "layer");
-      const archivePath = addCharxImage(`assets/other/image/landing_layer_${safeName}_${layer.id}`, img);
-      exportedLandingLayersByPosition.set(position, {
-        id: layer.id,
-        ...(layer.label ? { label: layer.label } : {}),
-        path: archivePath,
-        intensity: layer.intensity,
+      images.push({
+        stem: `assets/other/image/landing_layer_${safeName}_${layer.id}`,
+        image: img,
+        onWritten: path => {
+          exportedLandingLayersByPosition.set(position, {
+            id: layer.id,
+            ...(layer.label ? { label: layer.label } : {}),
+            path,
+            intensity: layer.intensity,
+          });
+        },
       });
     });
   }
@@ -649,44 +700,62 @@ export async function exportAsCharx(
     });
   });
 
-  if (exprConfig && Object.keys(exprMappings).length > 0) {
-    modules.expressions = {
-      enabled: exprConfig.enabled,
-      defaultExpression: exprConfig.defaultExpression,
-      mappings: exprMappings,
-    };
-    if (Object.keys(exprMappings).some(isNsfwExpressionLabel)) {
-      modules.has_nsfw_expressions = true;
-    }
-  }
-  for (const { groupName, mappings } of expressionGroupMappings) {
-    if (Object.keys(mappings).length > 0) groupMappings[groupName] = mappings;
-  }
-  if (Object.keys(groupMappings).length > 0) {
-    modules.expression_groups = { groups: groupMappings };
-  }
-  const altAvatars = [...altAvatarsByPosition.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([, avatar]) => avatar);
-  if (altAvatars.length > 0) {
-    modules.alternate_avatars = altAvatars;
-  }
-  const exportedLandingLayers = [...exportedLandingLayersByPosition.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([, layer]) => layer);
-  if (exportedLandingLayers.length > 0) {
-    modules.landing_perspective_layers = exportedLandingLayers;
-  }
-
-  // Only include lumiverse_modules.json if there's content.
-  const hasModules =
-    modules.expressions || modules.expression_groups || modules.alternate_fields || modules.alternate_avatars || modules.avatar_bindings || modules.landing_perspective_layers || modules.world_books?.length || modules.regex_scripts;
-  if (hasModules) {
-    entries.set("lumiverse_modules.json", JSON.stringify(modules, null, 2));
-  }
-
   options.signal?.throwIfAborted();
-  return { name: sanitizeFilename(character.name), stream: streamCharx(entries, options) };
+  const mode = options.images ?? "original";
+  const stream = streamCharx(async (archive, signal) => {
+    const mainPath = await writeCharxCard(archive, ccsv3, primaryAvatar, mode, signal);
+    const usedNames = new Set(mainPath ? [mainPath] : []);
+    const nextSuffix = new Map<string, number>();
+
+    // Queue one image at a time so a slow download cannot accumulate encoded
+    // sprites in memory. Record the actual path after choosing its format.
+    for (const entry of images) {
+      signal.throwIfAborted();
+      const image = await prepareCharxImage(entry.image, mode, entry.cleanAvatar ?? false, signal);
+      const base = `${entry.stem}${image.ext}`;
+      let name = base;
+      let index = nextSuffix.get(base) ?? 2;
+      while (usedNames.has(name)) name = `${entry.stem}_${index++}${image.ext}`;
+      nextSuffix.set(base, index);
+      usedNames.add(name);
+      await appendCharxImage(archive, image, name, signal);
+      entry.onWritten?.(name);
+    }
+
+    if (exprConfig && Object.keys(exprMappings).length > 0) {
+      modules.expressions = {
+        enabled: exprConfig.enabled,
+        defaultExpression: exprConfig.defaultExpression,
+        mappings: exprMappings,
+      };
+      if (Object.keys(exprMappings).some(isNsfwExpressionLabel)) {
+        modules.has_nsfw_expressions = true;
+      }
+    }
+    for (const { groupName, mappings } of expressionGroupMappings) {
+      if (Object.keys(mappings).length > 0) groupMappings[groupName] = mappings;
+    }
+    if (Object.keys(groupMappings).length > 0) {
+      modules.expression_groups = { groups: groupMappings };
+    }
+    const altAvatars = [...altAvatarsByPosition.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, avatar]) => avatar);
+    if (altAvatars.length > 0) {
+      modules.alternate_avatars = altAvatars;
+    }
+    const exportedLandingLayers = [...exportedLandingLayersByPosition.entries()]
+      .sort(([left], [right]) => left - right)
+      .map(([, layer]) => layer);
+    if (exportedLandingLayers.length > 0) {
+      modules.landing_perspective_layers = exportedLandingLayers;
+    }
+
+    if (Object.keys(modules).some(key => key !== "version")) {
+      await appendZipEntry(archive, JSON.stringify(modules, null, 2), { name: "lumiverse_modules.json" }, signal);
+    }
+  }, options);
+  return { name: sanitizeFilename(character.name), stream };
 }
 
 // ── Filename sanitizer for Content-Disposition ──────────────────────────────

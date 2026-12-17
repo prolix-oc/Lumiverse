@@ -166,7 +166,7 @@ export function extractPngTextChunk(buffer: Buffer, keyword: string): string | n
 
 // ── Image type detection ────────────────────────────────────────────────────
 
-const IMAGE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|avif|bmp|svg)$/i;
+const IMAGE_EXTENSIONS = /\.(png|apng|jpg|jpeg|gif|webp|avif|bmp|svg)$/i;
 
 // ── JPEG+ZIP polyglot detection (RisuAI card format) ─────────────────────────
 
@@ -569,7 +569,7 @@ export function parseCardJson(json: unknown): CreateCharacterInput {
 const GALLERY_ASSET_RE = /^assets\/(icon|other)\//i;
 
 const MIME_MAP: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  png: "image/png", apng: "image/apng", jpg: "image/jpeg", jpeg: "image/jpeg",
   gif: "image/gif", webp: "image/webp", avif: "image/avif",
   bmp: "image/bmp", svg: "image/svg+xml",
 };
@@ -933,7 +933,7 @@ async function extractCharx(file: File, directory: string, options: CharacterCar
   );
 
   const avatarPath =
-    imagePaths.find((p) => /^assets\/icon\/image\/main\.(?:png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(p)) ??
+    imagePaths.find((p) => /^assets\/icon\/image\/main\.[^./]+$/i.test(p)) ??
     imagePaths.find((p) => p.startsWith("assets/icon/image/") && !alternateAvatarPaths.has(p)) ??
     imagePaths.find((p) => !p.includes("/")) ??
     imagePaths.find((p) => p.startsWith("assets/") && !alternateAvatarPaths.has(p)) ??

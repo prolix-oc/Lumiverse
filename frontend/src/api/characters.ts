@@ -5,6 +5,7 @@ import { completeDeletion } from '@/lib/deletion-completion'
 import type { DeletionOperation } from '@/lib/deletion-events'
 import type { CharacterIndexItem } from '@/types/api'
 import { shareRead } from '@/lib/shared-read'
+import type { CharxExportProgress } from '../../../src/shared/charx-export'
 
 /** Ceiling for calls that may download a full expression pack (~20 MB). */
 const EXPRESSION_FETCH_TIMEOUT_MS = 5 * 60 * 1000
@@ -46,11 +47,13 @@ export interface SummaryParams {
 
 export type CharacterPerspectiveLayerKind = 'background' | 'framing' | 'subject'
 export type CharacterPerspectiveLayerInput = Pick<CharacterPerspectiveLayer, 'id' | 'image_id' | 'intensity'> & { label?: string }
+export type CharxImageMode = 'original' | 'webp'
 
-function downloadCharx(id: string, characterName?: string, exportId?: string) {
+function downloadCharx(id: string, characterName?: string, exportId?: string, images?: CharxImageMode) {
   const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
   const params = new URLSearchParams({ format: 'charx' })
   if (exportId) params.set('export_id', exportId)
+  if (images) params.set('images', images)
   return triggerUrlDownload(`${BASE_URL}/characters/${encodeURIComponent(id)}/export?${params}`, `${safeName}.charx`)
 }
 
@@ -311,8 +314,8 @@ export const charactersApi = {
     return post<CharacterFolderMutationResponse>('/characters/bulk-update', { ids, folder })
   },
 
-  async exportCharacter(id: string, format: 'json' | 'png' | 'charx', characterName?: string) {
-    if (format === 'charx') return downloadCharx(id, characterName)
+  async exportCharacter(id: string, format: 'json' | 'png' | 'charx', characterName?: string, images?: CharxImageMode) {
+    if (format === 'charx') return downloadCharx(id, characterName, undefined, images)
     const blob = await getBlob(`/characters/${id}/export`, { format })
     const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
     await triggerBlobDownload(blob, `${safeName}.${format}`)
@@ -323,8 +326,12 @@ export const charactersApi = {
    * Blob into JavaScript, this lets the browser show its own transfer progress
    * and avoids keeping a second copy of a potentially large archive in memory.
    */
-  downloadCharxExport(id: string, exportId: string, characterName?: string) {
-    return downloadCharx(id, characterName, exportId)
+  downloadCharxExport(id: string, exportId: string, characterName?: string, images?: CharxImageMode) {
+    return downloadCharx(id, characterName, exportId, images)
+  },
+
+  getCharxExportStatus(id: string, exportId: string, signal: AbortSignal) {
+    return get<CharxExportProgress | null>(`/characters/${encodeURIComponent(id)}/export-status/${encodeURIComponent(exportId)}`, undefined, { signal, timeout: 5000 })
   },
 
   getResolvedFields(id: string, chatId?: string) {

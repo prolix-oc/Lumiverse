@@ -50,12 +50,24 @@ describe('charactersApi raw import jobs', () => {
   test('both CHARX export entry points hand the archive URL to the native download path', async () => {
     await charactersApi.exportCharacter('card/1', 'charx', 'Card')
     await charactersApi.downloadCharxExport('card/1', 'export 1', 'Card')
+    await charactersApi.exportCharacter('card/1', 'charx', 'Card', 'original')
+    await charactersApi.downloadCharxExport('card/1', 'export 1', 'Card', 'webp')
     expect(downloadUrl.mock.calls).toEqual([
       ['/api/v1/characters/card%2F1/export?format=charx', 'Card.charx'],
       ['/api/v1/characters/card%2F1/export?format=charx&export_id=export+1', 'Card.charx'],
+      ['/api/v1/characters/card%2F1/export?format=charx&images=original', 'Card.charx'],
+      ['/api/v1/characters/card%2F1/export?format=charx&export_id=export+1&images=webp', 'Card.charx'],
     ])
     expect(getBlob).not.toHaveBeenCalled()
   })
+
+  test('reads the status of a specific character export', async () => {
+    const { signal } = new AbortController()
+    get.mockResolvedValueOnce({ phase: 'complete', bytes: 123 })
+    expect(await charactersApi.getCharxExportStatus('card/1', 'export 1', signal)).toEqual({ phase: 'complete', bytes: 123 })
+    expect(get).toHaveBeenCalledWith('/characters/card%2F1/export-status/export%201', undefined, { signal, timeout: 5000 })
+  })
+
   test('creates a job and uploads the original File as a raw body', async () => {
     post.mockResolvedValueOnce({ jobId: 'job-1', status: 'accepting' })
     uploadRaw.mockResolvedValueOnce({ jobId: 'job-1', status: 'accepting', uploaded: 1 })

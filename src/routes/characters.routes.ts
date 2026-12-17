@@ -49,9 +49,17 @@ import {
 import { mapWithConcurrency } from "../utils/concurrency";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
+import type { CharxExportProgress } from "../shared/charx-export";
 import type { Character, CharacterLibraryScope, CreateCharacterInput, UpdateCharacterInput } from "../types/character";
 
 const app = new Hono();
+const CHARX_EXPORT_STATUS_RETENTION_MS = 10 * 60_000;
+const charxExportStatuses = new Map<string, { progress: CharxExportProgress }>();
+
+function charxExportStatusKey(userId: string, characterId: string, exportId: string): string {
+  return JSON.stringify([userId, characterId, exportId]);
+}
+
 const PERSPECTIVE_LAYERS = new Set<svc.PerspectiveLayerKind>(["background", "framing", "subject"]);
 // Per-file cap for the avatar upload parts (`avatar` crop + `original_avatar`).
 const MAX_AVATAR_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
@@ -1023,6 +1031,11 @@ app.delete("/:id/image-gen-lora", async (c) => {
   return c.json({ success: true });
 });
 
+app.get("/:id/export-status/:exportId", (c) => {
+  const key = charxExportStatusKey(c.get("userId"), c.req.param("id"), c.req.param("exportId"));
+  return c.json(charxExportStatuses.get(key)?.progress ?? null, 200, { "Cache-Control": "no-store" });
+});
+
 app.get("/:id/export", async (c) => {
   const userId = c.get("userId");
   const id = c.req.param("id");
@@ -1051,6 +1064,10 @@ app.get("/:id/export", async (c) => {
   }
 
   if (format === "charx") {
+    const images = c.req.query("images") ?? "original";
+    if (images !== "original" && images !== "webp") {
+      return c.json({ error: "Invalid CHARX image mode. Must be one of: original, webp" }, 400);
+    }
     const archiveHeaders = (name: string) => ({
       "Content-Type": "application/zip",
       "Content-Disposition": `attachment; filename="${name}.charx"`,
@@ -1065,9 +1082,20 @@ app.get("/:id/export", async (c) => {
     }
     const requestedExportId = c.req.query("export_id");
     const exportId = requestedExportId && requestedExportId.length <= 128 ? requestedExportId : undefined;
-    const emitProgress = (payload: Record<string, unknown>) => {
+    const key = exportId && charxExportStatusKey(userId, id, exportId);
+    const current: { progress: CharxExportProgress } = { progress: { phase: "preparing" } };
+    if (key) charxExportStatuses.set(key, current);
+    const emitProgress = (progress: CharxExportProgress) => {
+      if (key && charxExportStatuses.get(key) !== current) return;
+      if (current.progress.phase === "complete" || current.progress.phase === "failed") return;
+      current.progress = progress;
+      if (key && (progress.phase === "complete" || progress.phase === "failed")) {
+        setTimeout(() => {
+          if (charxExportStatuses.get(key) === current) charxExportStatuses.delete(key);
+        }, CHARX_EXPORT_STATUS_RETENTION_MS).unref();
+      }
       try {
-        eventBus.emit(EventType.CHARACTER_EXPORT_PROGRESS, { characterId: id, exportId, ...payload }, userId);
+        eventBus.emit(EventType.CHARACTER_EXPORT_PROGRESS, { characterId: id, exportId, ...progress }, userId);
       } catch {
         // A download must not fail because the caller has no live WebSocket.
       }
@@ -1076,6 +1104,7 @@ app.get("/:id/export", async (c) => {
     emitProgress({ phase: "preparing" });
     try {
       const archive = await exportSvc.exportAsCharx(userId, id, {
+        images,
         signal: c.req.raw.signal,
         onProgress(progress) {
           // A card can contain hundreds of gallery images. Send enough updates

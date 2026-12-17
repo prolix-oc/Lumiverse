@@ -69,7 +69,6 @@ import { useLongPress } from '@/hooks/useLongPress'
 import type { CardUpdateApplySummary, CardUpdatePreview, Character, CharacterGalleryItem, WorldBook } from '@/types/api'
 import type { WallpaperRef } from '@/types/store'
 import { toast } from '@/lib/toast'
-import { hasNativeDownloadCompletion } from '@/lib/downloads'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { galleryImageMarkdown } from '@/lib/galleryImageReference'
 import { characterEmbeddedImageUrls } from '../../../../../src/shared/embedded-images'
@@ -104,6 +103,8 @@ import AlternateAvatarManager from './AlternateAvatarManager'
 import type { AlternateAvatarEntry } from './AlternateAvatarManager'
 import { uploadAlternateAvatar } from '@/lib/alternateAvatarUpload'
 import CharacterTokenReportModal, { type CharacterTokenReportItem } from './CharacterTokenReportModal'
+import CharxExportModal from './CharxExportModal'
+import { useCharxExport } from './useCharxExport'
 import { openGuide } from '@/lib/guides/reader-session'
 import {
   getGreetingTitle,
@@ -124,14 +125,6 @@ const MAX_PERSPECTIVE_LAYERS = 5
 const GALLERY_MIN_ITEM_WIDTH = 120
 const GALLERY_GAP = 8
 
-interface CharxExportProgress {
-  characterId?: string
-  exportId?: string
-  phase: 'preparing' | 'collecting_assets' | 'compressing' | 'complete' | 'failed'
-  completed?: number
-  total?: number
-  error?: string
-}
 const GALLERY_OVERSCAN = 3
 
 type BuiltInTabId = 'core' | 'system' | 'greetings' | 'identity' | 'gallery' | 'expressions' | 'voice' | 'imageLora' | 'advanced'
@@ -454,6 +447,8 @@ export default function CharacterEditorPage() {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showTokenReport, setShowTokenReport] = useState(false)
+  const [charxExportCharacterId, setCharxExportCharacterId] = useState<string | null>(null)
+  const showCharxExportModal = isOpen && charxExportCharacterId === editingCharacterId
   const [pendingCardUpdate, setPendingCardUpdate] = useState<{ file: File; preview: CardUpdatePreview } | null>(null)
   const [avatarKey, setAvatarKey] = useState(0)
   const [lorebookImporting, setLorebookImporting] = useState(false)
@@ -507,12 +502,12 @@ export default function CharacterEditorPage() {
   useEffect(() => {
     if (!isOpen) return
     const handleEscape = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || pendingCardUpdate) return
+      if (e.defaultPrevented || pendingCardUpdate || showCharxExportModal) return
       if (e.key === 'Escape') close()
     }
     document.addEventListener('keydown', handleEscape)
     return () => document.removeEventListener('keydown', handleEscape)
-  }, [isOpen, close, pendingCardUpdate])
+  }, [isOpen, close, pendingCardUpdate, showCharxExportModal])
 
   useEffect(() => {
     if (!editingCharacterId || character) return
@@ -545,6 +540,7 @@ export default function CharacterEditorPage() {
       setActiveTab('core')
     }
     setShowTokenReport(false)
+    setCharxExportCharacterId(null)
   }, [editingCharacterId])
 
   useEffect(() => {
@@ -1767,89 +1763,22 @@ export default function CharacterEditorPage() {
   }, [addPersona, character, close, creatingPersona, fields.description, fields.personality, name, openDrawer, setSelectedPersonaId, t, updatePersona])
 
   const [showExportMenu, setShowExportMenu] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const [exportingCard, setExportingCard] = useState(false)
+  const { exporting: exportingCharx, exportCharx } = useCharxExport()
+  const exporting = exportingCard || exportingCharx
   const [headerActionMenuPosition, setHeaderActionMenuPosition] = useState<ContextMenuPos | null>(null)
   const exportMenuRef = useRef<HTMLDivElement>(null)
-  const activeCharxExportRef = useRef<{
-    exportId: string
-    characterId: string
-    characterName: string
-    toastId: string
-    awaitsNativeSave: boolean
-  } | null>(null)
-
-  useEffect(() => {
-    return wsClient.on(EventType.CHARACTER_EXPORT_PROGRESS, (payload: CharxExportProgress) => {
-      const active = activeCharxExportRef.current
-      if (!active || payload.exportId !== active.exportId || payload.characterId !== active.characterId) return
-
-      if (payload.phase === 'collecting_assets') {
-        toast.update(active.toastId, {
-          message: t('characterEditor.exportAssetsProgress', {
-            completed: payload.completed ?? 0,
-            total: payload.total ?? 0,
-          }),
-        })
-        return
-      }
-      if (payload.phase === 'compressing') {
-        toast.update(active.toastId, { message: t('characterEditor.exportCompressing') })
-        return
-      }
-      if (payload.phase === 'complete') {
-        if (active.awaitsNativeSave) return
-        toast.dismiss(active.toastId)
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.success(t('characterEditor.exportSuccess', { name: active.characterName, format: 'CHARX' }))
-        return
-      }
-      if (payload.phase === 'failed') {
-        toast.dismiss(active.toastId)
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.error(t('characterEditor.exportFailed', { error: payload.error || t('characterEditor.unknownError') }))
-      }
-    })
-  }, [t])
-
-  const handleExport = useCallback(async (format: 'json' | 'png' | 'charx') => {
+  const charxExportTrigger = useRef<HTMLButtonElement | null>(null)
+  const handleExport = useCallback(async (format: 'json' | 'png') => {
     if (!editingCharacterId || !character) return
-    setExporting(true)
+    setExportingCard(true)
     setShowExportMenu(false)
-    const formatLabel = format === 'charx' ? 'CHARX' : format === 'png' ? 'PNG' : 'JSON'
+    const formatLabel = format === 'png' ? 'PNG' : 'JSON'
     const toastId = toast.info(t('characterEditor.preparingExport', { format: formatLabel }), {
       title: t('characterEditor.exporting'),
-      duration: format === 'charx' ? 0 : 60_000,
+      duration: 60_000,
       dismissible: false,
     })
-
-    if (format === 'charx') {
-      const exportId = uuidv7()
-      activeCharxExportRef.current = {
-        exportId,
-        characterId: editingCharacterId,
-        characterName: character.name,
-        toastId,
-        awaitsNativeSave: hasNativeDownloadCompletion(),
-      }
-      try {
-        await charactersApi.downloadCharxExport(editingCharacterId, exportId, character.name)
-        if (activeCharxExportRef.current?.exportId === exportId && activeCharxExportRef.current.awaitsNativeSave) {
-          activeCharxExportRef.current = null
-          setExporting(false)
-          toast.dismiss(toastId)
-          toast.success(t('characterEditor.exportSuccess', { name: character.name, format: 'CHARX' }))
-        }
-      } catch (err) {
-        if (activeCharxExportRef.current?.exportId !== exportId) return
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.dismiss(toastId)
-        toast.error(t('characterEditor.exportFailed', { error: err instanceof Error ? err.message : t('characterEditor.unknownError') }))
-      }
-      return
-    }
 
     try {
       await charactersApi.exportCharacter(editingCharacterId, format, character.name)
@@ -1860,9 +1789,16 @@ export default function CharacterEditorPage() {
       toast.dismiss(toastId)
       toast.error(t('characterEditor.exportFailed', { error: err instanceof Error ? err.message : t('characterEditor.unknownError') }))
     } finally {
-      setExporting(false)
+      setExportingCard(false)
     }
   }, [editingCharacterId, character, t])
+
+  function openCharxExportModal(trigger: HTMLButtonElement | null) {
+    charxExportTrigger.current = trigger
+    setHeaderActionMenuPosition(null)
+    setShowExportMenu(false)
+    setCharxExportCharacterId(editingCharacterId)
+  }
 
   const headerActionMenuItems: ContextMenuEntry[] = [
     {
@@ -1920,10 +1856,7 @@ export default function CharacterEditorPage() {
       label: t('characterEditor.exportCharx'),
       icon: <Download size={14} />,
       disabled: exporting,
-      onClick: () => {
-        setHeaderActionMenuPosition(null)
-        void handleExport('charx')
-      },
+      onClick: () => openCharxExportModal(charxExportTrigger.current),
     },
     { key: 'duplicate-divider', type: 'divider' },
     {
@@ -2115,7 +2048,9 @@ export default function CharacterEditorPage() {
                         <div className={styles.exportDropdown}>
                           <button onClick={() => handleExport('json')}>{t('characterEditor.exportJson')}</button>
                           <button onClick={() => handleExport('png')}>{t('characterEditor.exportPng')}</button>
-                          <button onClick={() => handleExport('charx')}>{t('characterEditor.exportCharx')}</button>
+                          <button onClick={() => openCharxExportModal(exportMenuRef.current?.querySelector('button') ?? null)}>
+                            {t('characterEditor.exportCharx')}
+                          </button>
                         </div>
                       )}
                     </div>
@@ -2136,6 +2071,7 @@ export default function CharacterEditorPage() {
                       size="icon"
                       variant="ghost"
                       onClick={(e) => {
+                        charxExportTrigger.current = e.currentTarget
                         const rect = e.currentTarget.getBoundingClientRect()
                         setHeaderActionMenuPosition((position) => position ? null : { x: rect.right, y: rect.bottom + 4 })
                       }}
@@ -2838,6 +2774,18 @@ export default function CharacterEditorPage() {
 
     <ImageCropModal {...cropModalProps} />
     <ImageCropModal {...altAvatarCropProps} />
+    {showCharxExportModal && character && (
+      <CharxExportModal
+        onClose={() => {
+          setCharxExportCharacterId(null)
+          charxExportTrigger.current?.focus()
+        }}
+        onExport={(images) => {
+          setCharxExportCharacterId(null)
+          void exportCharx(character.id, character.name, images)
+        }}
+      />
+    )}
     <ContextMenu
       position={galleryContextMenu?.pos ?? null}
       items={galleryContextMenuItems}

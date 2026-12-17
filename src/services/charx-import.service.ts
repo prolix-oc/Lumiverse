@@ -24,6 +24,7 @@ import * as cardSvc from "./character-card.service";
 import { getCharacterWorldBookIds, setCharacterWorldBookIds } from "../utils/character-world-books";
 import { LANDING_PERSPECTIVE_LAYERS_KEY } from "./characters.service";
 import { mapWithConcurrency } from "../utils/concurrency";
+import { validateImageMagicBytes } from "../utils/image-signature";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import {
@@ -283,7 +284,12 @@ export async function applyCharxModulesAndAssets(
         }
         const assetFile = assetFiles.get(path);
         if (!assetFile) continue;
-        const img = await images.uploadOptimizedWebpImage(userId, assetFile, { owner_character_id: character.id });
+        const ownership = { owner_character_id: character.id };
+        const isWebp = assetFile.type === "image/webp"
+          && validateImageMagicBytes(await assetFile.slice(0, 12).bytes(), "image/webp");
+        const img = isWebp
+          ? await images.uploadImage(userId, assetFile, ownership)
+          : await images.uploadOptimizedWebpImage(userId, assetFile, ownership);
         landingLayers.push({
           id: typeof layer.id === "string" && layer.id ? layer.id : uuidv4(),
           image_id: img.id,
