@@ -1286,7 +1286,7 @@
     "formatterMinimal": "Minimale",
     "formatterMinimalDesc": "Solo chunk di memoria, senza dati entità",
     "thoughtMarkers": "Rilevamento marker pensieri",
-    "thoughtMarkersHint": "Memory Cortex usa questi marker per classificare il testo colorato come pensieri invece che narrazione. I dialoghi tra virgolette sono ancora rilevati automaticamente.",
+    "thoughtMarkersHint": "Memory Cortex usa questi marker per classificare il testo colorato come pensieri invece che narrazione. I dialoghi tra virgolette sono ancora rilevati automaticamente. Anche i *pensieri tra asterischi* restano supportati.",
     "thoughtPrefix": "Prefisso pensiero",
     "thoughtSuffix": "Suffisso pensiero",
     "sidecarTitle": "Analisi assistita IA",
