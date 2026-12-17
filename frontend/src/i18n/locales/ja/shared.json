@@ -29,7 +29,7 @@
   "voicePicker": {
     "useDefault": "デフォルトを使用",
     "ariaLabel": "音声",
-    "connection": "繋がり",
+    "connection": "接続",
     "selectConnection": "接続を選択してください…",
     "searchConnections": "接続を検索…",
     "noConnections": "TTS 接続が設定されていません",

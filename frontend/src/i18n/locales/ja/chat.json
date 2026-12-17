@@ -171,7 +171,7 @@
     "promptVariablesSelectPreset": "プロンプト変数を変更するプリセットを選択",
     "loadingPromptVariables": "プロンプト変数を読み込み中...",
     "convertToGroupChat": "グループチャットに変換",
-    "newGroupChat": "新規グループ",
+    "newGroupChat": "新規グループ チャット",
     "authorsNote": "作成者のメモ",
     "recompileMemories": "思い出を再コンパイル",
     "showExpressionDisplay": "式の表示を表示",
@@ -256,7 +256,7 @@
     "failedCreateChat": "チャットを作成できませんでした",
     "failedStartNewChat": "新しいチャットを開始できませんでした",
     "failedDeleteChat": "このチャットを削除できませんでした",
-    "failedOpenChat": "開けませんでした",
+    "failedOpenChat": "チャットを開けませんでした",
     "characterImported": "「{{name}}」がインポートされました",
     "importFailed": "読み込めませんでした",
     "messagesHidden": "{{count}}メッセージが非表示になっています",
@@ -304,10 +304,10 @@
   "addGroupMember": {
     "title": "グループメンバー",
     "available": "{{count}}利用可能",
-    "searchAria": "検索文字",
-    "searchPlaceholder": "検索文字",
+    "searchAria": "キャラクターを検索",
+    "searchPlaceholder": "キャラクターを検索...",
     "allInGroup": "あなたのキャラクターはすでにこのグループに入っています。",
-    "noneFound": "文字が見つかりません。A sentence that uses all of the letters of the alphabet",
+    "noneFound": "キャラクターが見つかりません。",
     "addedToGroup": "{{name}}をグループに追加しました",
     "failedAddMember": "メンバーの追加に失敗しました"
   },
@@ -356,7 +356,7 @@
     "switchedPersona": "ペルソナに切り替えました： {{name}}",
     "appliedLoadout": "適用ロードアウト： {{name}}",
     "cortexQueued": "実行のためにキュー追加",
-    "cortexFont": "フォントとスタイルのキューを抽出する",
+    "cortexFont": "フォントとスタイルの手がかりを抽出中",
     "cortexHeuristics": "重要度と人間関係のスコアリング",
     "cortexSidecar": "サイドカー解析の実行",
     "cortexPersisting": "メモリアップデートの保存",
@@ -383,7 +383,7 @@
     "hasSpoken": "{{name}}様からご連絡がありました",
     "toolsFailed": {
       "title": "協議会のツールが失敗しました",
-      "message": "{{failed}}/{{total}}カウンシルツールが失敗しました：\n\n{{list}}\n\n失敗したツールを再試行しますか、それとも成功した結果を続行しますか？",
+      "message": "{{failed}}/{{total}}協議会ツールが失敗しました：\n\n{{list}}\n\n失敗したツールを再試行しますか、それとも成功した結果を続行しますか？",
       "retry": "再試行に失敗しました",
       "continue": "構わず続ける "
     }
@@ -443,8 +443,8 @@
     "spokenProgress": "{{spoken}}/{{total}}音声"
   },
   "messageEdit": {
-    "reasoning": "理性",
-    "reasoningAria": "理性",
+    "reasoning": "推論",
+    "reasoningAria": "推論",
     "reasoningPlaceholder": "推論の内容（任意）",
     "expandReasoning": "推論を展開",
     "collapseReasoning": "推論を折りたたむ",
@@ -499,7 +499,7 @@
     "ready": "新しいスワイプの準備完了"
   },
   "portrait": {
-    "setChatBackground": "背景として設定",
+    "setChatBackground": "チャット背景として設定",
     "copyImageReference": "画像参照をコピー",
     "imageReferenceCopied": "画像参照をコピーしました",
     "imageReferenceCopyFailed": "画像参照をコピーできませんでした",
@@ -512,7 +512,7 @@
   "ooc": {
     "expand": "展開",
     "collapse": "折りたたむ",
-    "lumiaFallback": "露米娅"
+    "lumiaFallback": "Lumia"
   },
   "floatingAvatar": {
     "close": "フローティングアバターを閉じる"
