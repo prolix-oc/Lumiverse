@@ -9,11 +9,10 @@ import { Copy, Pencil, Trash2, EyeOff, Eye, BarChart3, Volume2, Square, Anchor }
 import { IconGitFork } from '@tabler/icons-react'
 import { useStore } from '@/store'
 import { requestHostIntent } from '@/lib/hostIntents'
-import { useLongPress } from '@/hooks/useLongPress'
+import { useMessageContextMenu } from '@/hooks/useMessageContextMenu'
 import { useMessagePlayback } from '@/hooks/useMessagePlayback'
 import useSwipeAction from '@/hooks/useSwipeAction'
 import useSwipeGesture from '@/hooks/useSwipeGesture'
-import { copyTextToClipboard, getSelectionTextWithin } from '@/lib/clipboard'
 import { scheduleReplay as scheduleSpindleInjectionReplay } from '@/lib/spindle/dom-injection-registry'
 import MessageContent from './MessageContent'
 import MessageEditArea from './MessageEditArea'
@@ -28,7 +27,7 @@ import { useGreetingMessageImage } from '@/hooks/useGreetingMessageImage'
 import ReasoningBlock from './ReasoningBlock'
 import StreamingIndicator from './StreamingIndicator'
 import LazyImage from '@/components/shared/LazyImage'
-import ContextMenu, { type ContextMenuEntry, type ContextMenuPos } from '@/components/shared/ContextMenu'
+import ContextMenu, { type ContextMenuEntry } from '@/components/shared/ContextMenu'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import type { Message } from '@/types/api'
 import type { GenerationMetrics } from '@/types/ws-events'
@@ -229,7 +228,6 @@ export default function MinimalMessageDefault({
     return scheduleSpindleInjectionReplay(message.id, cardRef.current)
   }, [message.id])
 
-  const [contextMenuPos, setContextMenuPos] = useState<ContextMenuPos | null>(null)
   const { handleSwipe } = useSwipeAction(message, chatId)
   const onSwipeLeft = useCallback(() => handleSwipe('left'), [handleSwipe])
   const onSwipeRight = useCallback(() => handleSwipe('right'), [handleSwipe])
@@ -252,48 +250,13 @@ export default function MinimalMessageDefault({
   const canUseTtsAction = canPlay && (!isUser || !audioAttachment)
   const canOpenContextMenu = !isEditing && !isSelectMode && messageContextMenuEnabled
 
-  const closeContextMenu = useCallback(() => setContextMenuPos(null), [])
+  const { position: contextMenuPos, close: closeContextMenu, copy: handleCopy, handlers: contextMenuHandlers } =
+    useMessageContextMenu(cardRef, canOpenContextMenu, message.content)
 
   const contextAction = useCallback((action: () => void) => {
     closeContextMenu()
     action()
   }, [closeContextMenu])
-
-  const handleCopy = useCallback(() => {
-    const selected = getSelectionTextWithin(cardRef.current)
-    copyTextToClipboard(selected || message.content).catch(console.error)
-  }, [message.content])
-
-  const longPress = useLongPress({
-    onLongPress: (pos) => {
-      if (canOpenContextMenu) setContextMenuPos(pos)
-    },
-  })
-
-  const isRegexActionEvent = useCallback((e: React.SyntheticEvent) => {
-    const path = typeof e.nativeEvent.composedPath === 'function'
-      ? e.nativeEvent.composedPath()
-      : [e.target]
-
-    return path.some((node) => (
-      node instanceof Element
-      && node.hasAttribute('data-lumiverse-regex-action')
-    ))
-  }, [])
-
-  const handleContextMenu = useCallback((e: React.MouseEvent) => {
-    if (!canOpenContextMenu) return
-    if (isRegexActionEvent(e)) {
-      e.preventDefault()
-      return
-    }
-    longPress.onContextMenu(e)
-  }, [canOpenContextMenu, isRegexActionEvent, longPress])
-
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (!canOpenContextMenu || isRegexActionEvent(e)) return
-    longPress.onTouchStart(e)
-  }, [canOpenContextMenu, isRegexActionEvent, longPress])
 
   const contextMenuItems: ContextMenuEntry[] = useMemo(() => [
     {
@@ -382,10 +345,7 @@ export default function MinimalMessageDefault({
       )}
       data-message-id={message.id}
       onClick={isSelectMode ? onToggleSelect : undefined}
-      onContextMenu={handleContextMenu}
-      onTouchStart={canOpenContextMenu ? handleTouchStart : undefined}
-      onTouchMove={canOpenContextMenu ? longPress.onTouchMove : undefined}
-      onTouchEnd={canOpenContextMenu ? longPress.onTouchEnd : undefined}
+      {...contextMenuHandlers}
     >
       {/* Avatar */}
       <div

@@ -1,18 +1,20 @@
-// Returns the current document selection as plain text, but only if the
-// selection is non-empty AND wholly contained within `withinEl` (when given).
-// Lets context-menu / action-toolbar Copy fall back to the full message text
-// unless the user is actually pointing at a piece of it.
+function containsSelectionNode(element: HTMLElement, node: Node): boolean {
+  while (!element.contains(node)) {
+    const root = node.getRootNode()
+    if (!(root instanceof ShadowRoot)) return false
+    node = root.host
+  }
+  return true
+}
+
 export function getSelectionTextWithin(withinEl: HTMLElement | null): string {
-  const selection = typeof window !== 'undefined' ? window.getSelection() : null
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return ''
-  const text = selection.toString().trim()
-  if (!text) return ''
-  if (!withinEl) return text
+  const selection = withinEl?.ownerDocument.getSelection()
+  if (!withinEl || !selection || selection.rangeCount === 0) return ''
   for (let i = 0; i < selection.rangeCount; i++) {
     const range = selection.getRangeAt(i)
-    if (!withinEl.contains(range.commonAncestorContainer)) return ''
+    if (!containsSelectionNode(withinEl, range.commonAncestorContainer)) return ''
   }
-  return text
+  return selection.toString()
 }
 
 const GENERIC_CLIPBOARD_FAILURE = 'The operation failed for an operation-specific reason'
