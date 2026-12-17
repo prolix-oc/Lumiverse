@@ -21,7 +21,8 @@
     "preview": "vite preview",
     "postinstall": "node scripts/postinstall-bindings.cjs || true",
     "generate:theme-reference": "bun run scripts/generate-theme-reference.ts",
-    "check:theme-reference": "bun run scripts/generate-theme-reference.ts --check"
+    "check:theme-reference": "bun run scripts/generate-theme-reference.ts --check",
+    "i18n:audit": "bun run scripts/i18n-audit.ts"
   },
   "dependencies": {
     "@babel/parser": "^7.29.2",
