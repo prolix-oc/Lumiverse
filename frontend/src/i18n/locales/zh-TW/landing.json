@@ -3,7 +3,7 @@
   "active": "進行中",
   "galleryWidth": {
     "compact": "使用緊湊畫廊寬度",
-    "expanded": "將畫廊擴展至全寬"
+    "expanded": "將畫廊擴充至全寬"
   },
   "account": "賬戶",
   "subtitle": {
@@ -68,10 +68,10 @@
     "noPreset": "無預設",
     "noPresetHint": "原始模型測試 — 不含預設模組或參數"
   },
-  "logOutTitle": "在此設備上退出登錄",
-  "loadFailed": "加載聊天失敗",
+  "logOutTitle": "在此設備上登出",
+  "loadFailed": "載入聊天失敗",
   "tryAgain": "重試",
-  "loadingMore": "正在加載更多聊天…",
+  "loadingMore": "正在載入更多聊天…",
   "footer": "選擇角色，繼續你的旅程",
   "deleteChat": "刪除聊天",
   "deleteChatTitle": "刪除聊天",
@@ -84,8 +84,8 @@
   "removeFromRecent": "從最近聊天移除",
   "untitled": "未命名",
   "logOut": {
-    "title": "退出登錄",
-    "message": "你將在此設備上退出登錄，其他設備仍保持登錄狀態。",
-    "confirm": "退出登錄"
+    "title": "登出",
+    "message": "你將在此設備上登出，其他設備仍保持登入狀態。",
+    "confirm": "登出"
   }
 }
