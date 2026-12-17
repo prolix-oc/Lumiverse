@@ -67,7 +67,7 @@
       "description": "組み立てられたプロンプトとトークン数を確認するためのドライラン"
     },
     "action-edit-character": {
-      "label": "[[[// Edit character",
+      "label": "キャラクターを編集",
       "description": "現在のキャラクターのキャラクターエディターを開きます"
     },
     "action-duplicate-character": {
@@ -107,7 +107,7 @@
       "description": "コンテンツパックの閲覧と管理"
     },
     "panel-characters": {
-      "label": "登場&#12040;物",
+      "label": "キャラクター",
       "description": "キャラクターカードの閲覧と管理"
     },
     "panel-personas": {

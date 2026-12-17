@@ -73,6 +73,21 @@ function assertLeafKeyParity(enPath: string, otherPath: string, label: string) {
   expect(extra).toEqual([])
 }
 
+function leafValues(value: unknown, prefix = ''): Record<string, string> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { [prefix]: String(value) }
+  }
+  const out: Record<string, string> = {}
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    Object.assign(out, leafValues(child, prefix ? `${prefix}.${key}` : key))
+  }
+  return out
+}
+
+function interpolationTokens(value: string): string[] {
+  return (value.match(/\{\{[^}]*\}\}|<\/?[A-Za-z0-9][^>]*>/g) ?? []).sort()
+}
+
 describe('i18n locale key coverage', () => {
   const enFiles = enNamespaceFiles()
 
@@ -113,6 +128,21 @@ describe('i18n locale key coverage', () => {
       const dePath = join(deDir, file)
       expect(existsSync(dePath), `de missing ${file}`).toBe(true)
       assertLeafKeyParity(join(EN_DIR, file), dePath, `de/${file}`)
+    }
+  })
+
+  test('ja has every en namespace file with identical leaf keys, interpolation tokens, and no empty values', () => {
+    const jaDir = join(LOCALES_ROOT, 'ja')
+    for (const file of enFiles) {
+      const jaPath = join(jaDir, file)
+      expect(existsSync(jaPath), `ja missing ${file}`).toBe(true)
+      assertLeafKeyParity(join(EN_DIR, file), jaPath, `ja/${file}`)
+      const en = leafValues(loadJson(join(EN_DIR, file)))
+      const ja = leafValues(loadJson(jaPath))
+      for (const [key, value] of Object.entries(ja)) {
+        expect(value.trim(), `empty ja value ${file}:${key}`).not.toBe('')
+        expect(interpolationTokens(value), `ja interpolation tokens ${file}:${key}`).toEqual(interpolationTokens(en[key]))
+      }
     }
   })
 
