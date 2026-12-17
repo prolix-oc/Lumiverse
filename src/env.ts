@@ -19,6 +19,19 @@ function getLanIPs(): string[] {
 export const DEFAULT_DISK_WARNING_USAGE_THRESHOLD = 0.9;
 export const DEFAULT_DISK_WARNING_MIN_FREE_BYTES = 100 * 1024 * 1024 * 1024;
 
+export type MediaStorageDriver = "local" | "s3";
+
+export interface MediaS3Config {
+  bucket: string;
+  endpoint: string;
+  region: string;
+  prefix: string;
+  pathStyle: boolean;
+  protocol: "http:" | "https:";
+  accessKeyId: string;
+  secretAccessKey: string;
+}
+
 export interface EnvConfig {
   port: number;
   /** @deprecated Use resolveEncryptionKey() instead. Kept for migration only. */
@@ -32,6 +45,10 @@ export interface EnvConfig {
   /** Default absolute free-space floor for low-disk warnings. */
   diskWarningMinFreeBytes: number;
   frontendDir: string;
+  /** Where image bytes are durably stored: the local data directory or an S3 bucket. */
+  mediaStorageDriver: MediaStorageDriver;
+  /** Object-store settings, present only when the driver is `s3`. */
+  mediaS3: MediaS3Config | null;
   ownerUsername: string;
   /** @deprecated Only used for legacy migration to owner.credentials. */
   ownerPassword: string;
@@ -164,6 +181,39 @@ export function loadEnv(): EnvConfig {
 
   const frontendDir = process.env.FRONTEND_DIR || "";
 
+  const mediaStorageRaw = (process.env.MEDIA_STORAGE || "local").trim().toLowerCase();
+  if (mediaStorageRaw !== "local" && mediaStorageRaw !== "s3") {
+    throw new Error(`Invalid MEDIA_STORAGE "${process.env.MEDIA_STORAGE}": must be "local" or "s3"`);
+  }
+  const mediaStorageDriver: MediaStorageDriver = mediaStorageRaw;
+
+  const mediaS3: MediaS3Config | null = mediaStorageDriver === "s3"
+    ? {
+        bucket: process.env.MEDIA_S3_BUCKET || "",
+        endpoint: process.env.MEDIA_S3_ENDPOINT || "",
+        region: process.env.MEDIA_S3_REGION || "us-east-1",
+        prefix: (process.env.MEDIA_S3_PREFIX || "").replace(/^\/+|\/+$/g, ""),
+        pathStyle: (process.env.MEDIA_S3_PATH_STYLE || "true").trim().toLowerCase() !== "false",
+        protocol: (process.env.MEDIA_S3_PROTOCOL || "https:").trim().toLowerCase() === "http:" ? "http:" : "https:",
+        accessKeyId: process.env.MEDIA_S3_ACCESS_KEY_ID || "",
+        secretAccessKey: process.env.MEDIA_S3_SECRET_ACCESS_KEY || "",
+      }
+    : null;
+
+  if (mediaS3) {
+    const missing = (["bucket", "endpoint", "accessKeyId", "secretAccessKey"] as const).filter((key) => !mediaS3[key]);
+    if (missing.length > 0) {
+      throw new Error(
+        `MEDIA_STORAGE=s3 needs ${missing.map((key) => ({
+          bucket: "MEDIA_S3_BUCKET",
+          endpoint: "MEDIA_S3_ENDPOINT",
+          accessKeyId: "MEDIA_S3_ACCESS_KEY_ID",
+          secretAccessKey: "MEDIA_S3_SECRET_ACCESS_KEY",
+        })[key]).join(", ")}`,
+      );
+    }
+  }
+
   const ownerUsername = process.env.OWNER_USERNAME || "admin";
 
   // OWNER_PASSWORD is optional — only used for legacy migration to owner.credentials.
@@ -248,6 +298,8 @@ export function loadEnv(): EnvConfig {
     diskWarningUsageThreshold,
     diskWarningMinFreeBytes,
     frontendDir,
+    mediaStorageDriver,
+    mediaS3,
     ownerUsername,
     ownerPassword,
     authSecret,

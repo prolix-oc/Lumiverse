@@ -59,6 +59,35 @@ Keep `.env` private when it contains secrets. Preserve it alongside your data ba
 | `FRONTEND_DIR` | Unset in the backend | Path to the built frontend. The start scripts supply it, and the desktop runner can find an existing bundle. Leave it alone for normal launches. |
 | `LUMIVERSE_SAFE_THEME` | `false` | Set `true` to suppress saved custom CSS and component overrides without deleting them. Also accepts `1`, `yes`, or `on`. |
 
+## Media storage
+
+Images are read from and written to local disk by default. Setting `MEDIA_STORAGE=s3`
+keeps that disk as a cache and adds an S3-compatible bucket as the durable copy:
+a read that misses locally pulls the file down, a write uploads after the local
+write succeeds, and a delete removes both. Any S3-compatible provider works —
+Backblaze B2, Cloudflare R2, MinIO, AWS S3.
+
+Turning the driver on does not move files that already exist. Copy them into the
+bucket under the same names first, or images uploaded before the switch will only
+be found on the machine that still has them.
+
+| Variable | Default when unset | What it changes |
+|----------|--------------------|-----------------|
+| `MEDIA_STORAGE` | `local` | `local` keeps images on disk only. `s3` enables the bucket-backed driver. |
+| `MEDIA_S3_BUCKET` | — | Bucket that holds the images. Required with `s3`. |
+| `MEDIA_S3_ENDPOINT` | — | Host of the provider, without scheme, for example `s3.us-east-005.backblazeb2.com`. Required with `s3`. |
+| `MEDIA_S3_REGION` | `us-east-1` | Signing region. Backblaze B2 wants the region in the endpoint, for example `us-east-005`. |
+| `MEDIA_S3_PREFIX` | Unset | Folder inside the bucket, for example `images`. Store images at the bucket root by leaving it unset. |
+| `MEDIA_S3_PATH_STYLE` | `true` | Path-style addressing (`host/bucket/key`). Most non-AWS providers require it. |
+| `MEDIA_S3_PROTOCOL` | `https` | Set `http` only for a local MinIO. |
+| `MEDIA_S3_ACCESS_KEY_ID` | — | Access key. Required with `s3`; use a key scoped to this bucket, not an account-wide master key. |
+| `MEDIA_S3_SECRET_ACCESS_KEY` | — | Secret for that access key. Required with `s3`. |
+
+`GET /api/v1/health/storage` reports which driver is active, whether the last
+probe reached it, and what it said if not. Settings → Operator shows the same
+information, and the shell shows a dismissible notice when a configured bucket
+stops answering.
+
 ## Network and authentication
 
 ### Native iOS push
