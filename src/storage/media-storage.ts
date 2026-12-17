@@ -225,6 +225,14 @@ class S3MediaStorage implements MediaStorage {
         this.recordSuccess();
         return false;
       }
+      if (res.status === 403 && await this.storeIsReachable()) {
+        // Absent, not unreachable. Backblaze answers 403 AccessDenied for a key
+        // that is not in the bucket when the credential is scoped to that one
+        // bucket, where AWS-compatible stores answer 404. Ask the prefix LIST
+        // (cached) whether the credential works at all: if it does, the object
+        // is simply not there and nothing is degraded.
+        return false;
+      }
       if (!res.ok) {
         this.recordFailure(`GET ${key} failed: ${res.status} ${(await res.text().catch(() => "")).slice(0, 160)}`);
         return false;
@@ -268,7 +276,9 @@ class S3MediaStorage implements MediaStorage {
   async remove(key: string): Promise<void> {
     try {
       const res = await this.send("DELETE", key);
-      if (res.ok || res.status === 404) {
+      if (res.ok || res.status === 404 || (res.status === 403 && await this.storeIsReachable())) {
+        // Deleting a key that is already gone is the outcome we wanted; 403 is
+        // how bucket-scoped providers say "no such key" (see materialize).
         this.recordSuccess();
         return;
       }
@@ -276,6 +286,12 @@ class S3MediaStorage implements MediaStorage {
     } catch (err) {
       this.recordFailure(`DELETE ${key} threw: ${(err as Error).message}`);
     }
+  }
+
+  /** True when the prefix LIST succeeds, i.e. credentials and bucket access work. */
+  private async storeIsReachable(): Promise<boolean> {
+    await this.health();
+    return this.snapshot().ok;
   }
 
   async health(): Promise<StorageHealth> {

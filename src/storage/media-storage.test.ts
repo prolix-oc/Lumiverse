@@ -110,6 +110,30 @@ describe("s3 driver", () => {
     expect(health.ok).toBe(true);
   });
 
+  test("a bucket-scoped provider's 403 for a missing key is absence, not an outage", async () => {
+    // Backblaze answers 403 AccessDenied for a key the bucket-scoped credential
+    // cannot see; the object is simply not there. The LIST probe still succeeds,
+    // so storage stays healthy and nothing shows up as an outage.
+    stubFetch(({ url }) => url.includes("list-type=2")
+      ? new Response("<ListBucketResult/>", { status: 200 })
+      : new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }));
+    const storage = s3Storage();
+    const target = join(dir, "gone.webp");
+
+    expect(await storage.materialize("gone.webp", target)).toBe(false);
+    expect(existsSync(target)).toBe(false);
+
+    const health = await storage.health();
+    expect(health.ok).toBe(true);
+    expect(health.lastError).toBeNull();
+  });
+
+  test("deleting a key the provider reports as absent is not a failure", async () => {
+    stubFetch(() => new Response("<Error><Code>AccessDenied</Code></Error>", { status: 403 }));
+    const storage = s3Storage();
+    await expect(storage.remove("gone.webp")).resolves.toBeUndefined();
+  });
+
   test("an unreachable store yields materialize=false and unhealthy status", async () => {
     stubFetch(() => new Response("denied", { status: 403 }));
     const storage = s3Storage();

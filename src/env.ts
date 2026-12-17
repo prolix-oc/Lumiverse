@@ -28,8 +28,8 @@ export interface MediaS3Config {
   prefix: string;
   pathStyle: boolean;
   protocol: "http:" | "https:";
-  accessKeyId: string;
-  secretAccessKey: string;
+  /** Shape S3MediaStorageOptions expects; keeps main.ts a straight hand-off. */
+  credentials: { accessKeyId: string; secretAccessKey: string };
 }
 
 export interface EnvConfig {
@@ -195,22 +195,22 @@ export function loadEnv(): EnvConfig {
         prefix: (process.env.MEDIA_S3_PREFIX || "").replace(/^\/+|\/+$/g, ""),
         pathStyle: (process.env.MEDIA_S3_PATH_STYLE || "true").trim().toLowerCase() !== "false",
         protocol: (process.env.MEDIA_S3_PROTOCOL || "https:").trim().toLowerCase() === "http:" ? "http:" : "https:",
-        accessKeyId: process.env.MEDIA_S3_ACCESS_KEY_ID || "",
-        secretAccessKey: process.env.MEDIA_S3_SECRET_ACCESS_KEY || "",
+        credentials: {
+          accessKeyId: process.env.MEDIA_S3_ACCESS_KEY_ID || "",
+          secretAccessKey: process.env.MEDIA_S3_SECRET_ACCESS_KEY || "",
+        },
       }
     : null;
 
   if (mediaS3) {
-    const missing = (["bucket", "endpoint", "accessKeyId", "secretAccessKey"] as const).filter((key) => !mediaS3[key]);
+    const missing = [
+      !mediaS3.bucket && "MEDIA_S3_BUCKET",
+      !mediaS3.endpoint && "MEDIA_S3_ENDPOINT",
+      !mediaS3.credentials.accessKeyId && "MEDIA_S3_ACCESS_KEY_ID",
+      !mediaS3.credentials.secretAccessKey && "MEDIA_S3_SECRET_ACCESS_KEY",
+    ].filter((name): name is string => Boolean(name));
     if (missing.length > 0) {
-      throw new Error(
-        `MEDIA_STORAGE=s3 needs ${missing.map((key) => ({
-          bucket: "MEDIA_S3_BUCKET",
-          endpoint: "MEDIA_S3_ENDPOINT",
-          accessKeyId: "MEDIA_S3_ACCESS_KEY_ID",
-          secretAccessKey: "MEDIA_S3_SECRET_ACCESS_KEY",
-        })[key]).join(", ")}`,
-      );
+      throw new Error(`MEDIA_STORAGE=s3 needs ${missing.join(", ")}`);
     }
   }
 
