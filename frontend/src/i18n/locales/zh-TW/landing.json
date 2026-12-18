@@ -3,7 +3,7 @@
   "active": "進行中",
   "galleryWidth": {
     "compact": "使用緊湊畫廊寬度",
-    "expanded": "將畫廊擴展至全寬"
+    "expanded": "將畫廊擴充至全寬"
   },
   "account": "賬戶",
   "subtitle": {
@@ -14,8 +14,49 @@
   },
   "empty": {
     "title": "暫無最近聊天",
-    "description": "與角色開始對話後，會顯示在這裡"
+    "description": "與角色開始對話後，會顯示在這裡",
+    "noMatchesTitle": "沒有符合的聊天",
+    "noMatchesDescription": "請試試其他角色或聊天名稱"
   },
+  "searchPlaceholder": "搜尋最近的聊天",
+  "sort": {
+    "title": "排序最近聊天",
+    "name": "名稱",
+    "recent": "最近活動",
+    "created": "建立日期",
+    "ascending": "遞增",
+    "descending": "遞減"
+  },
+  "addFavorite": "加入收藏",
+  "removeFavorite": "從收藏移除",
+  "editCharacter": "編輯角色",
+  "editFailed": "無法載入角色編輯器",
+  "duplicateCharacter": "複製角色",
+  "duplicateSuccess": "已建立 {{name}}",
+  "duplicateFailed": "無法複製角色",
+  "hideCharacter": "從首頁隱藏角色",
+  "hiddenCharacter": "{{name}} 已從首頁隱藏",
+  "hiddenChat": "聊天已從首頁隱藏",
+  "hideChatFailed": "無法從首頁隱藏此聊天",
+  "hiddenFromHome": {
+    "title": "從首頁隱藏",
+    "description": "還原角色或個別聊天，不會更動你的角色瀏覽器。",
+    "characters": "角色（{{count}}）",
+    "chats": "聊天（{{count}}）",
+    "search": "搜尋隱藏項目",
+    "restore": "還原",
+    "restoreAll": "全部還原",
+    "noCharacters": "沒有從首頁隱藏的角色。",
+    "noChats": "沒有從首頁隱藏的聊天。",
+    "characterHint": "已從首頁隱藏",
+    "missingCharacter": "無法使用的角色",
+    "unnamedChat": "未命名聊天",
+    "loadFailed": "無法載入隱藏的聊天",
+    "restoreFailed": "無法還原隱藏的聊天"
+  },
+  "branchLatest": "從最新訊息建立分支",
+  "branchEmptyChat": "此聊天沒有可供分支的訊息",
+  "branchFailed": "無法建立聊天分支",
   "tagline": "繼續你的故事",
   "tempChat": "臨時聊天",
   "tempChatWithProfile": "臨時聊天 · {{name}}",
@@ -27,20 +68,24 @@
     "noPreset": "無預設",
     "noPresetHint": "原始模型測試 — 不含預設模組或參數"
   },
-  "logOutTitle": "在此設備上退出登錄",
-  "loadFailed": "加載聊天失敗",
+  "logOutTitle": "在此設備上登出",
+  "loadFailed": "載入聊天失敗",
   "tryAgain": "重試",
-  "loadingMore": "正在加載更多聊天…",
+  "loadingMore": "正在載入更多聊天…",
   "footer": "選擇角色，繼續你的旅程",
   "deleteChat": "刪除聊天",
   "deleteChatTitle": "刪除聊天",
   "deleteChatConfirm": "將永久刪除{{label}}，此操作無法撤銷。",
   "deleteLabelGroup": "群聊「{{name}}」",
   "deleteLabelChat": "與 {{name}} 的聊天",
+  "deleteAllChats": "刪除所有聊天",
+  "deleteAllChatsTitle": "刪除所有聊天",
+  "deleteAllChatsConfirm": "這將永久刪除與 {{name}} 的所有 {{count}} 個聊天。此操作無法復原。",
+  "removeFromRecent": "從最近聊天移除",
   "untitled": "未命名",
   "logOut": {
-    "title": "退出登錄",
-    "message": "你將在此設備上退出登錄，其他設備仍保持登錄狀態。",
-    "confirm": "退出登錄"
+    "title": "登出",
+    "message": "你將在此設備上登出，其他設備仍保持登入狀態。",
+    "confirm": "登出"
   }
 }
