@@ -119,8 +119,8 @@
       "description": "Modifica le voci del libro mondiale e del libro della lore"
     },
     "panel-cortex": {
-      "label": "Cortex memoria",
-      "description": "Visualizza e gestisci le voci del cortex memoria"
+      "label": "Memory Cortex",
+      "description": "Visualizza e gestisci le voci di Memory Cortex"
     },
     "panel-databank": {
       "label": "Banca dati",
@@ -136,7 +136,7 @@
     },
     "panel-prompt": {
       "label": "Composizione",
-      "description": "Scegli contenuti Lumia e Loom, mano sovrana e filtri contestuali"
+      "description": "Scegli contenuti Lumia e Loom, Sovereign Hand e filtri contestuali"
     },
     "panel-council": {
       "label": "Consiglio",
@@ -215,8 +215,8 @@
       "description": "Configura i modelli di embedding e l'archiviazione vettoriale"
     },
     "settings-memoryCortex": {
-      "label": "Impostazioni cortex memoria",
-      "description": "Configura l'estrazione e la salienza del cortex memoria"
+      "label": "Impostazioni Memory Cortex",
+      "description": "Configura l'estrazione e la salienza di Memory Cortex"
     },
     "settings-notifications": {
       "label": "Notifiche",
