@@ -3,7 +3,7 @@
     "actions": "Actes",
     "panels": "Panneaux",
     "settings": "Paramètres",
-    "extensions": "Rallonges"
+    "extensions": "Extensions"
   },
   "items": {
     "action-regenerate": {
@@ -44,7 +44,7 @@
     },
     "action-fork-chat": {
       "label": "Bavarder",
-      "description": "Diversez le chat en cours au dernier message"
+      "description": "Créer une branche de la discussion en cours au dernier message"
     },
     "action-manage-chats": {
       "label": "Gérer les discussions",
@@ -59,7 +59,7 @@
       "description": "Supprimer le message le plus récent de ce chat"
     },
     "action-toggle-hidden-last": {
-      "label": "Toggle Masquer le dernier message",
+      "label": "Afficher/masquer le dernier message",
       "description": "Afficher ou masquer le dernier message du contexte IA"
     },
     "action-dry-run": {
@@ -95,7 +95,7 @@
       "description": "Configurer la structure narrative et les rythmes de l'histoire"
     },
     "panel-dream-weaver": {
-      "label": "Tisserand de rêves",
+      "label": "Weaver",
       "description": "Créer des personnages à partir de votre imagination"
     },
     "panel-connections": {
@@ -115,12 +115,12 @@
       "description": "Gérez vos personnages d'utilisateur"
     },
     "panel-lorebook": {
-      "label": "Livre d'histoire",
-      "description": "Modifiez les entrées du livre mondial et du livre d'histoire"
+      "label": "Livre de lore",
+      "description": "Modifiez les entrées du livre de monde et du livre de lore"
     },
     "panel-cortex": {
-      "label": "Cortex mémoire",
-      "description": "Affichez et gérez les entrées du cortex mémoire"
+      "label": "Memory Cortex",
+      "description": "Affichez et gérez les entrées de Memory Cortex"
     },
     "panel-databank": {
       "label": "Banque de données",
@@ -175,7 +175,7 @@
       "description": "Personnalisez les couleurs, l'accent et le style visuel"
     },
     "panel-spindle": {
-      "label": "Rallonges",
+      "label": "Extensions",
       "description": "Gérez les extensions de broche"
     },
     "settings-account": {
@@ -215,8 +215,8 @@
       "description": "Configurer les modèles d'intégration et le stockage vectoriel"
     },
     "settings-memoryCortex": {
-      "label": "Paramètres du cortex mémoire",
-      "description": "Configurer l'extraction et la saillance du cortex mémoire"
+      "label": "Paramètres de Memory Cortex",
+      "description": "Configurer l'extraction et la saillance de Memory Cortex"
     },
     "settings-notifications": {
       "label": "Notifications",
