@@ -120,6 +120,7 @@ export function initI18n(): Promise<typeof i18n> {
             it: ['en'],
             de: ['en'],
             ko: ['en'],
+            'pt-BR': ['en'],
             default: ['en'],
           },
           supportedLngs: [...UI_LANGUAGES],
