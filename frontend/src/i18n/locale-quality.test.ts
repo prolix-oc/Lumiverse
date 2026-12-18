@@ -1,47 +1,52 @@
 import { describe, expect, test } from 'bun:test'
-import { readdirSync, readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { analyzeLocale, coveragePercent, flatten, hardFailures } from './audit'
+import { analyzeLocale, coveragePercent, hardFailures, loadLocale } from './audit'
 
 const LOCALES = join(import.meta.dir, 'locales')
 
-function load(language: string, file: string): Record<string, string> {
-  return flatten(JSON.parse(readFileSync(join(LOCALES, language, file), 'utf8')))
-}
+// Add a locale here when its translations reach full coverage.
+const COMPLETE_LOCALES = new Set(['de', 'ko'])
 
-const englishFiles = readdirSync(join(LOCALES, 'en'))
-  .filter((file) => file.endsWith('.json'))
-  .sort()
+const locales = new Set([
+  ...COMPLETE_LOCALES,
+  ...readdirSync(LOCALES, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && entry.name !== 'en')
+    .map((entry) => entry.name),
+])
 
-const locales = readdirSync(LOCALES, { withFileTypes: true })
-  .filter((entry) => entry.isDirectory() && entry.name !== 'en')
-  .map((entry) => entry.name)
-  .sort()
-
-// Report every locale that claims full coverage but still has emptiness or
-// broken interpolation. A locale joins the enforced set the moment it reaches
-// 100% key coverage, so partially translated locales stay green while the
-// finished ones cannot regress.
 describe('i18n locale quality', () => {
-  test('every locale with full coverage has no empty values and no placeholder mismatches', () => {
+  const english = loadLocale(LOCALES, 'en')
+
+  test.each([...locales].sort())('%s locale coverage and string integrity', (locale) => {
+    const report = analyzeLocale(locale, english, loadLocale(LOCALES, locale))
     const failures: string[] = []
-    for (const locale of locales) {
-      let english: Record<string, string> = {}
-      let target: Record<string, string> = {}
-      for (const file of englishFiles) {
-        for (const [key, value] of Object.entries(load('en', file))) english[`${file}:${key}`] = value
-        try {
-          for (const [key, value] of Object.entries(load(locale, file))) target[`${file}:${key}`] = value
-        } catch {
-          // missing namespace: coverage falls below 100% and the locale is skipped
-        }
-      }
-      const report = analyzeLocale(locale, english, target)
-      if (coveragePercent(report) < 100) continue
+    if (COMPLETE_LOCALES.has(locale)) {
+      for (const key of report.missing.slice(0, 5)) failures.push(`${locale} missing ${key}`)
+    }
+    if (COMPLETE_LOCALES.has(locale) || report.missing.length === 0) {
       for (const key of report.empty.slice(0, 5)) failures.push(`${locale} empty ${key}`)
       for (const issue of report.placeholderMismatches.slice(0, 5)) failures.push(`${locale} placeholders ${issue.key}: ${issue.detail}`)
     }
     expect(failures).toEqual([])
+  })
+
+  test('an absent namespace is missing while malformed JSON fails the audit', () => {
+    const fixture = mkdtempSync(join(tmpdir(), 'lumiverse-locale-audit-'))
+    try {
+      const locale = join(fixture, 'it')
+      mkdirSync(locale)
+      writeFileSync(join(locale, 'common.json'), '{"hello":"Ciao"}')
+      const source = { 'common:hello': 'Hello', 'modals:confirm': 'Confirm' }
+      const report = analyzeLocale('it', source, loadLocale(fixture, 'it'))
+      expect(report.missing).toEqual(['modals:confirm'])
+
+      writeFileSync(join(locale, 'modals.json'), '{')
+      expect(() => loadLocale(fixture, 'it')).toThrow('Invalid locale JSON in it/modals.json')
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
   })
 
   test('hard failures only count empty values and broken placeholders', () => {

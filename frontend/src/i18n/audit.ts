@@ -7,6 +7,8 @@
  * helpers turn those cases into data.
  */
 
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { isBrandValue } from './brands'
 
 const CJK = /[\u3040-\u30ff\u4e00-\u9fff]/
@@ -52,6 +54,27 @@ export function flatten(value: unknown, prefix = ''): Record<string, string> {
     }
   }
   return out
+}
+
+/** Read the namespaces that exist. Surface invalid JSON and I/O errors. */
+export function loadLocale(root: string, language: string): Record<string, string> {
+  const directory = join(root, language)
+  const values: Record<string, string> = {}
+  const files = readdirSync(directory).filter((file) => file.endsWith('.json')).sort()
+  for (const file of files) {
+    const source = readFileSync(join(directory, file), 'utf8')
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(source)
+    } catch (cause) {
+      throw new Error(`Invalid locale JSON in ${language}/${file}`, { cause })
+    }
+    const namespace = file.slice(0, -'.json'.length)
+    for (const [key, value] of Object.entries(flatten(parsed))) {
+      values[`${namespace}:${key}`] = value
+    }
+  }
+  return values
 }
 
 export function placeholders(value: string): string[] {
