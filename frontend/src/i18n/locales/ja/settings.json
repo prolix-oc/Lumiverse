@@ -449,8 +449,8 @@
     "connect": "接続する",
     "disconnect": "切断する",
     "discoveredTools": "発見されたツール",
-    "toolCount": "{{count}} ツール",
-    "toolCount_plural": "{{count}} ツール",
+    "toolCount_one": "{{count}} ツール",
+    "toolCount_other": "{{count}} ツール",
     "testRequestFailed": "テストリクエストが失敗しました",
     "saveFailed": "MCP サーバー設定を保存できませんでした"
   },

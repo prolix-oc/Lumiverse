@@ -449,8 +449,8 @@
     "connect": "연결",
     "disconnect": "연결 해제",
     "discoveredTools": "발견된 도구",
-    "toolCount": "도구 {{count}}개",
-    "toolCount_plural": "도구 {{count}}개",
+    "toolCount_one": "도구 {{count}}개",
+    "toolCount_other": "도구 {{count}}개",
     "testRequestFailed": "테스트 요청 실패",
     "saveFailed": "MCP 서버 설정을 저장하지 못했습니다"
   },

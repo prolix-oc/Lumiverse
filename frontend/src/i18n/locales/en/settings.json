@@ -449,8 +449,8 @@
     "connect": "Connect",
     "disconnect": "Disconnect",
     "discoveredTools": "Discovered tools",
-    "toolCount": "{{count}} tool",
-    "toolCount_plural": "{{count}} tools",
+    "toolCount_one": "{{count}} tool",
+    "toolCount_other": "{{count}} tools",
     "testRequestFailed": "Test request failed",
     "saveFailed": "Failed to save MCP server configuration"
   },

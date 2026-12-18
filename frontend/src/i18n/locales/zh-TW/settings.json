@@ -449,8 +449,8 @@
     "connect": "連接",
     "disconnect": "斷開",
     "discoveredTools": "已發現的工具",
-    "toolCount": "{{count}} 個工具",
-    "toolCount_plural": "{{count}} 個工具",
+    "toolCount_one": "{{count}} 個工具",
+    "toolCount_other": "{{count}} 個工具",
     "testRequestFailed": "測試請求失敗",
     "saveFailed": "無法儲存 MCP 伺服器設定"
   },
