@@ -12,6 +12,8 @@ const COUNT_KEYS = [
   'manageChats.speakerFallback',
   'globalAddons.addonCount',
   'regexEditor.matchCount',
+  'chatPicker.chatCount',
+  'chatPicker.messageCount',
 ]
 
 function resolvePath(node: unknown, path: string): string {
