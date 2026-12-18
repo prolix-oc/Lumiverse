@@ -95,7 +95,7 @@
       "description": "配置叙事结构与故事节拍"
     },
     "panel-dream-weaver": {
-      "label": "梦境编织",
+      "label": "Dream Weaver",
       "description": "从想象中创建角色"
     },
     "panel-connections": {
@@ -136,7 +136,7 @@
     },
     "panel-prompt": {
       "label": "编排",
-      "description": "选择 Lumia、Loom、主权之手与上下文过滤"
+      "description": "选择 Lumia、Loom、Sovereign Hand 与上下文过滤"
     },
     "panel-council": {
       "label": "议会",
