@@ -1,6 +1,6 @@
 import type { ReasoningBindings, ReasoningEffort, ReasoningSettings } from '@/types/store'
 import { supportsClaudeOpusXhigh } from './claude-model'
-import { supportsGeminiXhigh } from '../../../src/shared/gemini-model'
+import { isGeminiHelium, supportsGeminiXhigh } from '../../../src/shared/gemini-model'
 import { zaiRequiresThinking } from '../../../src/shared/zai-model'
 
 const REASONING_PRESETS: Array<{ label: string; prefix: string; suffix: string }> = [
@@ -50,6 +50,15 @@ const GOOGLE_EFFORTS: EffortOption[] = [
 
 const GOOGLE_XHIGH_EFFORTS: EffortOption[] = [
   { value: 'auto', label: 'Auto' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra High' },
+]
+
+const GOOGLE_HELIUM_EFFORTS: EffortOption[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'minimal', label: 'Minimal' },
   { value: 'low', label: 'Low' },
   { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' },
@@ -134,7 +143,11 @@ export function getEffortOptions(provider: string | null | undefined, model: str
       return OPENROUTER_EFFORTS
     case 'google':
     case 'google_vertex':
-      return supportsGeminiXhigh(model) ? GOOGLE_XHIGH_EFFORTS : GOOGLE_EFFORTS
+      return isGeminiHelium(model)
+        ? GOOGLE_HELIUM_EFFORTS
+        : supportsGeminiXhigh(model)
+          ? GOOGLE_XHIGH_EFFORTS
+          : GOOGLE_EFFORTS
     case 'anthropic':
       return supportsClaudeOpusXhigh(model) ? ANTHROPIC_OPUS_XHIGH_EFFORTS : ANTHROPIC_EFFORTS
     case 'nanogpt':

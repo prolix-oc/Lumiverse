@@ -102,10 +102,31 @@ describe('getEffortOptions', () => {
       }
     })
 
+    test(`exposes all five documented Helium levels for ${provider}`, () => {
+      for (const model of [
+        'gemini-helium',
+        'models/gemini-helium',
+        'google/gemini-helium',
+        'publishers/google/models/gemini-helium',
+        'gemini-helium-preview',
+        ' GEMINI-HELIUM ',
+      ]) {
+        expect(getEffortOptions(provider, model).map(({ value }) => value)).toEqual([
+          'auto', 'minimal', 'low', 'medium', 'high', 'xhigh',
+        ])
+        expect(captureReasoningBindings(
+          { ...currentSettings, reasoningEffort: 'minimal' }, '', provider, model,
+        ).settings.reasoningEffort).toBe('minimal')
+        expect(normalizeReasoningSettingsForProvider(
+          { ...currentSettings, reasoningEffort: 'xhigh' }, provider, model,
+        ).reasoningEffort).toBe('xhigh')
+      }
+    })
+
     test(`keeps existing levels for other ${provider} models`, () => {
       for (const model of [
         'gemini-4-carbon', 'gemini-4-argon', 'gemini-3.8-flash', 'gemini-2.5-pro',
-        'not-gemini-4-neon', 'gemini-4-neonish', undefined,
+        'not-gemini-4-neon', 'gemini-4-neonish', 'gemini-heliumish', 'not-gemini-helium', undefined,
       ]) {
         expect(getEffortOptions(provider, model).map(({ value }) => value)).toEqual([
           'auto', 'minimal', 'low', 'medium', 'high',

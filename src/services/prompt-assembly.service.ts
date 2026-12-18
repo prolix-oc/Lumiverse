@@ -2,7 +2,7 @@ import { readGenerationVariableSeed } from "../db/swipe-variable-state";
 import { CHAT_HISTORY_KEY, isChatHistoryMessage } from "../llm/chat-history";
 import { omitDisabledPenalties } from "../llm/generation-parameters";
 import { openRouterHistoryReasoning } from "../llm/providers/openrouter-continuation";
-import { supportsGeminiXhigh } from "../shared/gemini-model";
+import { isGeminiHelium, supportsGeminiXhigh } from "../shared/gemini-model";
 import { zaiRequiresThinking } from "../shared/zai-model";
 import { uuidv4 } from "../utils/uuid";
 import { withVariableValues } from "../utils/variable-checkpoint";
@@ -8048,6 +8048,7 @@ export function buildParameters(
  *                unset, so users must opt in to 'summarized' to receive summary text.
  * - Google:      thinkingConfig.thinkingLevel (3.x/4.x) or thinkingBudget (2.5).
  *                Gemini 4 Hydrogen and Neon additionally support "xhigh".
+ *                Gemini Helium supports "minimal" through "xhigh".
  * - DeepSeek:    thinking + reasoning_effort (OpenAI-format API). Effort is
  *                normalized to high/max per the official docs.
  * - OpenRouter:  reasoning: { effort } with values: none/minimal/low/medium/high/xhigh
@@ -8130,9 +8131,11 @@ export function injectReasoningParams(
     }
   } else if (providerName === "google" || providerName === "google_vertex") {
     // Google Gemini / Vertex AI: thinkingConfig with thinkingLevel
-    const validLevels = supportsGeminiXhigh(model)
-      ? new Set(["low", "medium", "high", "xhigh"])
-      : new Set(["minimal", "low", "medium", "high"]);
+    const validLevels = isGeminiHelium(model)
+      ? ["minimal", "low", "medium", "high", "xhigh"]
+      : supportsGeminiXhigh(model)
+        ? ["low", "medium", "high", "xhigh"]
+        : ["minimal", "low", "medium", "high"];
     const existing =
       params.thinkingConfig && typeof params.thinkingConfig === "object"
         ? params.thinkingConfig
@@ -8144,7 +8147,7 @@ export function injectReasoningParams(
     params.thinkingConfig = {
       ...existing,
       thinkingLevel:
-        existing.thinkingLevel ?? (validLevels.has(effort) ? effort : "medium"),
+        existing.thinkingLevel ?? (validLevels.includes(effort) ? effort : "medium"),
       includeThoughts: true,
     };
   } else if (providerName === "openrouter") {

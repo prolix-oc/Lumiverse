@@ -7,7 +7,7 @@ import { GoogleVertexProvider } from "../llm/providers/google-vertex";
 describe("Gemini Hydrogen and Neon reasoning", () => {
   for (const provider of [new GoogleProvider(), new GoogleVertexProvider()]) {
     test(`${provider.name} sends xhigh through to generationConfig`, () => {
-      for (const model of ["gemini-4-hydrogen", "gemini-4-neon", "publishers/google/models/gemini-4-neon"]) {
+      for (const model of ["gemini-4-hydrogen", "gemini-4-neon", "publishers/google/models/gemini-4-neon", "gemini-helium"]) {
         const parameters = buildParameters(null, null, {
           apiReasoning: true, reasoningEffort: "xhigh",
         }, provider.name, model);
@@ -41,6 +41,30 @@ describe("Gemini Hydrogen and Neon reasoning", () => {
         const params: Record<string, any> = {};
         injectReasoningParams(params, provider.name, "xhigh", model);
         expect(params.thinkingConfig.thinkingLevel).toBe("medium");
+      }
+    });
+
+    test(`${provider.name} accepts every Helium thinking level`, () => {
+      for (const model of [
+        "gemini-helium",
+        "models/gemini-helium",
+        "publishers/google/models/gemini-helium",
+        "gemini-helium-preview",
+      ]) {
+        for (const effort of ["minimal", "low", "medium", "high", "xhigh"]) {
+          const params: Record<string, any> = {};
+          injectReasoningParams(params, provider.name, effort, model);
+          expect(params.thinkingConfig).toEqual({ thinkingLevel: effort, includeThoughts: true });
+        }
+      }
+
+      for (const model of ["gemini-heliumish", "not-gemini-helium"]) {
+        const params: Record<string, any> = {};
+        injectReasoningParams(params, provider.name, "minimal", model);
+        expect(params.thinkingConfig.thinkingLevel).toBe("minimal");
+        const xhigh: Record<string, any> = {};
+        injectReasoningParams(xhigh, provider.name, "xhigh", model);
+        expect(xhigh.thinkingConfig.thinkingLevel).toBe("medium");
       }
     });
   }
