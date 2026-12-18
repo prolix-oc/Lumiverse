@@ -14,6 +14,9 @@ const COUNT_KEYS = [
   'regexEditor.matchCount',
   'chatPicker.chatCount',
   'chatPicker.messageCount',
+  'manageChats.groupChatLabel',
+  'bulkImport.filesSelected',
+  'greetingPicker.count',
 ]
 
 function resolvePath(node: unknown, path: string): string {

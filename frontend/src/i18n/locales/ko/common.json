@@ -61,10 +61,14 @@
     "daysAgo": "{{count}}일 전"
   },
   "units": {
-    "chars": "{{count}}자",
-    "lines": "{{count}}줄",
-    "tokens": "{{count}} 토큰",
-    "bytes": "{{count}}바이트",
+    "chars_one": "{{count}}자",
+    "chars_other": "{{count}}자",
+    "lines_one": "{{count}}줄",
+    "lines_other": "{{count}}줄",
+    "tokens_one": "{{count}} 토큰",
+    "tokens_other": "{{count}} 토큰",
+    "bytes_one": "{{count}}바이트",
+    "bytes_other": "{{count}}바이트",
     "px": "{{count}}px"
   },
   "toast": {

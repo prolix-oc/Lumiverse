@@ -61,10 +61,14 @@
     "daysAgo": "{{count}} 天前"
   },
   "units": {
-    "chars": "{{count}} 字元",
-    "lines": "{{count}} 行",
-    "tokens": "{{count}} 個 token",
-    "bytes": "{{count}} 位元組",
+    "chars_one": "{{count}} 字元",
+    "chars_other": "{{count}} 字元",
+    "lines_one": "{{count}} 行",
+    "lines_other": "{{count}} 行",
+    "tokens_one": "{{count}} 個 token",
+    "tokens_other": "{{count}} 個 token",
+    "bytes_one": "{{count}} 位元組",
+    "bytes_other": "{{count}} 位元組",
     "px": "{{count}}px"
   },
   "toast": {

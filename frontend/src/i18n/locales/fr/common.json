@@ -61,10 +61,14 @@
     "daysAgo": "{{count}}d il y a"
   },
   "units": {
-    "chars": "{{count}} caractères",
-    "lines": "{{count}} lignes",
-    "tokens": "Jetons {{count}}",
-    "bytes": "{{count}} octets",
+    "chars_one": "{{count}} caractère",
+    "chars_other": "{{count}} caractères",
+    "lines_one": "{{count}} ligne",
+    "lines_other": "{{count}} lignes",
+    "tokens_one": "Jeton {{count}}",
+    "tokens_other": "Jetons {{count}}",
+    "bytes_one": "{{count}} octet",
+    "bytes_other": "{{count}} octets",
     "px": "{{count}}px"
   },
   "toast": {

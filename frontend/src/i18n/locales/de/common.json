@@ -61,10 +61,14 @@
     "daysAgo": "vor {{count}} T."
   },
   "units": {
-    "chars": "{{count}} Zeichen",
-    "lines": "{{count}} Zeilen",
-    "tokens": "{{count}} Tokens",
-    "bytes": "{{count}} Bytes",
+    "chars_one": "{{count}} Zeichen",
+    "chars_other": "{{count}} Zeichen",
+    "lines_one": "{{count}} Zeile",
+    "lines_other": "{{count}} Zeilen",
+    "tokens_one": "{{count}} Token",
+    "tokens_other": "{{count}} Tokens",
+    "bytes_one": "{{count}} Byte",
+    "bytes_other": "{{count}} Bytes",
     "px": "{{count}}px"
   },
   "toast": {
