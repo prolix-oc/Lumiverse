@@ -6,6 +6,13 @@
     "server": "Le mode thème sécurisé est actif pour ce serveur. Le CSS personnalisé et les remplacements de composants sont temporairement désactivés ; supprimez LUMIVERSE_SAFE_THEME et redémarrez pour les restaurer.",
     "both": "Le mode thème sécurisé est actif via l’URL et le serveur. Le CSS personnalisé et les remplacements de composants sont temporairement désactivés."
   },
+  "storageBanner": {
+    "title": "Stockage d'images injoignable",
+    "body": "Les images déjà présentes se chargent depuis le cache. Les nouvelles restent sur le serveur et seront copiées dès le retour du stockage.",
+    "retry": "Vérifier",
+    "checking": "Vérification…",
+    "dismiss": "Masquer"
+  },
   "windowFileDrop": {
     "dropToImport": "Déposez des fichiers à importer",
     "chooseDestination": "Où importer ces fichiers ?",

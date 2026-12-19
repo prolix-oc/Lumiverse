@@ -337,7 +337,7 @@ export const SETTINGS_TABS: SettingsTabEntry[] = [
     tabName: 'Operator Panel',
     tabDescription: 'Server management, updates, and restart controls',
     tabIcon: Terminal,
-    keywords: ['operator', 'server', 'restart', 'update', 'git', 'branch', 'logs', 'admin', 'image processing', 'image optimization', 'thumbnails', 'sharp'],
+    keywords: ['operator', 'server', 'restart', 'update', 'git', 'branch', 'logs', 'admin', 'image processing', 'image optimization', 'thumbnails', 'sharp', 'storage', 's3', 'bucket'],
     role: 'owner',
     sections: [
       { key: 'imageProcessing', titleKey: 'operator.imageProcessing', titleFallback: 'Image Processing', keywords: ['image processing', 'image optimization', 'thumbnails', 'rebuild thumbnails', 'sharp', 'small tier', 'large tier', 'deferred'] },

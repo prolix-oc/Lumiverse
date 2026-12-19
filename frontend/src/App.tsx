@@ -27,6 +27,7 @@ import WindowFileDropHost from '@/components/shared/WindowFileDropHost'
 import ChatHeads from '@/components/chat-heads/ChatHeads'
 import WallpaperLayer from '@/components/shared/WallpaperLayer'
 import LiquidGlassFilters from '@/components/shared/LiquidGlassFilters'
+import StorageHealthBanner from '@/components/system/StorageHealthBanner'
 import useIsMobile from '@/hooks/useIsMobile'
 import { resolveChatWallpaper, resolveGlobalWallpaper } from '@/lib/wallpaper'
 import {
@@ -415,6 +416,7 @@ function Application() {
                   {t(`safeTheme.${safeTheme.source ?? 'url'}`)}
                 </div>
               )}
+              <StorageHealthBanner />
               <LiquidGlassFilters />
               <ErrorBoundary label="App">
                 {/* Mirrors react-router context out to detached drawer-tab roots */}
