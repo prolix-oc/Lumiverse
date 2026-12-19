@@ -261,14 +261,20 @@
     "settings-migration": {
       "label": "Migratione",
       "description": "Importa dati da SillyTavern e altre fonti"
+    },
+    "action-global-search": {
+      "label": "Cerca tutto",
+      "description": "Cerca messaggi, chat, personaggi e lorebook"
     }
   },
   "palette": {
-    "search": "Cerca comandi…",
+    "search": "Cerca comandi e messaggi…",
     "clear": "Cancella ricerca",
     "aria": "Palette comandi",
     "noResults": "Nessun risultato per \"{{query}}\"",
-    "listAria": "Comandi"
+    "listAria": "Comandi",
+    "messages": "Messaggi",
+    "allResults": "Cerca tutto per «{{query}}»"
   },
   "confirm": {
     "forkChat": {

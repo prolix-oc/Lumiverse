@@ -1,0 +1,29 @@
+{
+  "placeholder": "Cerca messaggi, chat, personaggi e lorebook…",
+  "kinds": {
+    "all": "Tutti",
+    "messages": "Messaggi",
+    "chats": "Chat",
+    "characters": "Personaggi",
+    "world_books": "Lorebook"
+  },
+  "role": {
+    "any": "Chiunque",
+    "user": "Tu",
+    "character": "Personaggi"
+  },
+  "summary": "{{total}} risultati",
+  "loading": "Ricerca in corso…",
+  "idle": {
+    "title": "Cerca tutto",
+    "description": "Trova una battuta di dialogo, una chat, un personaggio o una voce di lorebook."
+  },
+  "empty": {
+    "title": "Nessun risultato per «{{query}}»",
+    "description": "Prova un'altra parola o amplia i filtri."
+  },
+  "error": {
+    "title": "Ricerca non riuscita",
+    "description": "Qualcosa è andato storto durante la ricerca. Riprova tra poco."
+  }
+}

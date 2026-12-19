@@ -1,0 +1,29 @@
+{
+  "placeholder": "Search messages, chats, characters, and lorebooks…",
+  "kinds": {
+    "all": "All",
+    "messages": "Messages",
+    "chats": "Chats",
+    "characters": "Characters",
+    "world_books": "Lorebooks"
+  },
+  "role": {
+    "any": "Anyone",
+    "user": "You",
+    "character": "Characters"
+  },
+  "summary": "{{total}} results",
+  "loading": "Searching…",
+  "idle": {
+    "title": "Search everything",
+    "description": "Find a line of dialogue, a chat, a character, or a lorebook entry."
+  },
+  "empty": {
+    "title": "No matches for \"{{query}}\"",
+    "description": "Try another word, or widen the filters."
+  },
+  "error": {
+    "title": "Search failed",
+    "description": "Something went wrong while searching. Try again in a moment."
+  }
+}

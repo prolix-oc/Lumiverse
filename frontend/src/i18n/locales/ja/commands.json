@@ -261,14 +261,20 @@
     "settings-migration": {
       "label": "マイグレーション",
       "description": "SillyTavernやその他のソースからデータをインポートする"
+    },
+    "action-global-search": {
+      "label": "すべてを検索",
+      "description": "メッセージ、チャット、キャラクター、ロアブックを検索"
     }
   },
   "palette": {
-    "search": "Search コマンド",
+    "search": "コマンドとメッセージを検索…",
     "clear": "検索をクリア",
     "aria": "コマンドパレット",
     "noResults": "「{{query}}」の結果はありません",
-    "listAria": "コマンド"
+    "listAria": "コマンド",
+    "messages": "メッセージ",
+    "allResults": "「{{query}}」をすべて検索"
   },
   "confirm": {
     "forkChat": {

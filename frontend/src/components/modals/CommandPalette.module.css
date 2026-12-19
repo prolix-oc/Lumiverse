@@ -132,6 +132,12 @@
   margin-bottom: 2px;
 }
 
+.groupMeta {
+  margin-left: 6px;
+  letter-spacing: 0;
+  opacity: 0.7;
+}
+
 .groupLabel {
   padding: 8px 10px 3px;
   font-size: calc(10px * var(--lumiverse-font-scale, 1));

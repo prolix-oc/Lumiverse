@@ -1,0 +1,29 @@
+{
+  "placeholder": "Rechercher messages, discussions, personnages et lorebooks…",
+  "kinds": {
+    "all": "Tous",
+    "messages": "Messages",
+    "chats": "Discussions",
+    "characters": "Personnages",
+    "world_books": "Lorebooks"
+  },
+  "role": {
+    "any": "Tout le monde",
+    "user": "Vous",
+    "character": "Personnages"
+  },
+  "summary": "{{total}} résultats",
+  "loading": "Recherche en cours…",
+  "idle": {
+    "title": "Tout rechercher",
+    "description": "Trouvez une réplique, une discussion, un personnage ou une entrée de lorebook."
+  },
+  "empty": {
+    "title": "Aucun résultat pour « {{query}} »",
+    "description": "Essayez un autre mot ou élargissez les filtres."
+  },
+  "error": {
+    "title": "Échec de la recherche",
+    "description": "Une erreur est survenue pendant la recherche. Réessayez dans un instant."
+  }
+}

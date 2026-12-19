@@ -1,0 +1,29 @@
+{
+  "placeholder": "Nachrichten, Chats, Charaktere und Lorebooks durchsuchen…",
+  "kinds": {
+    "all": "Alle",
+    "messages": "Nachrichten",
+    "chats": "Chats",
+    "characters": "Charaktere",
+    "world_books": "Lorebooks"
+  },
+  "role": {
+    "any": "Alle",
+    "user": "Du",
+    "character": "Charaktere"
+  },
+  "summary": "{{total}} Treffer",
+  "loading": "Suche läuft…",
+  "idle": {
+    "title": "Alles durchsuchen",
+    "description": "Finde eine Dialogzeile, einen Chat, einen Charakter oder einen Lorebook-Eintrag."
+  },
+  "empty": {
+    "title": "Keine Treffer für „{{query}}“",
+    "description": "Versuche ein anderes Wort oder erweitere die Filter."
+  },
+  "error": {
+    "title": "Suche fehlgeschlagen",
+    "description": "Beim Suchen ist etwas schiefgelaufen. Versuche es gleich noch einmal."
+  }
+}

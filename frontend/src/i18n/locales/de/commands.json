@@ -261,14 +261,20 @@
     "settings-migration": {
       "label": "Migration",
       "description": "Daten aus SillyTavern und anderen Quellen importieren"
+    },
+    "action-global-search": {
+      "label": "Alles durchsuchen",
+      "description": "Nachrichten, Chats, Charaktere und Lorebooks durchsuchen"
     }
   },
   "palette": {
-    "search": "Befehle suchen\u2026",
+    "search": "Befehle und Nachrichten durchsuchen…",
     "clear": "Suche löschen",
     "aria": "Befehlspalette",
     "noResults": "Keine Ergebnisse für „{{query}}“",
-    "listAria": "Befehle"
+    "listAria": "Befehle",
+    "messages": "Nachrichten",
+    "allResults": "Alles nach „{{query}}“ durchsuchen"
   },
   "confirm": {
     "forkChat": {
