@@ -30,6 +30,7 @@ export function hostedReleasePlatforms(channel: string) {
 export interface LinuxReleaseRequest extends ReleaseBuild {
   format: 1 | 2 | 3; repository: string; run: string; attempt: string; publicKey: string;
   builders?: PrivateBuilder[];
+  macosSigningIdentity?: string;
 }
 export const requestedBuilders = (request: LinuxReleaseRequest): PrivateBuilder[] => request.format === 1 ? ["linux"] : request.builders!;
 interface Run {
@@ -46,6 +47,8 @@ export function validateRequest(value: unknown): LinuxReleaseRequest {
     || (request.format === 1 && (request.channel !== "nightly" || request.builders !== undefined))
     || (request.format === 2 && JSON.stringify(request.builders) !== JSON.stringify(request.channel === "nightly" ? ["linux", "windows"] : ["windows"]))
     || (request.format === 3 && JSON.stringify(request.builders) !== JSON.stringify(request.channel === "nightly" ? ["linux", "windows", "macos"] : ["windows", "macos"]))
+    || (request.macosSigningIdentity !== undefined && (request.format !== 3 || typeof request.macosSigningIdentity !== "string"
+      || !/^Developer ID Application: [^\r\n]+ \([A-Z0-9]{10}\)$/.test(request.macosSigningIdentity)))
     || !/^[1-9]\d*$/.test(request.run) || !/^[1-9]\d*$/.test(request.attempt)
     || (request.channel === "nightly"
       ? !/^\d+\.\d+\.\d+-nightly\.\d{8}\.[1-9]\d*$/.test(request.version) || request.version.split(".").at(-1) !== request.run
@@ -315,8 +318,10 @@ async function main() {
       run: process.env.GITHUB_RUN_ID, attempt: process.env.GITHUB_RUN_ATTEMPT,
       channel: process.env.DESKTOP_CHANNEL, version: process.env.DESKTOP_VERSION, tag: process.env.DESKTOP_TAG,
       sha: process.env.DESKTOP_SHA, fingerprint: process.env.DESKTOP_SOURCE, publicKey: process.env.LUMIVERSE_UPDATER_PUBLIC_KEY?.trim(),
+      macosSigningIdentity: process.env.APPLE_SIGNING_IDENTITY?.trim() || undefined,
       builders: process.env.DESKTOP_CHANNEL === "nightly" ? ["linux", "windows", "macos"] : ["windows", "macos"] });
     writeFileSync(requestFile, JSON.stringify(request, null, 2) + "\n");
+    output({ macos_identity: request.macosSigningIdentity || "" });
   } else if (mode === "dispatch") {
     const builder = process.env.PRIVATE_BUILDER as PrivateBuilder;
     if (!PRIVATE_BUILDERS.includes(builder)) throw new Error("Choose a private release builder");
@@ -342,7 +347,7 @@ async function main() {
     writeFileSync(requestFile, JSON.stringify(request, null, 2) + "\n");
     output({ source: request.sha, artifact: outputArtifactName(request), linux_artifact: outputArtifactName(request),
       windows_artifact: outputArtifactName(request, "windows"), windows_qualification: qualificationArtifactName(request),
-      macos_artifact: outputArtifactName(request, "macos"), public_key: request.publicKey });
+      macos_artifact: outputArtifactName(request, "macos"), macos_identity: request.macosSigningIdentity || "", public_key: request.publicKey });
     if (mode === "resolve") {
       if (request.publicKey !== process.env.LUMIVERSE_UPDATER_PUBLIC_KEY?.trim()) throw new Error("Release public key has changed");
       const release = await new ReleaseAPI(SOURCE_REPOSITORY, process.env.GITHUB_TOKEN!).release(request.tag);

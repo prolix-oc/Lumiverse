@@ -34,7 +34,9 @@ checks() {
 
 server() {
   bun run build:server --skip-frontend-build
-  bun run test:server-bundle
+  # QEMU slows cold extraction and the bundled subprocess checks. Use the
+  # same three-minute budget as the packaged AppImage server check.
+  LUMIVERSE_BUNDLE_CHECK_TIMEOUT_MS=180000 bun run test:server-bundle
   bun run build:desktop-server --reuse-server --stage-only
   # Signing keys are deliberately absent. The public completion workflow signs
   # only the final image after the private build and smoke tests succeed.

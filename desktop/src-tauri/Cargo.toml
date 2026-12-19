@@ -82,6 +82,11 @@ strip = true
 lto = true
 codegen-units = 1
 
+# Stripping can misalign proc-macro dylibs on older Rust toolchains, causing
+# the macOS 27 loader to reject them during compilation.
+[profile.release.build-override]
+strip = false
+
 # Parallelize the large application crate on every release architecture while
 # keeping dependency code generation and release LTO unchanged.
 [profile.release.package.lumiverse-tray]

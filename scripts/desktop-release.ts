@@ -21,7 +21,7 @@ export const BUNDLED_SOURCE_PATHS = ["src", "frontend", "desktop", "user-docs/do
   "scripts/input.ts", "scripts/ui.ts", "scripts/tauri-finalized.ts", "scripts/appimage-patchelf.sh", "scripts/finalize-appimage.sh", "scripts/verify-appimage-permissions.sh", "scripts/verify-appimage-gstreamer.sh",
   "scripts/appimage-apprun.sh", "scripts/appimage-runtime-manifest.ts", "scripts/linux-arm64-cross.ts",
   "scripts/private-linux-release.ts", "scripts/linux-appimage-builder",
-  "scripts/desktop-release.ts", "scripts/prepare-desktop-release.ts", "scripts/publish-desktop-release.ts",
+  "scripts/desktop-release.ts", "scripts/prepare-desktop-release.ts", "scripts/publish-desktop-release.ts", "scripts/sign-macos-release.sh",
   ".github/workflows/server-bundle.yml", ".github/workflows/desktop-release.yml", ".github/workflows/desktop-nightly.yml", ".github/workflows/desktop-linux-complete.yml"];
 const UNSHIPPED_PATHS = ["desktop/README.md", "desktop/LINUX-VALIDATION.md", "desktop/releases", "desktop/tests", "frontend/README.md"];
 export function sourceFingerprint(cwd: string): string {

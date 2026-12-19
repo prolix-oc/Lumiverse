@@ -10,6 +10,10 @@ import { CookieJar } from "jsdom";
 // WebSocket constructor also accepts HTTP headers for browser-session tests.
 const BunWebSocket = WebSocket as unknown as new (url: string, options: Bun.WebSocketOptions) => WebSocket;
 
+const checkTimeoutMs = Number(process.env.LUMIVERSE_BUNDLE_CHECK_TIMEOUT_MS ?? 90_000);
+if (!Number.isInteger(checkTimeoutMs) || checkTimeoutMs < 1 || checkTimeoutMs > 2_147_483_647) {
+  throw new Error("LUMIVERSE_BUNDLE_CHECK_TIMEOUT_MS must be an integer from 1 to 2147483647");
+}
 const binary = resolve(process.argv[2] || `dist/server/lumiverse-server-${process.platform}-${process.arch}${process.platform === "win32" ? ".exe" : ""}`);
 const temporary = mkdtempSync(join(tmpdir(), "lumiverse-server-smoke-"));
 // No repository, Bun/Node/Git on PATH, inherited credentials, or user instance.
@@ -108,11 +112,17 @@ try {
   console.log("[smoke] Offline data folder query without server startup or storage initialization: OK");
 
   const checked = launch(["--check"]);
-  const checkTimer = setTimeout(() => checked.child.kill("SIGKILL"), 90_000);
+  let checkTimedOut = false;
+  const checkTimer = setTimeout(() => {
+    checkTimedOut = true;
+    checked.child.kill("SIGKILL");
+  }, checkTimeoutMs);
   let checkExit: number;
-  try { checkExit = await checked.child.exited; await checked.drained; }
+  try { checkExit = await checked.child.exited; }
   finally { clearTimeout(checkTimer); }
-  assert.equal(checkExit, 0, output);
+  await checked.drained;
+  assert.ok(!checkTimedOut, `Bundled server --check timed out after ${checkTimeoutMs} ms`);
+  assert.equal(checkExit, 0, "Bundled server --check failed");
   assert.match(output, /All checks passed/);
   console.log("[smoke] Offline native libraries, workers, and database subprocess: OK");
   output = "";
