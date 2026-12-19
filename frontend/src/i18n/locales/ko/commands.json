@@ -261,14 +261,21 @@
     "settings-migration": {
       "label": "마이그레이션",
       "description": "SillyTavern 및 기타 소스에서 데이터를 가져옵니다"
+    },
+    "action-global-search": {
+      "label": "모두 검색",
+      "description": "메시지, 채팅, 캐릭터, 로어북 검색"
     }
   },
   "palette": {
-    "search": "명령어 검색…",
+    "search": "명령 및 메시지 검색…",
     "clear": "검색 지우기",
     "aria": "명령 팔레트",
     "noResults": "\"{{query}}\"에 대한 결과 없음",
-    "listAria": "명령어"
+    "listAria": "명령어",
+    "messages": "메시지",
+    "allResults": "“{{query}}” 모두 검색",
+    "open": "검색"
   },
   "confirm": {
     "forkChat": {

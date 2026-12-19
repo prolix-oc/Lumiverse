@@ -132,6 +132,12 @@
   margin-bottom: 2px;
 }
 
+.groupMeta {
+  margin-left: 6px;
+  letter-spacing: 0;
+  opacity: 0.7;
+}
+
 .groupLabel {
   padding: 8px 10px 3px;
   font-size: calc(10px * var(--lumiverse-font-scale, 1));
@@ -274,14 +280,31 @@
 /* Mobile */
 
 @media (max-width: 600px) {
+  /* Touch devices have no Ctrl/Cmd+K and no kbd hints, and iOS zooms any
+     focused input under 16px. Sit the palette on the bottom edge as a sheet
+     sized to the visual viewport so the soft keyboard never covers it. */
   .overlay {
-    padding: 8px;
-    align-items: flex-start;
+    padding: 0;
+    align-items: flex-end;
   }
 
   .palette {
     width: 100%;
-    max-height: calc(var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 16px);
+    max-height: min(82vh, calc(var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 16px));
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .input {
+    font-size: 16px;
+  }
+
+  .item {
+    min-height: 44px;
+    padding: 11px 10px;
   }
 
   .footer {

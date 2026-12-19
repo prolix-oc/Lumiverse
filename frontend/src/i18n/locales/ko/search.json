@@ -1,0 +1,36 @@
+{
+  "placeholder": "메시지, 채팅, 캐릭터, 로어북 검색…",
+  "kinds": {
+    "all": "전체",
+    "messages": "메시지",
+    "chats": "채팅",
+    "characters": "캐릭터",
+    "world_books": "로어북"
+  },
+  "role": {
+    "any": "모두",
+    "user": "나",
+    "character": "캐릭터"
+  },
+  "summary": "결과 {{total}}개",
+  "loading": "검색 중…",
+  "idle": {
+    "title": "모두 검색",
+    "description": "대사, 채팅, 캐릭터 또는 로어북 항목을 찾아보세요."
+  },
+  "empty": {
+    "title": "\"{{query}}\"에 대한 결과 없음",
+    "description": "다른 단어를 시도하거나 필터를 넓혀 보세요."
+  },
+  "error": {
+    "title": "검색 실패",
+    "description": "검색 중 문제가 발생했습니다. 잠시 후 다시 시도하세요."
+  },
+  "semantic": {
+    "title": "비슷한 의미",
+    "disabled": "채팅 벡터화가 꺼져 있어 정확한 표현만 검색합니다. 의미로 검색하려면 임베딩 설정에서 켜세요.",
+    "failed": "의미 검색을 지금은 사용할 수 없습니다.",
+    "openSettings": "설정 열기",
+    "score": "일치도 {{percent}}%"
+  }
+}

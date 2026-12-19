@@ -1,0 +1,36 @@
+{
+  "placeholder": "搜尋訊息、聊天、角色和世界書…",
+  "kinds": {
+    "all": "全部",
+    "messages": "訊息",
+    "chats": "聊天",
+    "characters": "角色",
+    "world_books": "世界書"
+  },
+  "role": {
+    "any": "任何人",
+    "user": "你",
+    "character": "角色"
+  },
+  "summary": "{{total}} 筆結果",
+  "loading": "搜尋中…",
+  "idle": {
+    "title": "搜尋所有內容",
+    "description": "尋找對話中的一句話、聊天、角色或世界書條目。"
+  },
+  "empty": {
+    "title": "找不到與「{{query}}」相符的結果",
+    "description": "試試其他關鍵字，或放寬篩選條件。"
+  },
+  "error": {
+    "title": "搜尋失敗",
+    "description": "搜尋時發生問題，請稍後再試。"
+  },
+  "semantic": {
+    "title": "語意相近",
+    "disabled": "聊天向量化已關閉，目前僅搜尋完全一致的表述。請在嵌入設定中開啟，以按語意搜尋。",
+    "failed": "語意搜尋暫時無法使用。",
+    "openSettings": "開啟設定",
+    "score": "符合度 {{percent}}%"
+  }
+}

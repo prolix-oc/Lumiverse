@@ -261,14 +261,21 @@
     "settings-migration": {
       "label": "Migration",
       "description": "Importer des données depuis SillyTavern et d'autres sources"
+    },
+    "action-global-search": {
+      "label": "Tout rechercher",
+      "description": "Rechercher messages, discussions, personnages et lorebooks"
     }
   },
   "palette": {
-    "search": "Commandes de recherche…",
+    "search": "Rechercher commandes et messages…",
     "clear": "Effacer la recherche",
     "aria": "Palette de commandes",
     "noResults": "Aucun résultat pour \"{{query}}\"",
-    "listAria": "Commandes"
+    "listAria": "Commandes",
+    "messages": "Messages",
+    "allResults": "Tout rechercher pour « {{query}} »",
+    "open": "Rechercher"
   },
   "confirm": {
     "forkChat": {

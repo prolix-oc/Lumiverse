@@ -177,6 +177,16 @@ export const COMMANDS: Command[] = [
     run: (navigate) => navigate('/'),
   },
   {
+    id: 'action-global-search',
+    label: 'Search Everything',
+    description: 'Search messages, chats, characters, and lorebooks',
+    icon: Search,
+    keywords: ['search', 'find', 'messages', 'chats', 'characters', 'lorebooks'],
+    group: 'actions',
+    scope: 'global',
+    run: (navigate) => navigate('/search'),
+  },
+  {
     id: 'action-character-browser',
     label: 'Browse Characters',
     description: 'Open the full character library',

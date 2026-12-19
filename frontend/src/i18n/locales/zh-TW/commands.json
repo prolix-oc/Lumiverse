@@ -261,14 +261,21 @@
     "settings-migration": {
       "label": "遷移",
       "description": "從 SillyTavern 等來源匯入資料"
+    },
+    "action-global-search": {
+      "label": "搜尋所有內容",
+      "description": "搜尋訊息、聊天、角色和世界書"
     }
   },
   "palette": {
-    "search": "搜尋命令…",
+    "search": "搜尋指令和訊息…",
     "clear": "清除搜尋",
     "aria": "命令面板",
     "noResults": "沒有與「{{query}}」匹配的結果",
-    "listAria": "命令"
+    "listAria": "命令",
+    "messages": "訊息",
+    "allResults": "搜尋「{{query}}」的所有結果",
+    "open": "搜尋"
   },
   "confirm": {
     "forkChat": {

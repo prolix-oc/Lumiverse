@@ -1,0 +1,36 @@
+{
+  "placeholder": "Search messages, chats, characters, and lorebooks…",
+  "kinds": {
+    "all": "All",
+    "messages": "Messages",
+    "chats": "Chats",
+    "characters": "Characters",
+    "world_books": "Lorebooks"
+  },
+  "role": {
+    "any": "Anyone",
+    "user": "You",
+    "character": "Characters"
+  },
+  "summary": "{{total}} results",
+  "loading": "Searching…",
+  "idle": {
+    "title": "Search everything",
+    "description": "Find a line of dialogue, a chat, a character, or a lorebook entry."
+  },
+  "empty": {
+    "title": "No matches for \"{{query}}\"",
+    "description": "Try another word, or widen the filters."
+  },
+  "error": {
+    "title": "Search failed",
+    "description": "Something went wrong while searching. Try again in a moment."
+  },
+  "semantic": {
+    "title": "Similar meaning",
+    "disabled": "Chat vectorization is off, so only exact wording is searched. Turn it on in embeddings settings to search by meaning.",
+    "failed": "Meaning search is unavailable right now.",
+    "openSettings": "Open settings",
+    "score": "{{percent}}% match"
+  }
+}

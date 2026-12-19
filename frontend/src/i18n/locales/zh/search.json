@@ -1,0 +1,36 @@
+{
+  "placeholder": "搜索消息、聊天、角色和世界书…",
+  "kinds": {
+    "all": "全部",
+    "messages": "消息",
+    "chats": "聊天",
+    "characters": "角色",
+    "world_books": "世界书"
+  },
+  "role": {
+    "any": "任何人",
+    "user": "你",
+    "character": "角色"
+  },
+  "summary": "{{total}} 条结果",
+  "loading": "搜索中…",
+  "idle": {
+    "title": "搜索所有内容",
+    "description": "查找对话中的一句话、聊天、角色或世界书条目。"
+  },
+  "empty": {
+    "title": "未找到与“{{query}}”匹配的结果",
+    "description": "试试其他关键词，或放宽筛选条件。"
+  },
+  "error": {
+    "title": "搜索失败",
+    "description": "搜索时出现问题，请稍后再试。"
+  },
+  "semantic": {
+    "title": "语义相近",
+    "disabled": "聊天向量化已关闭，目前仅搜索完全一致的表述。请在嵌入设置中开启，以按语义搜索。",
+    "failed": "语义搜索暂时不可用。",
+    "openSettings": "打开设置",
+    "score": "匹配度 {{percent}}%"
+  }
+}

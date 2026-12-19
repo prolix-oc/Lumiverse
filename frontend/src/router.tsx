@@ -15,6 +15,7 @@ const LandingPage = lazy(() => import('./components/landing/LandingPage'))
 const ChatView = lazy(() => import('./components/chat/ChatView'))
 const CharacterBrowser = lazy(() => import('./components/panels/CharacterBrowser'))
 const CharacterProfile = lazy(() => import('./components/panels/CharacterProfile'))
+const SearchPage = lazy(() => import('./components/search/SearchPage'))
 const LoginPage = lazy(() => import('./components/auth/LoginPage'))
 const SsoCompletePage = lazy(() => import('./components/auth/SsoCompletePage'))
 const OAuthConsentPage = lazy(() => import('./components/auth/OAuthConsentPage'))
@@ -71,6 +72,7 @@ const routes = [
           { path: 'chat/:chatId', element: <ChatView /> },
           { path: 'chat/:chatId/history/:messageId', element: <LegacyMessageLink /> },
           { path: 'characters', element: <CharacterBrowser /> },
+          { path: 'search', element: <SearchPage /> },
           { path: 'characters/:id', element: <CharacterProfile /> },
           { path: 'widget/character/:id', element: <WidgetCharacterPage /> },
         ],

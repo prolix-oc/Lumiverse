@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'motion/react'
-import { Search, X } from 'lucide-react'
+import { MessageSquare, Search, X } from 'lucide-react'
 import { useNavigate, useLocation } from 'react-router'
 import clsx from 'clsx'
 import { useStore } from '@/store'
@@ -10,6 +10,10 @@ import { buildCommands, GROUP_ORDER, type Command, type CommandScope } from '@/l
 import { commandGroupLabel, translateCommand } from '@/lib/i18n/resolveLabel'
 import { extensionTabsToCommands, extensionCommandsToCommands, sanitizeHiddenDrawerTabIds } from '@/lib/drawer-tab-registry'
 import { useSpindleComponentOverride } from '@/lib/spindle/use-spindle-component-override'
+import { chatHistoryPath } from '@/lib/chatHistoryPath'
+import { highlightTerms } from '@/lib/highlight-terms'
+import { searchEverything } from '@/api/search'
+import type { MessageSearchHit } from '@/api/search'
 import styles from './CommandPalette.module.css'
 import { filterEnabledFrontendContributions, filterEnabledCommandContributions } from '@/lib/spindle/frontend-extension-availability'
 
@@ -24,6 +28,20 @@ function highlightMatch(text: string, query: string): ReactNode {
       {text.slice(0, idx)}
       <mark className={styles.match}>{text.slice(idx, idx + query.length)}</mark>
       {text.slice(idx + query.length)}
+    </>
+  )
+}
+
+function renderHighlight(text: string, query: string): ReactNode {
+  const segments = highlightTerms(text, query)
+  if (segments.every((segment) => !segment.match)) return text
+  return (
+    <>
+      {segments.map((segment, index) =>
+        segment.match
+          ? <mark key={index} className={styles.match}>{segment.text}</mark>
+          : <span key={index}>{segment.text}</span>,
+      )}
     </>
   )
 }
@@ -49,6 +67,8 @@ function CommandPaletteNative() {
 
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
+  const [messageHits, setMessageHits] = useState<MessageSearchHit[]>([])
+  const [searchingMessages, setSearchingMessages] = useState(false)
   const isComposing = useRef(false)
   const scrollOnChange = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -61,6 +81,30 @@ function CommandPaletteNative() {
       setActiveIndex(0)
     }
   }, [isOpen])
+
+  // Messages search runs beside the synchronous command filter: debounced,
+  // aborted on every keystroke, and only for queries long enough to match.
+  useEffect(() => {
+    if (!isOpen) return
+    const trimmed = query.trim()
+    if (trimmed.length < 2) {
+      setMessageHits([])
+      setSearchingMessages(false)
+      return
+    }
+    const controller = new AbortController()
+    setSearchingMessages(true)
+    const timer = window.setTimeout(() => {
+      searchEverything({ query: trimmed, kinds: ['messages'], limit: 8 }, { signal: controller.signal })
+        .then((result) => { if (!controller.signal.aborted) setMessageHits(result.messages?.hits ?? []) })
+        .catch(() => { if (!controller.signal.aborted) setMessageHits([]) })
+        .finally(() => { if (!controller.signal.aborted) setSearchingMessages(false) })
+    }, 180)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [query, isOpen])
 
   // Determine active scopes based on route and store state
   const activeScopes = useMemo<Set<CommandScope>>(() => {
@@ -149,10 +193,29 @@ function CommandPaletteNative() {
     return { grouped: groups, orderedFlat: flat, flatIndexMap: idxMap }
   }, [query, userRole, drawerTabs, extensionCommands, extensions, settingsTabs, activeScopes, location.pathname, hiddenTabIds, hiddenPlacementIds])
 
+  // Message hits lead the list: typing a word someone said is the fastest path
+  // back into a conversation, and commands stay reachable below them.
+  const messageEntries = useMemo(
+    () => messageHits.map((hit) => ({ id: `message-${hit.id}`, hit })),
+    [messageHits],
+  )
+  const searchAllQuery = query.trim().length >= 2 ? query.trim() : null
+  // Everything the query could match lives on the dedicated page; messages
+  // themselves surface here because jumping to one is the common intent.
+  const commandOffset = messageEntries.length + (searchAllQuery ? 1 : 0)
+  const entries = useMemo(
+    () => [
+      ...messageEntries.map((entry) => ({ kind: 'message' as const, ...entry })),
+      ...(searchAllQuery ? [{ kind: 'search-all' as const, id: 'search-all', query: searchAllQuery }] : []),
+      ...orderedFlat.map((command) => ({ kind: 'command' as const, id: command.id, command })),
+    ],
+    [messageEntries, searchAllQuery, orderedFlat],
+  )
+
   // Clamp active index when filtered list shrinks
   useEffect(() => {
-    setActiveIndex((i) => (orderedFlat.length === 0 ? 0 : Math.min(i, orderedFlat.length - 1)))
-  }, [orderedFlat.length])
+    setActiveIndex((i) => (entries.length === 0 ? 0 : Math.min(i, entries.length - 1)))
+  }, [entries.length])
 
   // Scroll active item into view on keyboard navigation only
   useEffect(() => {
@@ -163,9 +226,19 @@ function CommandPaletteNative() {
       ?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
 
-  function execute(cmd: Command) {
+  function executeEntry(entry: (typeof entries)[number]) {
     close()
-    setTimeout(() => void cmd.run(navigate), 10)
+    if (entry.kind === 'command') {
+      setTimeout(() => void entry.command.run(navigate), 10)
+      return
+    }
+    if (entry.kind === 'search-all') {
+      setTimeout(() => navigate(`/search?q=${encodeURIComponent(entry.query)}`), 10)
+      return
+    }
+    const hit = entry.hit
+    const historyQuery = query.trim()
+    setTimeout(() => navigate(chatHistoryPath(hit.chat_id, hit.id), { state: { historyQuery } }), 10)
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -175,7 +248,7 @@ function CommandPaletteNative() {
       case 'ArrowDown':
         e.preventDefault()
         scrollOnChange.current = true
-        setActiveIndex((i) => Math.min(i + 1, orderedFlat.length - 1))
+        setActiveIndex((i) => Math.min(i + 1, entries.length - 1))
         break
       case 'ArrowUp':
         e.preventDefault()
@@ -184,7 +257,7 @@ function CommandPaletteNative() {
         break
       case 'Enter':
         e.preventDefault()
-        if (orderedFlat[activeIndex]) execute(orderedFlat[activeIndex])
+        if (entries[activeIndex]) executeEntry(entries[activeIndex])
         break
       case 'Escape':
         e.preventDefault()
@@ -198,7 +271,7 @@ function CommandPaletteNative() {
         if (e.shiftKey) {
           setActiveIndex((i) => Math.max(i - 1, 0))
         } else {
-          setActiveIndex((i) => Math.min(i + 1, orderedFlat.length - 1))
+          setActiveIndex((i) => Math.min(i + 1, entries.length - 1))
         }
         break
     }
@@ -246,8 +319,8 @@ function CommandPaletteNative() {
                 type="text"
                 role="combobox"
                 aria-autocomplete="list"
-                aria-expanded={orderedFlat.length > 0}
-                aria-activedescendant={orderedFlat[activeIndex] ? `cmd-${orderedFlat[activeIndex].id}` : undefined}
+                aria-expanded={entries.length > 0}
+                aria-activedescendant={entries[activeIndex] ? `cmd-${entries[activeIndex].id}` : undefined}
                 className={styles.input}
                 placeholder={t('palette.search')}
                 value={query}
@@ -278,17 +351,78 @@ function CommandPaletteNative() {
               role="listbox"
               aria-label={t('palette.listAria')}
             >
-              {orderedFlat.length === 0 ? (
+              {entries.length === 0 ? (
                 <div className={styles.empty}>
                   {t('palette.noResults', { query })}
                 </div>
               ) : (
-                grouped.map(({ group, items }) => {
+                <>
+                {(messageEntries.length > 0 || searchAllQuery) && (
+                  <div className={styles.group} role="group" aria-label={t('palette.messages')}>
+                    <div className={styles.groupLabel}>
+                      {t('palette.messages')}
+                      {searchingMessages && <span className={styles.groupMeta}>{'…'}</span>}
+                    </div>
+                    {messageEntries.map((entry, idx) => {
+                      const isActive = idx === activeIndex
+                      return (
+                        <button
+                          key={entry.id}
+                          id={`cmd-${entry.id}`}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          data-idx={idx}
+                          className={clsx(styles.item, isActive && styles.itemActive)}
+                          onMouseEnter={() => setActiveIndex(idx)}
+                          onClick={() => executeEntry(entries[idx])}
+                          tabIndex={-1}
+                        >
+                          <span className={styles.itemIcon}>
+                            <MessageSquare size={15} strokeWidth={1.75} />
+                          </span>
+                          <span className={styles.itemBody}>
+                            <span className={styles.itemLabel}>
+                              {entry.hit.chat_name || entry.hit.character_name || entry.hit.id}
+                            </span>
+                            <span className={styles.itemDesc}>
+                              {entry.hit.name ? `${entry.hit.name}: ` : ''}
+                              {renderHighlight(entry.hit.excerpt, query)}
+                            </span>
+                          </span>
+                        </button>
+                      )
+                    })}
+                    {searchAllQuery && (
+                      <button
+                        id="cmd-search-all"
+                        type="button"
+                        role="option"
+                        aria-selected={messageEntries.length === activeIndex}
+                        data-idx={messageEntries.length}
+                        className={clsx(styles.item, messageEntries.length === activeIndex && styles.itemActive)}
+                        onMouseEnter={() => setActiveIndex(messageEntries.length)}
+                        onClick={() => executeEntry(entries[messageEntries.length])}
+                        tabIndex={-1}
+                      >
+                        <span className={styles.itemIcon}>
+                          <Search size={15} strokeWidth={1.75} />
+                        </span>
+                        <span className={styles.itemBody}>
+                          <span className={styles.itemLabel}>
+                            {t('palette.allResults', { query: searchAllQuery })}
+                          </span>
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+                {grouped.map(({ group, items }) => {
                   return (
                     <div key={group} className={styles.group} role="group" aria-label={commandGroupLabel(group)}>
                       <div className={styles.groupLabel}>{commandGroupLabel(group)}</div>
                       {items.map((cmd) => {
-                        const idx = flatIndexMap.get(cmd.id) ?? -1
+                        const idx = commandOffset + (flatIndexMap.get(cmd.id) ?? 0)
                         const isActive = idx === activeIndex
                         const Icon = cmd.icon
                         return (
@@ -301,7 +435,7 @@ function CommandPaletteNative() {
                             data-idx={idx}
                             className={clsx(styles.item, isActive && styles.itemActive)}
                             onMouseEnter={() => setActiveIndex(idx)}
-                            onClick={() => execute(cmd)}
+                            onClick={() => executeEntry(entries[idx])}
                             tabIndex={-1}
                           >
                             <span className={styles.itemIcon}>
@@ -320,7 +454,8 @@ function CommandPaletteNative() {
                       })}
                     </div>
                   )
-                })
+                })}
+                </>
               )}
             </div>
 

@@ -975,6 +975,7 @@ function LandingPageNative() {
       ? landingPageGalleryWidth
       : snapshotGalleryWidth ?? landingPageGalleryWidth
   const isMobile = useIsMobile()
+  const openCommandPalette = useStore((s) => s.openCommandPalette)
   const hasGlobalWallpaper = useStore((s) => Boolean(resolveGlobalWallpaper(s.wallpaper, isMobile)?.image_id))
   const accountLabel = authUser?.username || authUser?.name || t('account')
   // The selected landing tab is intentionally local UI state. It must not be
@@ -2133,6 +2134,15 @@ function LandingPageNative() {
             descendingTitle={t('sort.descending')}
             dropdownAlign="end"
           />
+          <button
+            type="button"
+            className={styles.hiddenManagerBtn}
+            onClick={openCommandPalette}
+            title={tc('commands:palette.open')}
+            aria-label={tc('commands:palette.open')}
+          >
+            <Search size={15} strokeWidth={1.5} />
+          </button>
           <button
             type="button"
             className={styles.hiddenManagerBtn}
