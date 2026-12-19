@@ -70,7 +70,7 @@
     "@typescript-eslint/parser": "^8.75.0",
     "@vitejs/plugin-react": "6.3.1",
     "babel-plugin-react-compiler": "^1.0.0",
-    "bun-types": "^1.4.5",
+    "bun-types": "^1.5.0",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "7.1.1",

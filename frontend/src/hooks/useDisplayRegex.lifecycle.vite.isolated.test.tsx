@@ -188,7 +188,8 @@ function readRendered(host: HTMLDivElement): string {
 async function flushReact(): Promise<void> {
   await act(async () => {
     await Promise.resolve()
-    await new Promise<void>((resolve) => domWindow.setTimeout(resolve, 0))
+    // Give the real batching timer time to elapse even when zero-delay timers run immediately.
+    await new Promise<void>((resolve) => domWindow.setTimeout(resolve, 1))
   })
 }
 

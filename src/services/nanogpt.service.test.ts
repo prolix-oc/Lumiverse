@@ -63,7 +63,7 @@ test("provider discovery reads the providerDetails list returned for models with
 
 test("provider discovery still rejects a payload carrying neither list", async () => {
   spy(globalThis, "fetch").mockResolvedValue(Response.json({ supportsProviderSelection: false }));
-  expect(discoverModelProviders("alice", { model: "closed-model", api_key: "placeholder" }))
+  await expect(discoverModelProviders("alice", { model: "closed-model", api_key: "placeholder" }))
     .rejects.toThrow("NanoGPT returned an invalid provider list");
 });
 

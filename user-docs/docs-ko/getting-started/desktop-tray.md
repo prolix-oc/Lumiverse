@@ -16,7 +16,7 @@ Lumiverse Desktop은 통합 네이티브 브라우저에서 Lumiverse를 열고 
 | Windows x64 / ARM64 | NSIS `.exe` |
 | Linux x86_64 / aarch64 | `.AppImage` |
 
-[Build Desktop 워크플로](https://github.com/prolix-oc/Lumiverse/actions/workflows/desktop-build.yml)의 기능 브랜치 빌드 산출물은 체크아웃 전용 보조 앱일 수 있습니다. 기존 체크아웃 방식에는 Bun 1.4.5 이상과 체크아웃, 해당 의존성이 필요합니다. 소스 빌드에는 Rust와 [데스크톱 README](https://github.com/prolix-oc/Lumiverse/blob/staging/desktop/README.md#source-build-prerequisites)의 네이티브 빌드 라이브러리도 필요합니다.
+[Build Desktop 워크플로](https://github.com/prolix-oc/Lumiverse/actions/workflows/desktop-build.yml)의 기능 브랜치 빌드 산출물은 체크아웃 전용 보조 앱일 수 있습니다. 기존 체크아웃 방식에는 Bun 1.5.0 이상과 체크아웃, 해당 의존성이 필요합니다. 소스 빌드에는 Rust와 [데스크톱 README](https://github.com/prolix-oc/Lumiverse/blob/staging/desktop/README.md#source-build-prerequisites)의 네이티브 빌드 라이브러리도 필요합니다.
 
 Windows에는 WebView2가 필요합니다. 공식 Linux AppImage는 GTK 3, WebKitGTK 4.1, GStreamer 미디어 플러그인을 포함합니다. 포함된 라이브러리를 삭제하거나 WebKitGTK 6.0을 대체품으로 설치하지 마세요. 패키지화하지 않은 바이너리나 배포판 기본 패키지는 맞는 시스템 런타임을 사용합니다. GNOME은 트레이에 AppIndicator/KStatusNotifier 확장이 필요하고 KDE는 기본 지원합니다.
 

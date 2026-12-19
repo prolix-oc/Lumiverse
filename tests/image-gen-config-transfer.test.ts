@@ -365,7 +365,7 @@ describe("image gen config import/export", () => {
   });
 
   test("rejects foreign payloads and skips malformed entries with errors", async () => {
-    expect(imageGenSvc.importImageGenConfig(IMPORTER, { scripts: [] })).rejects.toThrow(
+    await expect(imageGenSvc.importImageGenConfig(IMPORTER, { scripts: [] })).rejects.toThrow(
       "Not a Lumiverse image generation config export",
     );
 

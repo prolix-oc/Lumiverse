@@ -10,7 +10,7 @@ Lumiverse는 자신의 컴퓨터에서 실행됩니다. 빠른 JavaScript 런타
 
 ## 요구 사항
 
-- **Bun** v1.4.5 이상 — [Bun 설치](https://bun.sh)(시작 스크립트는 Bun이 없으면 자동 설치하고 이전 버전은 최신 안정 버전으로 자동 업그레이드합니다.)
+- **Bun** v1.5.0 이상 — [Bun 설치](https://bun.sh)(시작 스크립트는 Bun이 없으면 자동 설치하고 이전 버전은 최신 안정 버전으로 자동 업그레이드합니다.)
 - 최신 웹 브라우저(Chrome, Firefox, Edge, Safari)
 - 하나 이상의 AI 프로바이더(OpenAI, Anthropic, Google 등)의 API 키
 
@@ -74,7 +74,7 @@ nix develop
     ./start.sh
     ```
 
-    스크립트는 Termux를 자동 감지해 필요한 패키지(`glibc-repo`, `glibc-runner`, `proot`)를 설치합니다. 3단계 실행 전략으로 기기에서 Bun을 실행할 최적의 방법을 찾은 뒤, 정확한 `proot` 래핑 경로를 검증해 나중에 `bun install`에 사용합니다. Bun이 1.4.5보다 오래되었으면 시작 시 `bun-termux` 관리자로 Bun 런타임과 래퍼를 모두 원자적으로 업데이트한 뒤 계속합니다.
+    스크립트는 Termux를 자동 감지해 필요한 패키지(`glibc-repo`, `glibc-runner`, `proot`)를 설치합니다. 3단계 실행 전략으로 기기에서 Bun을 실행할 최적의 방법을 찾은 뒤, 정확한 `proot` 래핑 경로를 검증해 나중에 `bun install`에 사용합니다. Bun이 1.5.0보다 오래되었으면 시작 시 `bun-termux` 관리자로 Bun 런타임과 래퍼를 모두 원자적으로 업데이트한 뒤 계속합니다.
 
     `grun bun --version`은 작동하지만 네이티브 Termux 설치 경로가 여전히 깨져 있다면 `start.sh`는 첫 실행 설정을 계속하기 전에 `bun-termux` 재빌드를 시도합니다.
 
@@ -127,7 +127,7 @@ SMART 수동 설치, Linux의 `sudo` 요구 사항, 표시되는 드라이브 �
 
     | 플래그 | 설명 |
     |------|-------------|
-    | *(플래그 없음)* | 일반 시작. Bun이 1.4.5 미만이면 최신 안정 버전으로 자동 업그레이드 |
+    | *(플래그 없음)* | 일반 시작. Bun이 1.5.0 미만이면 최신 안정 버전으로 자동 업그레이드 |
     | `-b`, `--build` | 시작 전에 프런트엔드 재빌드 |
     | `-a`, `--auto-open` | 시작할 때 기본 브라우저에서 Lumiverse 열기 |
     | `--build-only` | 프런트엔드만 재빌드하고 시작하지 않음 |
@@ -150,15 +150,15 @@ SMART 수동 설치, Linux의 `sudo` 요구 사항, 표시되는 드라이브 �
     !!! note "Termux 동작"
         Bun 내장 `bun upgrade` 명령은 네이티브 Termux에서 작동하지 않습니다. Termux는 glibc 대신 Android의 bionic libc를 사용하므로 `'bun upgrade' is unsupported on systems without ld` 오류로 중단됩니다. Termux에서는 다음과 같이 동작합니다.
 
-        * `--upgrade-bun`은 [`bun-termux`](https://github.com/Happ1ness-dev/bun-termux)로 Bun 런타임을 업데이트하며 [공식 Bun 릴리스](https://github.com/oven-sh/bun/releases)에서 바이너리를 직접 다운로드합니다. 별도 Termux Bun 릴리스를 기다릴 필요가 없습니다. 설치된 Bun 버전이 실제로 바뀌면 `$HOME/.bun-termux`의 래퍼도 재빌드합니다. 이미 최신이면 정상 작동하는 래퍼는 그대로 둡니다. 업스트림 관리자는 원자적 이름 변경으로 업데이트하므로 이미 실행 중인 래퍼가 Android의 `Text file busy` 오류를 일으키지 않습니다. 업데이트 후 Bun 1.4.5 이상이 되지 않으면 시작을 중단합니다.
-        * `--upgrade-bun-canary`는 Lumiverse의 네이티브 Termux 경로에서 **지원하지 않습니다**. 시작 스크립트는 이 업그레이드를 건너뛰고 안정 릴리스로 동일한 최소 버전 1.4.5를 적용합니다. 꼭 canary가 필요하면 표준 `bun upgrade --canary`가 정상 작동하는 [proot-distro Linux](https://github.com/termux/proot-distro) 환경 안에서 Lumiverse를 실행하세요.
+        * `--upgrade-bun`은 [`bun-termux`](https://github.com/Happ1ness-dev/bun-termux)로 Bun 런타임을 업데이트하며 [공식 Bun 릴리스](https://github.com/oven-sh/bun/releases)에서 바이너리를 직접 다운로드합니다. 별도 Termux Bun 릴리스를 기다릴 필요가 없습니다. 설치된 Bun 버전이 실제로 바뀌면 `$HOME/.bun-termux`의 래퍼도 재빌드합니다. 이미 최신이면 정상 작동하는 래퍼는 그대로 둡니다. 업스트림 관리자는 원자적 이름 변경으로 업데이트하므로 이미 실행 중인 래퍼가 Android의 `Text file busy` 오류를 일으키지 않습니다. 업데이트 후 Bun 1.5.0 이상이 되지 않으면 시작을 중단합니다.
+        * `--upgrade-bun-canary`는 Lumiverse의 네이티브 Termux 경로에서 **지원하지 않습니다**. 시작 스크립트는 이 업그레이드를 건너뛰고 안정 릴리스로 동일한 최소 버전 1.5.0를 적용합니다. 꼭 canary가 필요하면 표준 `bun upgrade --canary`가 정상 작동하는 [proot-distro Linux](https://github.com/termux/proot-distro) 환경 안에서 Lumiverse를 실행하세요.
         * 네이티브 Termux에서 설치 경로가 깨졌다고 보고하면 실행기 검증이 경로 실패로 처리하기 전에 래퍼 재빌드를 자동 시도합니다.
 
 === "Windows (`start.ps1`)"
 
     | 플래그 | 설명 |
     |------|-------------|
-    | `-Mode all`(기본값) | 일반 시작. Bun이 1.4.5 미만이면 최신 안정 버전으로 자동 업그레이드 |
+    | `-Mode all`(기본값) | 일반 시작. Bun이 1.5.0 미만이면 최신 안정 버전으로 자동 업그레이드 |
     | `-Build` 또는 `-b` | 시작 전에 프런트엔드 재빌드 |
     | `-Mode build-only` | 프런트엔드만 재빌드 |
     | `-Mode backend-only` | 프런트엔드를 다시 빌드하지 않고 백엔드를 시작합니다. 기존 프런트엔드 빌드가 있으면 제공합니다. |

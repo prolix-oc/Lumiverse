@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, mock, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
-import { act } from 'react'
+import { act, useEffect } from 'react'
 import type { CharxExportProgress } from '../../../../../src/shared/charx-export'
 
 const dom = new JSDOM('<div id="root"></div>', { url: 'https://lumiverse.example' })
@@ -31,7 +31,8 @@ const root = createRoot(document.getElementById('root')!)
 let exportState: ReturnType<typeof useCharxExport>
 
 function Probe() {
-  exportState = useCharxExport()
+  const state = useCharxExport()
+  useEffect(() => { exportState = state }, [state])
   return null
 }
 

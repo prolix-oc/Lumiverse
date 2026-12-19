@@ -568,7 +568,7 @@ describe('WebSocketClient iOS native lifecycle', () => {
       documentMock.visibilityState = 'hidden'
       documentFocused = false
       emitState('active')
-      jest.advanceTimersByTime(250)
+      await jest.advanceTimersByTimeAsync(250)
       const newSocket = MockWebSocket.instances.at(-1)!
       expect(newSocket).not.toBe(oldSocket)
       newSocket.open()
