@@ -4,19 +4,17 @@ import { PERMISSION_DENIED_PREFIX } from "lumiverse-spindle-types";
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
   rmSync,
   statSync,
   unlinkSync,
-  writeFileSync,
 } from "fs";
 import { join, relative, resolve, sep } from "path";
 import * as managerSvc from "./manager.service";
 import { getEphemeralPoolConfig } from "./ephemeral-pool.service";
-import { getUserExtensionPath } from "../auth/provision";
+import { readStorageFile, resolveSpindleStoragePath, writeStorageFile } from "./storage-path";
 import {
   deleteSecret,
   getSecret,
@@ -154,7 +152,7 @@ export class WorkerHostStorageApi {
   }
 
   private resolvePersistentPath(base: string, path: string): string {
-    const target = this.resolveWithin(base, path);
+    const target = resolveSpindleStoragePath(base, path);
     if (firstPathComponent(relative(base, target)) === EPHEMERAL_DIRECTORY) {
       throw new Error("Use spindle.ephemeral for ephemeral storage");
     }
@@ -168,22 +166,13 @@ export class WorkerHostStorageApi {
       : files.filter((file) => firstPathComponent(file) !== EPHEMERAL_DIRECTORY);
   }
 
-  private resolveWithin(basePath: string, requestedPath: string): string {
-    const base = resolve(basePath);
-    const target = resolve(base, requestedPath);
-    if (!(target === base || target.startsWith(`${base}${sep}`))) {
-      throw new Error("Path traversal detected");
-    }
-    return target;
-  }
-
   private listFiles(searchDir: string): string[] {
     if (!existsSync(searchDir)) return [];
     return readdirSync(searchDir, { recursive: true })
       .map((entry) => (typeof entry === "string" ? entry : entry.toString()))
       .filter((entry) => {
         try {
-          return statSync(join(searchDir, entry)).isFile();
+          return statSync(resolveSpindleStoragePath(searchDir, entry)).isFile();
         } catch {
           return false;
         }
@@ -215,7 +204,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveStoragePath(path);
       if (!existsSync(fullPath)) return this.fail(requestId, "File not found");
-      this.respond(requestId, readFileSync(fullPath, "utf-8"));
+      this.respond(requestId, readStorageFile(fullPath).toString("utf-8"));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -223,7 +212,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveStoragePath(path);
       mkdirSync(resolve(fullPath, ".."), { recursive: true });
-      writeFileSync(fullPath, data, "utf-8");
+      writeStorageFile(fullPath, data);
       this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }
@@ -232,7 +221,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveStoragePath(path);
       if (!existsSync(fullPath)) return this.fail(requestId, "File not found");
-      this.respond(requestId, new Uint8Array(readFileSync(fullPath)));
+      this.respond(requestId, new Uint8Array(readStorageFile(fullPath)));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -240,7 +229,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveStoragePath(path);
       mkdirSync(resolve(fullPath, ".."), { recursive: true });
-      writeFileSync(fullPath, data);
+      writeStorageFile(fullPath, data);
       this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }
@@ -300,8 +289,7 @@ export class WorkerHostStorageApi {
   }
 
   private resolveUserStoragePath(requestedPath: string, userId: string): string {
-    const base = getUserExtensionPath(userId, this.identifier);
-    mkdirSync(base, { recursive: true });
+    const base = managerSvc.getUserExtensionStoragePath(this.identifier, userId);
     return this.resolvePersistentPath(base, requestedPath);
   }
 
@@ -309,7 +297,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveUserStoragePath(path, this.resolveUserId(userId));
       if (!existsSync(fullPath)) return this.fail(requestId, "File not found");
-      this.respond(requestId, readFileSync(fullPath, "utf-8"));
+      this.respond(requestId, readStorageFile(fullPath).toString("utf-8"));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -317,7 +305,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveUserStoragePath(path, this.resolveUserId(userId));
       mkdirSync(resolve(fullPath, ".."), { recursive: true });
-      writeFileSync(fullPath, data, "utf-8");
+      writeStorageFile(fullPath, data);
       this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }
@@ -326,7 +314,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveUserStoragePath(path, this.resolveUserId(userId));
       if (!existsSync(fullPath)) return this.fail(requestId, "File not found");
-      this.respond(requestId, new Uint8Array(readFileSync(fullPath)));
+      this.respond(requestId, new Uint8Array(readStorageFile(fullPath)));
     } catch (error) { this.fail(requestId, error); }
   }
 
@@ -334,7 +322,7 @@ export class WorkerHostStorageApi {
     try {
       const fullPath = this.resolveUserStoragePath(path, this.resolveUserId(userId));
       mkdirSync(resolve(fullPath, ".."), { recursive: true });
-      writeFileSync(fullPath, data);
+      writeStorageFile(fullPath, data);
       this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }
@@ -353,8 +341,7 @@ export class WorkerHostStorageApi {
   handleUserStorageList(requestId: string, prefix?: string, userId?: string): void {
     try {
       const resolvedUserId = this.resolveUserId(userId);
-      const base = getUserExtensionPath(resolvedUserId, this.identifier);
-      mkdirSync(base, { recursive: true });
+      const base = managerSvc.getUserExtensionStoragePath(this.identifier, resolvedUserId);
       this.respond(requestId, this.listPersistentFiles(base, prefix));
     } catch (error) { this.fail(requestId, error); }
   }
@@ -434,14 +421,14 @@ export class WorkerHostStorageApi {
     if (!this.options.hasPermission("ephemeral_storage")) {
       throw new Error(`${PERMISSION_DENIED_PREFIX} ephemeral_storage — Ephemeral storage permission not granted`);
     }
-    const base = resolve(this.getStorageRootPath(), EPHEMERAL_DIRECTORY);
+    const base = resolveSpindleStoragePath(this.getStorageRootPath(), EPHEMERAL_DIRECTORY);
     mkdirSync(base, { recursive: true });
     return base;
   }
 
   private resolveEphemeralPath(requestedPath: string): string {
     const base = this.getEphemeralBasePath();
-    const target = this.resolveWithin(base, requestedPath);
+    const target = resolveSpindleStoragePath(base, requestedPath);
     if (EPHEMERAL_CONTROL_FILES.has(firstPathComponent(relative(base, target)))) {
       throw new Error("Path is reserved for ephemeral storage metadata");
     }
@@ -458,22 +445,22 @@ export class WorkerHostStorageApi {
 
   private getReservationsPath(identifier = this.identifier, storageRoot?: string): string {
     if (identifier === this.identifier && !storageRoot) this.getEphemeralBasePath();
-    const base = resolve(storageRoot ?? this.getStorageRootPath(identifier), EPHEMERAL_DIRECTORY);
+    const base = resolveSpindleStoragePath(storageRoot ?? this.getStorageRootPath(identifier), EPHEMERAL_DIRECTORY);
     mkdirSync(base, { recursive: true });
-    return join(base, ".reservations.json");
+    return resolveSpindleStoragePath(base, ".reservations.json");
   }
 
   private readReservations(identifier = this.identifier, storageRoot?: string): Reservation[] {
     const path = this.getReservationsPath(identifier, storageRoot);
     if (!existsSync(path)) return [];
     try {
-      const rows = JSON.parse(readFileSync(path, "utf-8"));
+      const rows = JSON.parse(readStorageFile(path).toString("utf-8"));
       return Array.isArray(rows) ? rows.filter((row): row is Reservation => Boolean(row) && typeof row.id === "string" && typeof row.sizeBytes === "number" && typeof row.consumedBytes === "number" && typeof row.createdAt === "string" && typeof row.expiresAt === "string") : [];
     } catch { return []; }
   }
 
   private writeReservations(rows: Reservation[], identifier = this.identifier, storageRoot?: string): void {
-    writeFileSync(this.getReservationsPath(identifier, storageRoot), JSON.stringify(rows, null, 2), "utf-8");
+    writeStorageFile(this.getReservationsPath(identifier, storageRoot), JSON.stringify(rows, null, 2));
   }
 
   private clearExpiredReservations(identifier = this.identifier): number {
@@ -487,21 +474,21 @@ export class WorkerHostStorageApi {
     return current.length - next.length;
   }
 
-  private getIndexPath(): string { return join(this.getEphemeralBasePath(), ".index.json"); }
+  private getIndexPath(): string { return resolveSpindleStoragePath(this.getEphemeralBasePath(), ".index.json"); }
 
   private readIndex(): EphemeralIndex {
     const index: EphemeralIndex = Object.create(null);
     const path = this.getIndexPath();
     if (!existsSync(path)) return index;
     try {
-      const stored = JSON.parse(readFileSync(path, "utf-8"));
+      const stored = JSON.parse(readStorageFile(path).toString("utf-8"));
       if (stored && typeof stored === "object" && !Array.isArray(stored)) Object.assign(index, stored);
     } catch { /* Treat an unreadable index as empty. */ }
     return index;
   }
 
   private writeIndex(index: EphemeralIndex): void {
-    writeFileSync(this.getIndexPath(), JSON.stringify(index, null, 2), "utf-8");
+    writeStorageFile(this.getIndexPath(), JSON.stringify(index, null, 2));
   }
 
   private pathKey(fullPath: string, base = this.getEphemeralBasePath()): string {
@@ -517,7 +504,7 @@ export class WorkerHostStorageApi {
     let actualPath: string | undefined;
     for (const [indexedPath, metadata] of Object.entries(index)) {
       if (indexPathIdentity(indexedPath) !== identity) continue;
-      const candidate = this.resolveWithin(base, indexedPath);
+      const candidate = resolveSpindleStoragePath(base, indexedPath);
       if (existsSync(candidate) && realpathSync.native(candidate) === (actualPath ??= realpathSync.native(fullPath))) {
         return metadata;
       }
@@ -542,7 +529,7 @@ export class WorkerHostStorageApi {
       for (const entry of readdirSync(base, { recursive: true })) {
         const fullPath = join(base, typeof entry === "string" ? entry : entry.toString());
         if (fullPath === indexPath || fullPath === reservationsPath) continue;
-        try { const stat = statSync(fullPath); if (stat.isFile()) files.set(this.pathKey(fullPath), stat.size); } catch { /* unreadable files do not count */ }
+        try { const stat = statSync(resolveSpindleStoragePath(base, fullPath)); if (stat.isFile()) files.set(this.pathKey(fullPath), stat.size); } catch { /* unreadable files do not count */ }
       }
     }
     const reservations = new Map<string, Reservation>();
@@ -556,13 +543,13 @@ export class WorkerHostStorageApi {
 
   private usageForExtension(extension: ExtensionInfo): { usedBytes: number; reservedBytes: number } {
     const storageRoot = managerSvc.getStoragePathForExtension(extension);
-    const base = resolve(storageRoot, EPHEMERAL_DIRECTORY);
+    const base = resolveSpindleStoragePath(storageRoot, EPHEMERAL_DIRECTORY);
     const hidden = new Set([join(base, ".index.json"), join(base, ".reservations.json")]);
     let usedBytes = 0;
     if (existsSync(base)) for (const entry of readdirSync(base, { recursive: true })) {
       const fullPath = join(base, typeof entry === "string" ? entry : entry.toString());
       if (hidden.has(fullPath)) continue;
-      try { const stat = statSync(fullPath); if (stat.isFile()) usedBytes += stat.size; } catch { /* ignore unreadable files */ }
+      try { const stat = statSync(resolveSpindleStoragePath(base, fullPath)); if (stat.isFile()) usedBytes += stat.size; } catch { /* ignore unreadable files */ }
     }
     const now = Date.now();
     const reservedBytes = this.readReservations(extension.identifier, storageRoot).reduce((total, row) => {
@@ -587,7 +574,7 @@ export class WorkerHostStorageApi {
     let removed = 0;
     for (const [pathKey, metadata] of Object.entries(index)) {
       if (!isExpired(metadata, now)) continue;
-      const fullPath = this.resolveWithin(base, pathKey);
+      const fullPath = resolveSpindleStoragePath(base, pathKey);
       if (existsSync(fullPath)) unlinkSync(fullPath);
       delete index[pathKey]; removed += 1;
     }
@@ -623,15 +610,16 @@ export class WorkerHostStorageApi {
   handleEphemeralRead(requestId: string, path: string): void {
     try {
       const { fullPath } = this.resolveReadableEphemeralFile(path);
-      this.respond(requestId, readFileSync(fullPath, "utf-8"));
+      this.respond(requestId, readStorageFile(fullPath).toString("utf-8"));
     } catch (error) { this.fail(requestId, error); }
   }
 
   async handleEphemeralWrite(requestId: string, path: string, data: string, ttlMs?: number, reservationId?: string): Promise<void> {
     try {
-      const fullPath = this.resolveEphemeralPath(path); const pathKey = this.pathKey(fullPath);
+      const pathKey = this.pathKey(this.resolveEphemeralPath(path));
       const consumed = await this.enforceQuota(pathKey, Buffer.byteLength(data, "utf-8"), reservationId);
-      mkdirSync(resolve(fullPath, ".."), { recursive: true }); writeFileSync(fullPath, data, "utf-8"); this.upsertIndex(pathKey, Buffer.byteLength(data, "utf-8"), ttlMs);
+      const fullPath = this.resolveEphemeralPath(path);
+      mkdirSync(resolve(fullPath, ".."), { recursive: true }); writeStorageFile(fullPath, data); this.upsertIndex(pathKey, Buffer.byteLength(data, "utf-8"), ttlMs);
       if (reservationId) this.consumeReservation(reservationId, consumed); this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }
@@ -639,15 +627,16 @@ export class WorkerHostStorageApi {
   handleEphemeralReadBinary(requestId: string, path: string): void {
     try {
       const { fullPath } = this.resolveReadableEphemeralFile(path);
-      this.respond(requestId, new Uint8Array(readFileSync(fullPath)));
+      this.respond(requestId, new Uint8Array(readStorageFile(fullPath)));
     } catch (error) { this.fail(requestId, error); }
   }
 
   async handleEphemeralWriteBinary(requestId: string, path: string, data: Uint8Array, ttlMs?: number, reservationId?: string): Promise<void> {
     try {
-      const fullPath = this.resolveEphemeralPath(path); const pathKey = this.pathKey(fullPath);
+      const pathKey = this.pathKey(this.resolveEphemeralPath(path));
       const consumed = await this.enforceQuota(pathKey, data.byteLength, reservationId);
-      mkdirSync(resolve(fullPath, ".."), { recursive: true }); writeFileSync(fullPath, data); this.upsertIndex(pathKey, data.byteLength, ttlMs);
+      const fullPath = this.resolveEphemeralPath(path);
+      mkdirSync(resolve(fullPath, ".."), { recursive: true }); writeStorageFile(fullPath, data); this.upsertIndex(pathKey, data.byteLength, ttlMs);
       if (reservationId) this.consumeReservation(reservationId, consumed); this.respond(requestId, true);
     } catch (error) { this.fail(requestId, error); }
   }

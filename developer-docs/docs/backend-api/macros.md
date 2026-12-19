@@ -154,10 +154,10 @@ const { text } = await spindle.macros.resolve(
 | Parameter | Type | Description |
 |---|---|---|
 | `template` | `string` | Text containing `{{macro}}` placeholders |
-| `options.chatId` | `string?` | Chat ID for full context (messages, variables, etc.) |
-| `options.characterId` | `string?` | Character ID (inferred from chat if omitted) |
+| `options.chatId` | `string?` | Chat ID for message and variable context. Requires `chats`. |
+| `options.characterId` | `string?` | Character ID. Requires `characters`, including when inferred from the chat. |
 | `options.userId` | `string?` | For operator-scoped extensions only |
-| `options.commit` | `boolean?` | Defaults to `true`. Set to `false` for a dry / non-committing resolve. |
+| `options.commit` | `boolean?` | Defaults to `true` with `chat_mutation`. Set to `false` for a dry resolve. Without `chat_mutation`, resolution runs in dry mode. |
 
 **Returns:** `Promise<{ text: string; diagnostics: Array<{ message: string; offset: number; length: number }> }>`
 
@@ -185,6 +185,8 @@ When `commit: false` is active:
 This lets extensions cleanly separate preview/display parsing from generation-time state mutation.
 
 ### Context Levels
+
+Context follows current permissions. Persona data requires `personas`, model context requires `generation`, and regex macros require `regex_scripts`. Pull-model macro handlers also receive a scoped snapshot of the environment. Add the applicable permission if your handler reads chat content, character or persona fields, preset metadata, or activated world entries.
 
 The macros that resolve depend on how much context you provide:
 

@@ -1,13 +1,13 @@
 import { expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SpindleManifest } from "lumiverse-spindle-types";
-import * as manager from "./manager.service";
+import { env } from "../env";
 import * as transport from "./runtime-transport";
 import { WorkerHostProcessApi } from "./worker-host-process-api";
 
-function fixture() {
+function fixture(options: { getDelegatedUserId?: () => string | undefined } = {}) {
   const posted: Array<{
     type: string;
     requestId?: string;
@@ -18,8 +18,9 @@ function fixture() {
   const api = new WorkerHostProcessApi({
     extensionId: "test-processes",
     manifest: { identifier: "test-processes" } as SpindleManifest,
-    installScope: "user",
-    installedByUserId: "owner",
+    installScope: options.getDelegatedUserId ? "operator" : "user",
+    installedByUserId: options.getDelegatedUserId ? null : "owner",
+    getDelegatedUserId: options.getDelegatedUserId,
     storageRootPath: tmpdir,
     post: (message) => posted.push(message),
   });
@@ -53,16 +54,48 @@ test("frontend spawn replies once with readiness or the startup error", () => {
   }
 });
 
+test("delegated process access stays in its account", () => {
+  let delegated: string | undefined;
+  const { api, latestProcessId, replies } = fixture({ getDelegatedUserId: () => delegated });
+  try {
+    api.handleFrontendProcessSpawn("first", { kind: "test", userId: "owner", heartbeatTimeoutMs: 0 });
+    const first = latestProcessId("frontend_process_lifecycle");
+    api.handleFrontendProcessEvent(first, "owner", "ready");
+    delegated = "other";
+    api.handleFrontendProcessGet("get", first);
+    api.handleFrontendProcessList("list", { userId: "owner" });
+    api.handleFrontendProcessStop("stop", first, { userId: "owner" });
+    expect(replies("get")[0]?.result).toBeNull();
+    expect(replies("list")[0]?.result).toEqual([]);
+    expect(replies("stop")[0]?.error).toContain("does not belong");
+    api.handleFrontendProcessSpawn("second", { kind: "test", userId: "owner", heartbeatTimeoutMs: 0 });
+    api.handleFrontendProcessEvent(latestProcessId("frontend_process_lifecycle"), "other", "ready");
+    expect(replies("second")[0]?.result).toMatchObject({ userId: "other" });
+  } finally {
+    api.stopAllFrontendProcesses("backend_unloaded");
+  }
+});
+
 test("backend startup failures and timeouts reply once on the spawn request", async () => {
   const directory = await mkdtemp(join(tmpdir(), "lumiverse-managed-process-test-"));
-  const repo = spyOn(manager, "getRepoPath").mockReturnValue(directory);
+  const previousDataDir = env.dataDir;
+  env.dataDir = directory;
+  const repo = join(directory, "extensions", "test-processes", "repo");
   const spawn = spyOn(transport, "createRuntimeTransport").mockImplementation(() => ({
     mode: "process", pid: null, postMessage() {}, terminate() {},
   }));
   const { api, latestProcessId, replies } = fixture();
   const options = { entry: "dist/task.js", startupTimeoutMs: 1_000, heartbeatTimeoutMs: 0 };
   try {
-    await Bun.write(join(directory, options.entry), "export default () => {};");
+    await Bun.write(join(repo, options.entry), "export default () => {};");
+
+    const outside = join(directory, "fixture-modules");
+    await mkdir(outside);
+    await Bun.write(join(outside, "task.js"), "export default () => {};");
+    await symlink(outside, join(repo, "dist", "linked"), "junction");
+    await api.handleBackendProcessSpawn("outside", { ...options, entry: "dist/linked/task.js" });
+    expect(replies("outside")[0]?.error).toContain("unsafe backend process entry");
+    expect(spawn).not.toHaveBeenCalled();
 
     await api.handleBackendProcessSpawn("failure", options);
     const failed = latestProcessId("backend_process_lifecycle");
@@ -78,7 +111,7 @@ test("backend startup failures and timeouts reply once on the spawn request", as
   } finally {
     api.stopAllBackendProcesses("backend_unloaded");
     spawn.mockRestore();
-    repo.mockRestore();
+    env.dataDir = previousDataDir;
     await rm(directory, { recursive: true, force: true });
   }
 });

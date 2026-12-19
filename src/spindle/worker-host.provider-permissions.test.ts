@@ -343,9 +343,9 @@ describe("worker-host Decision permission enforcement", () => {
     seedExtension("ext.decisions", "user", "alice", [{ permission: "decisions", scope: "user:alice" }]);
     const host = new WorkerHost("decision-host", manifest("ext.decisions"), extensionInfo("ext.decisions", "user", "alice"));
     const posted = attachRuntime(host) as Array<{ requestId?: string; result?: unknown; error?: string }>;
-    const scopes = (host as unknown as { sharedRpcPermissionScopes: Map<string, { userId: string; permissions: Set<string> }> }).sharedRpcPermissionScopes;
-    scopes.set("limited", { userId: "alice", permissions: new Set() });
-    scopes.set("delegated", { userId: "alice", permissions: new Set(["decisions"]) });
+    const scopes = (host as unknown as { sharedRpcPermissionScopes: Map<string, { id: string; userId: string; permissions: Set<string> }> }).sharedRpcPermissionScopes;
+    scopes.set("limited", { id: "limited", userId: "alice", permissions: new Set() });
+    scopes.set("delegated", { id: "delegated", userId: "alice", permissions: new Set(["decisions"]) });
     handle(host, { type: "decisions_providers", requestId: "allowed" });
     handle(host, { type: "decisions_providers", requestId: "limited", rpcPermissionScopeId: "limited" });
     handle(host, { type: "decisions_providers", requestId: "expired", rpcPermissionScopeId: "missing" });
@@ -371,4 +371,30 @@ describe("worker-host Decision permission enforcement", () => {
     expect(posted.find((m) => m.requestId === "missing-user")?.error).toContain("userId is required");
     expect(posted.find((m) => m.requestId === "with-user")?.result).toEqual(listProviders());
   });
+});
+
+test("Spindle events enforce current grants and keep private interactions off the subscription surface", async () => {
+  const identifier = "ext.events";
+  seedExtension(identifier, "user", "alice", [{ permission: "chats", scope: "user:alice" }]);
+  const host = new WorkerHost("event-host", manifest(identifier), extensionInfo(identifier, "user", "alice"));
+  const posted = attachRuntime(host) as Array<{ type: string; event?: string; payload?: unknown }>;
+  const waitForDispatch = () => new Promise(resolve => setTimeout(resolve, 0));
+  const message = { chatId: "fixture", message: { content: "chat fixture" } };
+  try {
+    handle(host, { type: "subscribe_event", event: EventType.SPINDLE_INPUT_PROMPT_RESULT });
+    handle(host, { type: "subscribe_event", event: EventType.MESSAGE_SENT });
+    eventBus.emit(EventType.SPINDLE_INPUT_PROMPT_RESULT, { value: "private fixture" }, "alice");
+    eventBus.emit(EventType.MESSAGE_SENT, message, "alice");
+    await waitForDispatch();
+    expect(posted.filter(item => item.type === "event")).toEqual([
+      expect.objectContaining({ event: EventType.MESSAGE_SENT, payload: message }),
+    ]);
+    revokePermission(identifier, "chats");
+    eventBus.emit(EventType.MESSAGE_SENT, message, "alice");
+    host.queueEventReplay(EventType.MESSAGE_SENT, message, "alice");
+    await waitForDispatch();
+    expect(posted.filter(item => item.type === "event")).toHaveLength(1);
+  } finally {
+    handle(host, { type: "unsubscribe_event", event: EventType.MESSAGE_SENT });
+  }
 });

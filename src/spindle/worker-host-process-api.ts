@@ -4,7 +4,7 @@ import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { createRuntimeTransport, type RuntimeTransport } from "./runtime-transport";
 import type { SpindleManifest } from "lumiverse-spindle-types";
-import { join, resolve, sep } from "path";
+import { join } from "path";
 
 const MAX_BACKEND_PROCESSES = 16;
 export type FrontendProcessState = "starting" | "running" | "stopping" | "stopped" | "completed" | "failed" | "timed_out";
@@ -24,6 +24,7 @@ export type WorkerHostProcessApiContext = {
   manifest: SpindleManifest;
   installScope: "operator" | "user";
   installedByUserId: string | null;
+  getDelegatedUserId?: () => string | undefined;
   storageRootPath: () => string;
   post: (message: any) => void;
 };
@@ -59,18 +60,21 @@ export class WorkerHostProcessApi {
   }
 
   private resolveFrontendProcessUserId(userId?: string): string {
-    if (this.installScope === "user") {
-      if (!this.installedByUserId) {
-        throw new Error("Extension owner is not set");
-      }
-      return this.installedByUserId;
-    }
+    const resolved = this.processUserFilter(userId);
+    if (!resolved) throw new Error("userId is required when spawning a managed process");
+    return resolved;
+  }
 
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new Error("userId is required when spawning a managed process");
-    }
+  private processUserFilter(userId?: string): string | undefined {
+    const scoped = this.context.getDelegatedUserId?.() ?? (this.installScope === "user" ? this.installedByUserId : undefined);
+    if (scoped === null) throw new Error("Extension owner is not set");
+    if (scoped) return scoped;
+    return typeof userId === "string" ? userId.trim() || undefined : undefined;
+  }
 
-    return userId.trim();
+  private matchesProcessUser(record: { userId?: string }, userId?: string): boolean {
+    const resolved = this.processUserFilter(userId);
+    return resolved === undefined || record.userId === resolved;
   }
 
   private buildFrontendProcessKey(userId: string, kind: string, key: string): string {
@@ -364,16 +368,8 @@ export class WorkerHostProcessApi {
       throw new Error("backend process entry must be a built JavaScript file");
     }
 
-    const repoPath = managerSvc.getRepoPath(this.manifest.identifier);
-    const repoAbs = resolve(repoPath);
-    const entryPath = resolve(repoAbs, normalized);
-    const insideRepo = entryPath === repoAbs || entryPath.startsWith(`${repoAbs}${sep}`);
-    if (!insideRepo) {
-      throw new Error(`Path traversal detected in backend process entry: ${entry}`);
-    }
-    if (!(await Bun.file(entryPath).exists())) {
-      throw new Error(`Backend process entry not found: ${normalized}`);
-    }
+    const entryPath = managerSvc.resolveManagedBackendEntry(this.manifest.identifier, normalized);
+    if (!entryPath) throw new Error(`Backend process entry not found: ${normalized}`);
 
     const blocked = managerSvc.detectDangerousBackendCapabilities(
       await Bun.file(entryPath).text(),
@@ -645,12 +641,7 @@ export class WorkerHostProcessApi {
     filter?: { userId?: string; kind?: string; key?: string; state?: FrontendProcessState }
   ): void {
     try {
-      const userId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof filter?.userId === "string" && filter.userId.trim()
-            ? filter.userId.trim()
-            : undefined;
+      const userId = this.processUserFilter(filter?.userId);
       const items = Array.from(this.frontendProcesses.values())
         .filter((record) => {
           if (userId && record.userId !== userId) return false;
@@ -672,7 +663,7 @@ export class WorkerHostProcessApi {
       this.postToWorker({
         type: "response",
         requestId,
-        result: record ? this.snapshotFrontendProcess(record) : null,
+        result: record && this.matchesProcessUser(record) ? this.snapshotFrontendProcess(record) : null,
       });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message });
@@ -690,13 +681,7 @@ export class WorkerHostProcessApi {
         this.postToWorker({ type: "response", requestId, result: undefined });
         return;
       }
-      const resolvedUserId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof options?.userId === "string" && options.userId.trim()
-            ? options.userId.trim()
-            : undefined;
-      if (resolvedUserId && record.userId !== resolvedUserId) {
+      if (!this.matchesProcessUser(record, options?.userId)) {
         throw new Error("processId does not belong to the requested userId");
       }
       if (record.state === "starting" || record.state === "running") {
@@ -718,7 +703,7 @@ export class WorkerHostProcessApi {
   handleFrontendProcessSend(processId: string, payload: unknown, userId?: string): void {
     const record = this.getFrontendProcessRecord(processId);
     if (!record) return;
-    if (this.installScope === "operator" && userId && record.userId !== userId) return;
+    if (!this.matchesProcessUser(record, userId)) return;
     this.sendFrontendProcessEvent(record.userId ?? this.resolveFrontendProcessUserId(userId), {
       action: "message",
       processId,
@@ -870,12 +855,7 @@ export class WorkerHostProcessApi {
     filter?: { userId?: string; kind?: string; key?: string; state?: BackendProcessState }
   ): void {
     try {
-      const userId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof filter?.userId === "string" && filter.userId.trim()
-            ? filter.userId.trim()
-            : undefined;
+      const userId = this.processUserFilter(filter?.userId);
       const items = Array.from(this.backendProcesses.values())
         .filter((record) => {
           if (userId && record.userId !== userId) return false;
@@ -897,7 +877,7 @@ export class WorkerHostProcessApi {
       this.postToWorker({
         type: "response",
         requestId,
-        result: record ? this.snapshotBackendProcess(record) : null,
+        result: record && this.matchesProcessUser(record) ? this.snapshotBackendProcess(record) : null,
       });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message });
@@ -915,13 +895,7 @@ export class WorkerHostProcessApi {
         this.postToWorker({ type: "response", requestId, result: undefined });
         return;
       }
-      const resolvedUserId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof options?.userId === "string" && options.userId.trim()
-            ? options.userId.trim()
-            : undefined;
-      if (resolvedUserId && record.userId !== resolvedUserId) {
+      if (!this.matchesProcessUser(record, options?.userId)) {
         throw new Error("processId does not belong to the requested userId");
       }
       if (record.state === "starting" || record.state === "running") {
@@ -947,7 +921,7 @@ export class WorkerHostProcessApi {
   handleBackendProcessSend(processId: string, payload: unknown, userId?: string): void {
     const record = this.getBackendProcessRecord(processId);
     if (!record) return;
-    if (this.installScope === "operator" && userId && record.userId !== userId) return;
+    if (!this.matchesProcessUser(record, userId)) return;
     record.runtime.postMessage({ type: "message", payload } satisfies HostToBackendProcessRuntime);
   }
 

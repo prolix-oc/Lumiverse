@@ -9,6 +9,7 @@ import { isConnectionFromExplicitTrustedProxy } from "../utils/client-ip";
 import { consumeDesktopNotificationTicket, consumeTicket } from "./tickets";
 import { getWorkerHost } from "../spindle/lifecycle";
 import { readFrontendSessionId, registerFrontendSession, frontendPresenceKey } from '../spindle/frontend-session';
+import { submitPresentationResult } from "../spindle/presentation-requests";
 import * as managerSvc from "../spindle/manager.service";
 import { getFirstUserId } from "../auth/seed";
 import { validateRoomCredential } from "../services/room-auth";
@@ -398,42 +399,38 @@ export const wsHandler = upgradeWebSocket((c) => {
 
         if (data.type === "SPINDLE_TEXT_EDITOR_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_TEXT_EDITOR_RESULT, {
-              requestId: data.requestId,
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_TEXT_EDITOR_RESULT, data.requestId, {
               text: data.text,
-              cancelled: !!data.cancelled,
-            }, userId);
+              cancelled: data.cancelled !== false,
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_CONFIRM_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_CONFIRM_RESULT, {
-              requestId: data.requestId,
-              confirmed: !!data.confirmed,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_CONFIRM_RESULT, data.requestId, {
+              confirmed: data.confirmed === true,
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_MODAL_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_MODAL_RESULT, {
-              requestId: data.requestId,
-              dismissedBy: data.dismissedBy,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_MODAL_RESULT, data.requestId, {
+              dismissedBy: data.dismissedBy === "cleanup" ? "cleanup" : "user",
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_INPUT_PROMPT_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_INPUT_PROMPT_RESULT, {
-              requestId: data.requestId,
-              value: data.value ?? null,
-              cancelled: !!data.cancelled,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_INPUT_PROMPT_RESULT, data.requestId, {
+              value: typeof data.value === "string" ? data.value : null,
+              cancelled: data.cancelled !== false,
+            });
           }
           return;
         }

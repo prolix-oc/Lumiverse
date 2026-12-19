@@ -5132,6 +5132,7 @@ async function handleHostMessage(msg: RuntimeHostToWorker & SharedRpcAccountEnve
         post({
           type: "rpc_pool_handler_result",
           requestId: msg.requestId,
+          rpcPermissionScopeId: msg.rpcPermissionScopeId,
           error: `Shared RPC endpoint \"${msg.endpoint}\" is not registered for on-request reads`,
         });
         break;

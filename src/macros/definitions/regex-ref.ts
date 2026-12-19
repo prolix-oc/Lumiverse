@@ -40,7 +40,7 @@ export function registerRegexRefMacros(): void {
       if (!scriptId) return "";
 
       const userId = ctx.env.extra.userId as string | undefined;
-      if (!userId) {
+      if (!userId || ctx.env.extra.spindleRegexAccess === false) {
         ctx.warn("regexInstalled: userId not available in macro environment");
         return ctx.isScoped ? ctx.body : (ctx.args[1] ?? "");
       }

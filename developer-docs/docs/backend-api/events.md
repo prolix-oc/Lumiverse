@@ -1,6 +1,6 @@
 # Events
 
-Subscribe to any Lumiverse lifecycle event. Returns an unsubscribe function.
+Subscribe to an extension-visible lifecycle event. Returns an unsubscribe function. Each payload is scoped to the receiving installation and account. Internal app events and other extensions' prompt responses are private to the host.
 
 ```ts
 // Subscribe
@@ -32,6 +32,8 @@ spindle.on('USER_LOGGED_OUT', ({ userId, sessionId }) => {
 This ends **one session**; other sessions for that account can remain active. It does not mean that the user account or persistent extension data should be deleted. Missing/repeated sign-outs, background expiry, and administrative revocation do not emit this event. Workers remain loaded and handlers do not delay logout. Older hosts do not emit it. For cleanup in the browser that is signing out (including locally detected session loss/account changes), use the [frontend event](../frontend-api/events.md#account-cleanup-user_logged_out).
 
 ### Chat Lifecycle
+
+Message and swipe events require `chats`. `CHAT_CHANGED` and `CHAT_SWITCHED` remain available for navigation and provide the chat ID only.
 
 | Event | Payload |
 |-------|---------|
@@ -139,6 +141,8 @@ No `action` discriminator is provided — if you need add/update/delete/navigate
 
 ### Entities
 
+Character events require `characters`. Persona events require `personas`.
+
 | Event | Payload |
 |-------|---------|
 | `CHARACTER_EDITED` | `{ id, character }` |
@@ -151,13 +155,17 @@ No `action` discriminator is provided — if you need add/update/delete/navigate
 
 | Event | Payload |
 |-------|---------|
-| `SETTINGS_UPDATED` | `{ key, value }` |
+| `SETTINGS_UPDATED` | `{ key: 'activeChatId', value: string \| null }` |
 | `PRESET_CHANGED` | `{ presetId }` |
 | `CONNECTION_PROFILE_LOADED` | `{ connectionId }` |
 | `MAIN_API_CHANGED` | `{ provider }` |
 | `WORLD_INFO_ACTIVATED` | `{ entries }` |
 
+Preset events require `presets`. Connection and main API events require `generation`. World info events require `world_books`.
+
 ### Images
+
+Image events require `images`.
 
 | Event | Payload |
 |-------|---------|
@@ -175,11 +183,15 @@ No `action` discriminator is provided — if you need add/update/delete/navigate
 
 ### Expressions
 
+Expression events require `characters`.
+
 | Event | Payload |
 |-------|---------|
 | `EXPRESSION_CHANGED` | `{ chatId, characterId, label, imageId }` |
 
 ### Spindle Extensions
+
+Theme and chat style events require `app_manipulation`. Lifecycle errors and runtime statistics are delivered to their owning extension.
 
 | Event | Payload |
 |-------|---------|

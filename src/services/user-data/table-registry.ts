@@ -403,6 +403,7 @@ export const EXCLUDED_TABLES = new Set<string>([
   "illarin_instance",
   "illarin_delivery_receipt",
   "extension_grants",
+  "extension_permission_denials",
   // Runtime caches — regenerated on demand
   "query_vector_cache",
   "embedding_cache",

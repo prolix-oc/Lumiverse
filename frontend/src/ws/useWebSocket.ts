@@ -1826,6 +1826,9 @@ export function useWebSocket() {
       wsClient.on(EventType.SPINDLE_TEXT_EDITOR_OPEN, (payload: { requestId: string; extensionId: string; title: string; value: string; placeholder: string }) => {
         store.getState().openTextEditor(payload)
       }),
+      wsClient.on(EventType.SPINDLE_TEXT_EDITOR_RESULT, (payload: { requestId: string }) => {
+        store.getState().dismissTextEditor(payload.requestId)
+      }),
 
       wsClient.on(EventType.SPINDLE_MODAL_OPEN, (payload: any) => {
         store.getState().openSpindleModal(payload)
@@ -1840,9 +1843,15 @@ export function useWebSocket() {
       wsClient.on(EventType.SPINDLE_CONFIRM_OPEN, (payload: any) => {
         store.getState().openSpindleConfirm(payload)
       }),
+      wsClient.on(EventType.SPINDLE_CONFIRM_RESULT, (payload: { requestId: string }) => {
+        if (store.getState().pendingConfirm?.requestId === payload.requestId) store.setState({ pendingConfirm: null })
+      }),
 
       wsClient.on(EventType.SPINDLE_INPUT_PROMPT_OPEN, (payload: any) => {
         store.getState().openInputPrompt(payload)
+      }),
+      wsClient.on(EventType.SPINDLE_INPUT_PROMPT_RESULT, (payload: { requestId: string }) => {
+        if (store.getState().pendingInputPrompt?.requestId === payload.requestId) store.setState({ pendingInputPrompt: null })
       }),
 
       wsClient.on(EventType.SPINDLE_TOAST, (payload: { extensionId: string; extensionName: string; type: 'success' | 'warning' | 'error' | 'info'; message: string; title?: string; duration?: number }) => {

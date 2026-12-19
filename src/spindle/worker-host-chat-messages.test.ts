@@ -42,7 +42,7 @@ beforeEach(async () => {
 });
 afterEach(closeDatabase);
 
-function createHost(identifier: string, permitted = true) {
+function createHost(identifier: string, permitted = true, additionalPermissions: readonly string[] = []) {
   const host = new WorkerHost(identifier, { identifier, name: identifier } as SpindleManifest, {
     id: identifier, identifier, name: identifier,
     version: "0.0.0", author: "", description: "", github: "", homepage: "",
@@ -55,7 +55,7 @@ function createHost(identifier: string, permitted = true) {
     handleMessage(message: unknown): void;
     runtime: { mode: string; pid: null; postMessage(message: unknown): void; terminate(): void };
   };
-  internal.hasPermission = (permission) => permitted && permission === "chat_mutation";
+  internal.hasPermission = (permission) => additionalPermissions.includes(permission) || (permitted && permission === "chat_mutation");
   const call = (message: Record<string, unknown>) => {
     const { promise, resolve } = Promise.withResolvers<{ result?: unknown; error?: string }>();
     internal.runtime = { mode: "worker", pid: null, postMessage: (response) => resolve(response as { result?: unknown; error?: string }), terminate() {} };
@@ -80,6 +80,16 @@ function createHost(identifier: string, permitted = true) {
 }
 
 const storedMetadata = (messageId: string) => chats.getMessage(owner, messageId)!.extra.spindle_metadata;
+
+test("macros require the relevant grants for private context", async () => {
+  const message = { type: "macros_resolve", template: "{{lastMessage}}" };
+  const ungranted = createHost("ext_alpha", false);
+  expect((await ungranted.call(message)).error).toContain("chats permission");
+  expect((await ungranted.call({ ...message, chatId: undefined })).result).toMatchObject({ text: "" });
+  const permitted = createHost("ext_alpha", false, ["chats"]);
+  expect((await permitted.call(message)).result).toMatchObject({ text: "message 4" });
+  expect((await permitted.call({ ...message, characterId: "another-context" })).error).toContain("characters permission");
+});
 
 test("backend message append preserves explicit identity and legacy defaults", async () => {
   const character = characters.createCharacter(owner, { name: "Character" });

@@ -16,6 +16,7 @@ import {
 import {
   existsSync,
   mkdirSync,
+  mkdtempSync,
   rmSync,
   readdirSync,
   renameSync,
@@ -41,6 +42,7 @@ import {
 import { deriveEffectiveScope } from "./provider-registry";
 import { NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
 import { validateNativeRunnerDeclarations } from "./native-runner-entry";
+import { resolveSpindleStoragePath } from "./storage-path";
 
 export type InstallScope = "operator" | "user";
 
@@ -1055,8 +1057,9 @@ function grantRequestedPermissionsByDefault(
   permissions: readonly string[] | undefined
 ): void {
   const requested = Array.isArray(permissions) ? permissions : [];
+  const denied = getDeniedPermissions(identifier);
   for (const perm of requested) {
-    if (PRIVILEGED_PERMISSIONS.has(perm)) continue;
+    if (PRIVILEGED_PERMISSIONS.has(perm) || denied.has(perm)) continue;
     grantPermission(identifier, perm);
   }
 }
@@ -1071,45 +1074,24 @@ function hasIllarinSource(metadata: string | null): boolean {
 
 /**
  * Reconcile extension_grants with the current manifest permissions:
- * - Ensure every non-privileged manifest permission has a grant row
- * - Only auto-grant privileged permissions if they are genuinely new
- *   (not in previousPermissions) — existing privileged perms require manual approval
- * - Revoke grants for permissions no longer declared in the manifest
+ * Grant non-privileged requests that the operator has not explicitly denied.
+ * Remove stale grants even when automatic grants are disabled for Illarin.
  */
 function syncPermissionGrants(
   identifier: string,
   manifestPermissions: readonly string[],
-  previousPermissions: readonly string[],
   autoGrantNonPrivileged = true,
 ): void {
   const manifestSet = new Set(manifestPermissions);
-  const previousSet = new Set(previousPermissions);
   const granted: Set<string> = new Set(getGrantedPermissions(identifier));
-
-  // Ensure all manifest permissions are granted appropriately
-  for (const perm of manifestPermissions) {
-    if (granted.has(perm)) continue; // already granted
-
-    if (PRIVILEGED_PERMISSIONS.has(perm)) {
-      // Only auto-grant privileged perms that are genuinely new to the manifest
-      // (not just missing from extension_grants while already declared)
-      if (!previousSet.has(perm)) {
-        // New privileged permission — skip, requires manual admin approval
-      }
-      // If it was in previousPermissions but grant is missing, it was
-      // intentionally revoked by an admin — don't re-grant
-    } else if (autoGrantNonPrivileged) {
-      // Non-privileged: always ensure granted
-      grantPermission(identifier, perm);
+  getDb().transaction(() => {
+    if (autoGrantNonPrivileged) {
+      grantRequestedPermissionsByDefault(identifier, manifestPermissions.filter(perm => !granted.has(perm)));
     }
-  }
-
-  // Revoke grants for permissions removed from the manifest
-  for (const perm of granted) {
-    if (autoGrantNonPrivileged && !manifestSet.has(perm)) {
-      revokePermission(identifier, perm);
+    for (const perm of granted) {
+      if (!manifestSet.has(perm)) revokePermission(identifier, perm, undefined, false);
     }
-  }
+  })();
 }
 
 /**
@@ -1170,7 +1152,7 @@ export async function syncManifestToDb(identifier: string): Promise<void> {
   // Always reconcile grants against the manifest — even when the permissions
   // column hasn't changed, the extension_grants table may be out of sync
   // (e.g. manual DB edits, interrupted previous sync, etc.)
-  syncPermissionGrants(identifier, manifestPermissions, dbPermissions, !hasIllarinSource(row.metadata));
+  syncPermissionGrants(identifier, manifestPermissions, !hasIllarinSource(row.metadata));
 }
 
 function resolveWithin(base: string, requestedPath: string, label: string): string {
@@ -1490,6 +1472,11 @@ function resolveRepoEntryFileStrict(identifier: string, requestedPath: string, l
   return resolved;
 }
 
+export function resolveManagedBackendEntry(identifier: string, path: string): string | null {
+  resolveSpindleStoragePath(repoDir(identifier));
+  return resolveRepoEntryFileStrict(identifier, path, "backend process entry");
+}
+
 function resolveFrontendAssetFile(rootReal: string, relativePath: string): string | null {
   const candidate = resolveWithin(rootReal, relativePath, "frontend_assets");
   if (!existsSync(candidate)) return null;
@@ -1684,7 +1671,7 @@ function applyStorageSeeds(identifier: string, manifest: SpindleManifest, allowO
   } catch {
     throw new Error(`Extension repository unavailable: ${identifier}`);
   }
-  const storageAbs = resolve(storageDir(identifier));
+  const storageAbs = resolveSpindleStoragePath(storageDir(identifier));
   mkdirSync(storageAbs, { recursive: true });
   const storageReal = canonicalRealpath(storageAbs);
 
@@ -2192,7 +2179,8 @@ export async function installFromFiles(
 }
 
 function writeCheckout(files: ReadonlyMap<string, Uint8Array>): string {
-  const checkout = join(extensionsDir(), `_temp_${Date.now()}`);
+  mkdirSync(extensionsDir(), { recursive: true });
+  const checkout = mkdtempSync(join(extensionsDir(), "_temp_"));
   try {
     for (const [path, data] of files) {
       const target = resolveWithin(checkout, path, "archive path");
@@ -2424,57 +2412,65 @@ export async function update(identifier: string): Promise<ExtensionInfo> {
 export async function replaceFromFiles(
   identifier: string,
   files: ReadonlyMap<string, Uint8Array>,
+  illarinMetadata?: unknown,
 ): Promise<ExtensionInfo> {
   const checkout = writeCheckout(files);
+  const repo = repoDir(identifier);
+  const backup = `${checkout}_previous`;
+  let saved = false;
+  let swapped = false;
+  let updated: ExtensionInfo;
   try {
     const manifest = await readManifestFromPath(join(checkout, "spindle.json"));
     if (manifest.identifier !== identifier) {
       throw new Error(`The delivered extension is "${manifest.identifier}", not "${identifier}"`);
     }
-  } catch (err) {
+    renameSync(repo, backup);
+    saved = true;
+    renameSync(checkout, repo);
+    swapped = true;
+    updated = await finishUpdate(identifier, manifest, true, illarinMetadata);
+  } catch (error) {
+    if (swapped) rmSync(repo, { recursive: true, force: true });
+    if (saved) renameSync(backup, repo);
+    invalidateFrontendAssetsCache();
+    throw error;
+  } finally {
     rmSync(checkout, { recursive: true, force: true });
-    throw err;
   }
-  rmSync(repoDir(identifier), { recursive: true, force: true });
-  moveSync(checkout, repoDir(identifier));
-  return finishUpdate(identifier, await readManifest(identifier), true);
+  try {
+    rmSync(backup, { recursive: true, force: true });
+  } catch (error) {
+    console.warn(`[Spindle:${identifier}] Failed to remove previous checkout`, error);
+  }
+  return updated;
 }
 
-async function finishUpdate(identifier: string, manifest: SpindleManifest, fromIllarin = false): Promise<ExtensionInfo> {
+async function finishUpdate(identifier: string, manifest: SpindleManifest, fromIllarin = false, illarinMetadata?: unknown): Promise<ExtensionInfo> {
   const db = getDb();
-  const existing = db
-    .query("SELECT permissions FROM extensions WHERE identifier = ?")
-    .get(identifier) as { permissions: string } | null;
-  const existingPermissions = existing
-    ? (JSON.parse(existing.permissions || "[]") as string[])
-    : [];
 
   await buildExtension(identifier);
   applyStorageSeeds(identifier, manifest, !fromIllarin);
 
-  // Update DB
-  db.run(
-    `UPDATE extensions SET name = ?, version = ?, author = ?, description = ?,
-     github = ?, homepage = ?, permissions = ?, updated_at = unixepoch()
-     WHERE identifier = ?`,
-    [
-      manifest.name,
-      manifest.version,
-      manifest.author,
-      manifest.description || "",
-      manifest.github,
-      manifest.homepage || "",
-      JSON.stringify(manifest.permissions || []),
-      identifier,
-    ]
-  );
-
-  syncPermissionGrants(
-    identifier,
-    manifest.permissions || [],
-    existingPermissions,
-    !fromIllarin,
-  );
+  db.transaction(() => {
+    db.run(
+      `UPDATE extensions SET name = ?, version = ?, author = ?, description = ?,
+       github = ?, homepage = ?, permissions = ?, updated_at = unixepoch()
+       WHERE identifier = ?`,
+      [
+        manifest.name,
+        manifest.version,
+        manifest.author,
+        manifest.description || "",
+        manifest.github,
+        manifest.homepage || "",
+        JSON.stringify(manifest.permissions || []),
+        identifier,
+      ],
+    );
+    syncPermissionGrants(identifier, manifest.permissions || [], !fromIllarin);
+    if (illarinMetadata !== undefined) setMetadataEntry(identifier, "illarin", illarinMetadata);
+  })();
 
   return (await getExtensionByIdentifier(identifier))!;
 }
@@ -2597,6 +2593,15 @@ function resolveGrantScope(target: ExtensionGrantTarget, scope?: string): string
   return requested || target.scope;
 }
 
+function getDeniedPermissions(identifier: string): Set<string> {
+  const ext = loadExtensionGrantTarget(identifier);
+  if (!ext) return new Set();
+  const rows = getDb().query<{ permission: string }, [string, string]>(
+    "SELECT permission FROM extension_permission_denials WHERE extension_id = ? AND scope = ?",
+  ).all(ext.id, ext.scope);
+  return new Set(rows.map(row => row.permission));
+}
+
 export function grantPermission(
   identifier: string,
   permission: string,
@@ -2622,42 +2627,43 @@ export function grantPermission(
     }
   }
   const grantScope = resolveGrantScope(ext, scope);
-  if (extensionGrantsHaveScopeColumn()) {
-    db.run(
-      `INSERT OR IGNORE INTO extension_grants (id, extension_id, permission, scope) VALUES (?, ?, ?, ?)`,
-      [uuidv4(), ext.id, permission, grantScope],
-    );
-    return;
-  }
-
-  db.run(
-    `INSERT OR IGNORE INTO extension_grants (id, extension_id, permission) VALUES (?, ?, ?)`,
-    [uuidv4(), ext.id, permission]
-  );
+  db.transaction(() => {
+    if (extensionGrantsHaveScopeColumn()) {
+      db.run("INSERT OR IGNORE INTO extension_grants (id, extension_id, permission, scope) VALUES (?, ?, ?, ?)",
+        [uuidv4(), ext.id, permission, grantScope]);
+    } else {
+      db.run("INSERT OR IGNORE INTO extension_grants (id, extension_id, permission) VALUES (?, ?, ?)",
+        [uuidv4(), ext.id, permission]);
+    }
+    db.run("DELETE FROM extension_permission_denials WHERE extension_id = ? AND permission = ? AND scope = ?",
+      [ext.id, permission, grantScope]);
+  })();
 }
 
 export function revokePermission(
   identifier: string,
   permission: string,
   scope?: string,
+  explicit = true,
 ): void {
+  if (explicit && !isManagedPermission(permission)) throw new Error(`Invalid permission: ${permission}`);
   const ext = loadExtensionGrantTarget(identifier);
   if (!ext) throw new Error(`Extension not found: ${identifier}`);
 
   const db = getDb();
   const grantScope = resolveGrantScope(ext, scope);
-  if (extensionGrantsHaveScopeColumn()) {
-    db.run(
-      "DELETE FROM extension_grants WHERE extension_id = ? AND permission = ? AND scope = ?",
-      [ext.id, permission, grantScope],
-    );
-    return;
-  }
-
-  db.run(
-    "DELETE FROM extension_grants WHERE extension_id = ? AND permission = ?",
-    [ext.id, permission]
-  );
+  db.transaction(() => {
+    if (extensionGrantsHaveScopeColumn()) {
+      db.run("DELETE FROM extension_grants WHERE extension_id = ? AND permission = ? AND scope = ?",
+        [ext.id, permission, grantScope]);
+    } else {
+      db.run("DELETE FROM extension_grants WHERE extension_id = ? AND permission = ?", [ext.id, permission]);
+    }
+    if (explicit) {
+      db.run("INSERT OR IGNORE INTO extension_permission_denials (extension_id, permission, scope) VALUES (?, ?, ?)",
+        [ext.id, permission, grantScope]);
+    }
+  })();
 }
 
 export function getGrantedPermissions(
@@ -2909,7 +2915,7 @@ export async function getBackendEntryPath(identifier: string): Promise<string | 
 }
 
 export function getStoragePath(identifier: string): string {
-  const dir = storageDir(identifier);
+  const dir = resolveSpindleStoragePath(storageDir(identifier));
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -2931,7 +2937,7 @@ export function getStoragePathForExtension(extension: ExtensionInfo): string {
 }
 
 export function getUserExtensionStoragePath(identifier: string, userId: string): string {
-  const dir = getUserExtensionPath(userId, identifier);
+  const dir = resolveSpindleStoragePath(getUserExtensionPath(userId, identifier));
   mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -3138,12 +3144,6 @@ export async function switchBranch(
   const manifest = await readManifest(identifier);
 
   const db = getDb();
-  const existing = db
-    .query("SELECT permissions FROM extensions WHERE identifier = ?")
-    .get(identifier) as { permissions: string } | null;
-  const existingPermissions = existing
-    ? (JSON.parse(existing.permissions || "[]") as string[])
-    : [];
 
   // Rebuild — only delete dist/ if it was locally built (not tracked in git).
   // Repos that ship pre-built dist/ should have those files preserved.
@@ -3183,11 +3183,7 @@ export async function switchBranch(
     ]
   );
 
-  syncPermissionGrants(
-    identifier,
-    manifest.permissions || [],
-    existingPermissions
-  );
+  syncPermissionGrants(identifier, manifest.permissions || []);
 
   return (await getExtensionByIdentifier(identifier))!;
 }

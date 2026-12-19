@@ -2,7 +2,7 @@
 
 import { strFromU8, unzipSync } from "fflate";
 import { fetchDeliveryArtifact } from "./api";
-import { installExtensionDelivery } from "./extensions";
+import { assertExtensionDeliveryAuthorized, installExtensionDelivery, type ExtensionDeliverySource } from "./extensions";
 import type { IllarinDelivery } from "./types";
 import {
   installCharacter,
@@ -198,7 +198,7 @@ export function illarinPresetInstallPayload(
   };
 }
 
-export async function installIllarinDelivery(userId: string, delivery: IllarinDelivery): Promise<void> {
+export async function installIllarinDelivery(userId: string, delivery: IllarinDelivery, source?: ExtensionDeliverySource): Promise<void> {
   switch (delivery.type) {
     case "character": {
       const result = await installCharacter(delivery.id, userId, characterInstallPayload(delivery));
@@ -235,8 +235,10 @@ export async function installIllarinDelivery(userId: string, delivery: IllarinDe
       return;
     }
     case "extension": {
+      if (!source) throw new Error("An authenticated Illarin delivery source is required for Spindle extensions");
+      await assertExtensionDeliveryAuthorized(userId, source);
       const response = await fetchDeliveryArtifact(exportUrl(delivery), { maxBytes: MAX_EXTENSION_BYTES });
-      await installExtensionDelivery(userId, delivery, new Uint8Array(await response.arrayBuffer()));
+      await installExtensionDelivery(userId, delivery, new Uint8Array(await response.arrayBuffer()), source);
       return;
     }
     case "pack": {

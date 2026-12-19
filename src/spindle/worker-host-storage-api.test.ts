@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getUserExtensionPath } from "../auth/provision";
@@ -9,6 +9,33 @@ import * as manager from "./manager.service";
 import { WorkerHostStorageApi } from "./worker-host-storage-api";
 
 const userId = "a676af0a-ab92-40d4-9f11-c6dfcf0dd736";
+
+test("storage rejects linked directories for reads, writes and directory listings", () => {
+  const previousDataDir = env.dataDir;
+  const directory = mkdtempSync(join(tmpdir(), "spindle-storage-links-"));
+  env.dataDir = directory;
+  const responses: Array<{ result?: unknown; error?: string }> = [];
+  const api = new WorkerHostStorageApi({
+    identifier: "linked_test", installScope: "operator", installedByUserId: null,
+    hasPermission: () => true, postResponse: response => responses.push(response),
+  });
+  try {
+    const storage = manager.getStoragePath("linked_test");
+    const sibling = join(directory, "sibling");
+    mkdirSync(sibling);
+    const file = join(sibling, "fixture.txt");
+    writeFileSync(file, "fixture");
+    symlinkSync(sibling, join(storage, "linked"), "junction");
+    api.handleStorageRead("read", "linked/fixture.txt");
+    api.handleStorageWrite("write", "linked/fixture.txt", "changed");
+    api.handleStorageList("list", "linked");
+    expect(responses.map(response => response.error)).toEqual(Array(3).fill(expect.stringContaining("without links")));
+    expect(readFileSync(file, "utf8")).toBe("fixture");
+  } finally {
+    env.dataDir = previousDataDir;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test.each(["user", "operator"] as const)("ephemeral expiry is enforced on every read surface (%s scope)", async (installScope) => {
   const originalDataDir = env.dataDir;

@@ -29,7 +29,7 @@ export interface DeliveryCycleDependencies {
   markAcknowledged(userId: string, instanceId: string, deliveryIds: readonly string[]): void;
   hasReceipt(userId: string, instanceId: string, deliveryId: string): boolean;
   queueAcknowledgement(userId: string, instanceId: string, deliveryId: string): void;
-  install(userId: string, delivery: IllarinDelivery): Promise<void>;
+  install(userId: string, delivery: IllarinDelivery, source: Pick<IllarinInstance, "illarinUrl" | "instanceId">): Promise<void>;
   recordInstalled(
     userId: string,
     instanceId: string,
@@ -162,7 +162,7 @@ export async function runDeliveryCycle(
       continue;
     }
     try {
-      await dependencies.install(userId, delivery);
+      await dependencies.install(userId, delivery, instance);
       dependencies.recordInstalled(
         userId,
         instance.instanceId,

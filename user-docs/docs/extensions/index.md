@@ -47,6 +47,8 @@ Newly installed extensions are **disabled by default**. After install, flip the 
 
 Each installed extension card has its own **Update** button that re-fetches and rebuilds from its source. The panel header also has an **Update All** action that walks through every git-sourced extension sequentially — disabled extensions are still updated but remain disabled afterward.
 
+Illarin extension deliveries require a local owner or administrator. An update must come from the Illarin server recorded at install time. Older Illarin installs without a recorded server stay available. Back up your extension data before reinstalling one from a trusted Illarin server to restore updates.
+
 ### Install Scope
 
 Extensions can be installed at two scopes:
@@ -81,6 +83,8 @@ Manual dragging is available when **All** is selected and search is empty. **Sho
 ## Permissions
 
 Every extension declares the permissions it needs in its manifest. Lumiverse splits them into two tiers:
+
+Turning off a permission records your decision across extension updates, restarts, and re-enables. Turn it back on under **Permissions** to restore it.
 
 ### Auto-Granted (non-privileged)
 

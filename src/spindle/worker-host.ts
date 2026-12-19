@@ -81,6 +81,10 @@ import * as generateSvc from "../services/generate.service";
 import * as breakdownSvc from "../services/breakdown.service";
 import * as connectionsSvc from "../services/connections.service";
 import * as chatsSvc from "../services/chats.service";
+import type { Chat } from "../types/chat";
+import { makeAssistantCharacter } from "../types/character";
+import { buildEnv } from "../macros/MacroEnv";
+import type { MacroEnv } from "../macros/types";
 import type * as presetsSvc from "../services/presets.service";
 import { resolveInterceptorTimeout } from "../services/spindle-settings.service";
 import { getSidecarSettings } from "../services/sidecar-settings.service";
@@ -152,12 +156,17 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "crypto";
 import { join, resolve, sep } from "path";
 
-const sharedRpcPermissionScope = new AsyncLocalStorage<string | undefined>();
+type SharedRpcPermissionScope = { id: string; userId: string; permissions: ReadonlySet<string> };
+const sharedRpcPermissionScope = new AsyncLocalStorage<SharedRpcPermissionScope | undefined>();
 
 type ManagedSpindlePermission = Parameters<typeof managerSvc.hasPermission>[1];
 type RuntimeSpindlePermission = ManagedSpindlePermission | "mcp_servers" | "mcp_servers.create" | "screen_capture" | "screen_recording" | typeof NATIVE_RUNNER_PERMISSION;
 type TokenModelSource = "main" | "sidecar" | "explicit";
 
+const EMPTY_MACRO_CHAT = { id: "", character_id: null, metadata: {}, created_at: 0 } as Chat;
+const EMPTY_MACRO_ENV = buildEnv({
+  character: makeAssistantCharacter(), persona: null, chat: EMPTY_MACRO_CHAT, messages: [], generationType: "normal",
+});
 
 /** Host-owned `extra.spindle_metadata` keys; an extension whose identifier matches one has no own entry. */
 const HOST_OWNED_SPINDLE_METADATA_KEYS = new Set(["preset_contexts"]);
@@ -1010,6 +1019,7 @@ export class WorkerHost {
       resolve: (value: unknown) => void;
       reject: (reason: unknown) => void;
       onRevoke?: { permission: RuntimeSpindlePermission; settle: () => void };
+      rpcScopeId?: string;
     }
   >();
   /**
@@ -1059,7 +1069,7 @@ export class WorkerHost {
   private readonly sharedRpcDefaultUserId: string | null;
   private readonly sharedRpcScopeIdsByUser = new Map<string, string>();
   private readonly sharedRpcParticipants = new Map<string, SharedRpcParticipant>();
-  private readonly sharedRpcPermissionScopes = new Map<string, { userId: string; permissions: Set<string> }>();
+  private readonly sharedRpcPermissionScopes = new Map<string, SharedRpcPermissionScope>();
 
   constructor(
     public readonly extensionId: string,
@@ -1145,6 +1155,7 @@ export class WorkerHost {
       manifest,
       installScope: this.installScope,
       installedByUserId: this.installedByUserId,
+      getDelegatedUserId: () => this.getDelegatedSharedRpcScope()?.userId,
       storageRootPath: () => this.getStorageRootPath(),
       post: (message) => this.postToWorker(message,
         message.type === "frontend_process_message" ? message.userId : undefined),
@@ -1200,8 +1211,8 @@ export class WorkerHost {
       declaredPermissions: manifest.permissions ?? [],
       hasPermission: (permission) => this.hasPermission(permission),
       authorize: (permissions) => {
-        const scopeId = sharedRpcPermissionScope.getStore();
-        return () => sharedRpcPermissionScope.run(scopeId, () => permissions.every((permission) => this.hasPermission(permission)));
+        const scope = sharedRpcPermissionScope.getStore();
+        return () => sharedRpcPermissionScope.run(scope, () => permissions.every((permission) => this.hasPermission(permission)));
       },
       resolveEffectiveUserId: (userId) => this.resolveEffectiveUserId(userId),
       enforceScopedUser: (userId) => this.enforceScopedUser(userId),
@@ -1238,20 +1249,16 @@ export class WorkerHost {
 
   private getGrantedPermissions(): RuntimeSpindlePermission[] {
     const granted = managerSvc.getGrantedPermissions(this.manifest.identifier);
-    const scopeId = sharedRpcPermissionScope.getStore();
-    if (!scopeId) return granted;
-
-    const scoped = this.sharedRpcPermissionScopes.get(scopeId);
-    if (!scoped) return [];
-    return granted.filter((permission) => scoped.permissions.has(permission));
+    const scope = sharedRpcPermissionScope.getStore();
+    if (!scope) return granted;
+    if (this.sharedRpcPermissionScopes.get(scope.id) !== scope) return [];
+    return granted.filter((permission) => scope.permissions.has(permission));
   }
 
   private hasPermission(permission: RuntimeSpindlePermission): boolean {
-    const scopeId = sharedRpcPermissionScope.getStore();
-    if (!scopeId) return managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
-
-    const scoped = this.sharedRpcPermissionScopes.get(scopeId);
-    return Boolean(scoped?.permissions.has(permission)) && managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
+    const scope = sharedRpcPermissionScope.getStore();
+    if (scope && (this.sharedRpcPermissionScopes.get(scope.id) !== scope || !scope.permissions.has(permission))) return false;
+    return managerSvc.hasPermission(this.manifest.identifier, permission as ManagedSpindlePermission);
   }
 
   private hasInstallationPermission(permission: RuntimeSpindlePermission): boolean {
@@ -1572,6 +1579,7 @@ export class WorkerHost {
     this.embeddingsApi.dispose();
     void this.filesApi.dispose().catch(error => console.warn("[spindle-files] worker cleanup failed", error));
     this.desktopCaptureApi.dispose();
+    this.presentationApi.disposeInteractions();
     this.stopRuntimeStatsSampling();
     this.processApi.stopAllFrontendProcesses("backend_unloaded");
     this.processApi.stopAllBackendProcesses("backend_unloaded");
@@ -1906,8 +1914,7 @@ export class WorkerHost {
   }
 
   private getDelegatedSharedRpcScope() {
-    const id = sharedRpcPermissionScope.getStore();
-    return id ? this.sharedRpcPermissionScopes.get(id) : undefined;
+    return sharedRpcPermissionScope.getStore();
   }
 
   private resolveSharedRpcParticipant(scopeId: unknown): SharedRpcParticipant | undefined {
@@ -1928,7 +1935,7 @@ export class WorkerHost {
     if (!this.runtime || this.runtimeStopping) return Promise.reject(new Error("Extension worker stopped"));
     const requestId = uuidv4();
     const rpcPermissionScopeId = uuidv4();
-    this.sharedRpcPermissionScopes.set(rpcPermissionScopeId, { userId, permissions: new Set(effectivePermissions) });
+    this.sharedRpcPermissionScopes.set(rpcPermissionScopeId, { id: rpcPermissionScopeId, userId, permissions: new Set(effectivePermissions) });
 
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -1941,6 +1948,7 @@ export class WorkerHost {
       }, WorkerHost.SHARED_RPC_REQUEST_TIMEOUT_MS);
 
       this.pendingRequests.set(requestId, {
+        rpcScopeId: rpcPermissionScopeId,
         resolve: (value) => {
           clearTimeout(timeout);
           cleanup();
@@ -2009,16 +2017,16 @@ export class WorkerHost {
   }
 
   private handleMessage(msg: RuntimeWorkerToHost & SharedRpcAccountEnvelope): void {
-    const scopeId = typeof (msg as any).rpcPermissionScopeId === "string"
-      ? (msg as any).rpcPermissionScopeId
-      : undefined;
-    if (scopeId && !this.sharedRpcPermissionScopes.has(scopeId)) {
+    if (!msg || typeof msg !== "object" || typeof msg.type !== "string") return;
+    const scopeId = (msg as { rpcPermissionScopeId?: unknown }).rpcPermissionScopeId;
+    const scope = typeof scopeId === "string" ? this.sharedRpcPermissionScopes.get(scopeId) : undefined;
+    if (scopeId !== undefined && !scope) {
       if ("requestId" in msg && typeof msg.requestId === "string") {
         this.postToWorker({ type: "response", requestId: msg.requestId, error: "Shared RPC handler has ended" });
       }
       return;
     }
-    sharedRpcPermissionScope.run(scopeId, () => this.handleMessageInScope(msg));
+    sharedRpcPermissionScope.run(scope, () => this.handleMessageInScope(msg));
   }
 
   private handleMessageInScope(msg: RuntimeWorkerToHost & SharedRpcAccountEnvelope): void {
@@ -2161,6 +2169,7 @@ export class WorkerHost {
         void this.handleRpcPoolRead(msg.requestId, msg.endpoint, msg.rpcAccountScopeId);
         break;
       case "rpc_pool_handler_result":
+        if (!this.getDelegatedSharedRpcScope() || this.pendingRequests.get(msg.requestId)?.rpcScopeId !== this.getDelegatedSharedRpcScope()?.id) break;
         if (msg.error) {
           this.rejectRequest(msg.requestId, new Error(msg.error));
         } else {
@@ -3057,34 +3066,94 @@ export class WorkerHost {
 
   // ─── Event subscription ──────────────────────────────────────────────
 
-  /** Generation-related events that require the `generation` permission. */
-  private static readonly GENERATION_EVENTS = new Set([
-    EventType.GENERATION_STARTED,
-    EventType.GENERATION_IN_PROGRESS,
-    EventType.GENERATION_ENDED,
-    EventType.GENERATION_STOPPED,
-    EventType.STREAM_TOKEN_RECEIVED,
-  ]);
+  private static readonly publicEvents: Readonly<Partial<Record<EventType, RuntimeSpindlePermission | null>>> = {
+    [EventType.USER_LOGGED_OUT]: null,
+    [EventType.FRONTEND_SESSION_CLOSED]: null,
+    [EventType.CHAT_CHANGED]: null,
+    [EventType.CHAT_SWITCHED]: null,
+    [EventType.CHAT_CREATED]: "chats",
+    [EventType.CHAT_DELETED]: "chats",
+    [EventType.CHAT_FORKED]: "chats",
+    [EventType.MESSAGE_SENT]: "chats",
+    [EventType.MESSAGE_EDITED]: "chats",
+    [EventType.MESSAGE_DELETED]: "chats",
+    [EventType.MESSAGE_SWIPED]: "chats",
+    [EventType.SWIPE_EDITED]: "chats",
+    [EventType.CHARACTER_MESSAGE_RENDERED]: "chats",
+    [EventType.USER_MESSAGE_RENDERED]: "chats",
+    [EventType.GENERATION_STARTED]: "generation",
+    [EventType.GENERATION_IN_PROGRESS]: "generation",
+    [EventType.GENERATION_ENDED]: "generation",
+    [EventType.GENERATION_STOPPED]: "generation",
+    [EventType.STREAM_TOKEN_RECEIVED]: "generation",
+    [EventType.CHARACTER_CREATED]: "characters",
+    [EventType.CHARACTER_EDITED]: "characters",
+    [EventType.CHARACTER_DELETED]: "characters",
+    [EventType.CHARACTER_DUPLICATED]: "characters",
+    [EventType.CHARACTER_LIBRARY_CHANGED]: "characters",
+    [EventType.CHARACTER_AVATAR_CHANGED]: "characters",
+    [EventType.EXPRESSION_CHANGED]: "characters",
+    [EventType.PERSONA_CHANGED]: "personas",
+    [EventType.SETTINGS_UPDATED]: null,
+    [EventType.PRESET_CHANGED]: "presets",
+    [EventType.PRESET_DELETED]: "presets",
+    [EventType.CONNECTION_PROFILE_LOADED]: "generation",
+    [EventType.MAIN_API_CHANGED]: "generation",
+    [EventType.WORLD_INFO_ACTIVATED]: "world_books",
+    [EventType.WORLD_BOOK_CHANGED]: "world_books",
+    [EventType.WORLD_BOOK_DELETED]: "world_books",
+    [EventType.WORLD_BOOK_LIBRARY_CHANGED]: "world_books",
+    [EventType.WORLD_BOOK_ENTRY_CHANGED]: "world_books",
+    [EventType.WORLD_BOOK_ENTRY_DELETED]: "world_books",
+    [EventType.IMAGE_UPLOADED]: "images",
+    [EventType.IMAGE_DELETED]: "images",
+    [EventType.REGEX_SCRIPT_CHANGED]: "regex_scripts",
+    [EventType.REGEX_SCRIPT_DELETED]: "regex_scripts",
+    [EventType.SPINDLE_THEME_OVERRIDES]: "app_manipulation",
+    [EventType.SPINDLE_CHAT_STYLE_MODE]: "app_manipulation",
+    [EventType.SPINDLE_EXTENSION_LOADED]: null,
+    [EventType.SPINDLE_EXTENSION_UNLOADED]: null,
+    [EventType.SPINDLE_EXTENSION_ERROR]: null,
+    [EventType.SPINDLE_RUNTIME_STATS]: null,
+    [EventType.TOOL_INVOCATION]: "tools",
+  };
 
-  private eventPermission(event: EventType): RuntimeSpindlePermission | undefined {
-    if (WorkerHost.GENERATION_EVENTS.has(event)) return "generation";
-    if (event === EventType.REGEX_SCRIPT_CHANGED || event === EventType.REGEX_SCRIPT_DELETED) return "regex_scripts";
-  }
-
-  private canReceiveEvent(permission: RuntimeSpindlePermission | undefined): boolean {
-    return !permission || this.hasInstallationPermission(permission);
+  private sendPublicEvent(event: EventType, payload: unknown, userId?: string): void {
+    const permission = WorkerHost.publicEvents[event];
+    if (permission === undefined || (permission && !this.hasInstallationPermission(permission))) return;
+    if (this.installScope === "user" && (!userId || !this.acceptsUserInvocation(userId))) return;
+    const data = payload as { extensionId?: string; chatId?: string | null; chat?: { id?: string }; key?: string; value?: unknown } | null;
+    switch (event) {
+      case EventType.SPINDLE_EXTENSION_LOADED:
+      case EventType.SPINDLE_EXTENSION_UNLOADED:
+      case EventType.SPINDLE_EXTENSION_ERROR:
+      case EventType.SPINDLE_RUNTIME_STATS:
+      case EventType.TOOL_INVOCATION:
+        if (data?.extensionId !== this.extensionId) return;
+        break;
+      case EventType.CHAT_SWITCHED:
+      case EventType.CHAT_CHANGED:
+        payload = { chatId: data?.chatId ?? data?.chat?.id ?? null };
+        break;
+      case EventType.SETTINGS_UPDATED:
+        if (data?.key !== "activeChatId") return;
+        payload = { key: data.key, value: typeof data.value === "string" ? data.value : null };
+        break;
+    }
+    this.postToWorker({ type: "event", event, payload, userId }, userId);
   }
 
   private handleSubscribeEvent(event: string): void {
-    const eventType = EventType[event as keyof typeof EventType];
-    if (!eventType) {
+    if (this.getDelegatedSharedRpcScope()) return;
+    if (!Object.hasOwn(WorkerHost.publicEvents, event)) {
       console.warn(
-        `[Spindle:${this.manifest.identifier}] Unknown event: ${event}`
+        `[Spindle:${this.manifest.identifier}] Event unavailable to extensions: ${event}`
       );
       return;
     }
 
-    const permission = this.eventPermission(eventType);
+    const eventType = event as EventType;
+    const permission = WorkerHost.publicEvents[eventType];
     if (permission && !this.hasPermission(permission)) {
       console.warn(
         `[Spindle:${this.manifest.identifier}] ${permission} permission required for event: ${event}`
@@ -3103,23 +3172,7 @@ export class WorkerHost {
       existing();
     }
 
-    const scopedUserId = this.getScopedUserId();
-    const unsub = eventBus.on(eventType, (msg) => {
-      if (scopedUserId && msg.userId !== scopedUserId) return;
-      if (!this.canReceiveEvent(permission)) return;
-      if (eventType === EventType.SPINDLE_PERMISSION_CHANGED) {
-        const payload = (msg.payload ?? {}) as { extensionId?: string; identifier?: string };
-        if (payload.extensionId !== this.extensionId && payload.identifier !== this.manifest.identifier) {
-          return;
-        }
-      }
-      this.postToWorker({
-        type: "event",
-        event,
-        payload: msg.payload,
-        userId: msg.userId,
-      }, msg.userId);
-    });
+    const unsub = eventBus.on(eventType, (msg) => this.sendPublicEvent(eventType, msg.payload, msg.userId));
     this.eventUnsubscribers.set(event, unsub);
 
     const queued = this.pendingEventReplays.get(event);
@@ -3128,13 +3181,7 @@ export class WorkerHost {
       const freshAfter = Date.now() - WorkerHost.EVENT_REPLAY_TTL_MS;
       for (const replay of queued) {
         if (replay.queuedAt < freshAfter) continue;
-        if (scopedUserId && replay.userId !== scopedUserId) continue;
-        this.postToWorker({
-          type: "event",
-          event,
-          payload: replay.payload,
-          userId: replay.userId,
-        }, replay.userId);
+        this.sendPublicEvent(eventType, replay.payload, replay.userId);
       }
     }
   }
@@ -3147,11 +3194,11 @@ export class WorkerHost {
    * until handleSubscribeEvent lands.
    */
   queueEventReplay(event: string, payload: unknown, userId: string): void {
-    if (!this.canReceiveEvent(this.eventPermission(EventType[event as keyof typeof EventType]))) return;
+    if (!Object.hasOwn(WorkerHost.publicEvents, event) || !this.acceptsUserInvocation(userId)) return;
+    const permission = WorkerHost.publicEvents[event as EventType];
+    if (permission && !this.hasInstallationPermission(permission)) return;
     if (this.eventUnsubscribers.has(event)) {
-      const scopedUserId = this.getScopedUserId();
-      if (scopedUserId && userId !== scopedUserId) return;
-      this.postToWorker({ type: "event", event, payload, userId }, userId);
+      this.sendPublicEvent(event as EventType, payload, userId);
       return;
     }
     const list = this.pendingEventReplays.get(event) ?? [];
@@ -3160,6 +3207,7 @@ export class WorkerHost {
   }
 
   private handleUnsubscribeEvent(event: string): void {
+    if (this.getDelegatedSharedRpcScope()) return;
     const unsub = this.eventUnsubscribers.get(event);
     if (unsub) {
       unsub();
@@ -3168,6 +3216,51 @@ export class WorkerHost {
   }
 
   // ─── Macro registration ──────────────────────────────────────────────
+
+  private projectMacroEnvironment(env: MacroEnv) {
+    const readChats = this.hasInstallationPermission("chats");
+    const readCharacters = this.hasInstallationPermission("characters");
+    const readPersonas = this.hasInstallationPermission("personas");
+    const readGeneration = this.hasInstallationPermission("generation");
+    const readPresets = this.hasInstallationPermission("presets");
+    const character = readCharacters ? { ...env.character } : { ...EMPTY_MACRO_ENV.character };
+    const persona = readPersonas ? env.character : EMPTY_MACRO_ENV.character;
+    character.persona = persona.persona;
+    character.personaSubjectivePronoun = persona.personaSubjectivePronoun;
+    character.personaObjectivePronoun = persona.personaObjectivePronoun;
+    character.personaPossessivePronoun = persona.personaPossessivePronoun;
+    character.personaPossessivePronounStandalone = persona.personaPossessivePronounStandalone;
+    character.personaReflexivePronoun = persona.personaReflexivePronoun;
+    if (!readChats) character.firstMessage = "";
+    return {
+      names: {
+        ...(readChats && readCharacters ? env.names : EMPTY_MACRO_ENV.names),
+        char: character.name,
+        user: readPersonas ? env.names.user : EMPTY_MACRO_ENV.names.user,
+        notChar: readPersonas ? env.names.notChar : EMPTY_MACRO_ENV.names.notChar,
+        isNarrator: readPersonas ? env.names.isNarrator : EMPTY_MACRO_ENV.names.isNarrator,
+      },
+      character,
+      chat: readChats ? env.chat : EMPTY_MACRO_ENV.chat,
+      system: readGeneration ? env.system : EMPTY_MACRO_ENV.system,
+      variables: {
+        local: readGeneration ? Object.fromEntries(env.variables.local) : {},
+        global: readChats ? Object.fromEntries(env.variables.global) : {},
+        chat: readChats ? Object.fromEntries(env.variables.chat) : {},
+      },
+      dynamicMacros: readGeneration ? Object.fromEntries(Object.entries(env.dynamicMacros).filter(([, value]) => typeof value === "string")) : {},
+      ...(readPresets ? { promptBlock: env.promptBlock } : {}),
+      extra: {
+        userId: env.extra.userId,
+        ...(readChats ? { messages: env.extra.messages, authorsNote: env.extra.authorsNote, chatCreatedAt: env.extra.chatCreatedAt } : {}),
+        ...(readCharacters ? { characterId: env.extra.characterId, characterTags: env.extra.characterTags } : {}),
+        ...(readPersonas ? { personaAddonOutlets: env.extra.personaAddonOutlets } : {}),
+        ...(readPresets && Object.hasOwn(env.extra.presetMetadata ?? {}, this.manifest.identifier)
+          ? { presetMetadata: { [this.manifest.identifier]: env.extra.presetMetadata[this.manifest.identifier] } } : {}),
+        ...(this.hasInstallationPermission("world_books") ? { activatedWorldInfoEntries: env.extra.activatedWorldInfoEntries } : {}),
+      },
+    };
+  }
 
   private handleRegisterMacro(definition: any): void {
     const macroName = String(definition.name || "").trim();
@@ -3233,36 +3326,8 @@ export class WorkerHost {
             },
           });
 
-          // Sanitize env for structured cloning (strip non-serializable data).
-          // Deep-clone extra defensively to avoid getters and non-clonable refs
-          // from council/lumia context breaking the postMessage call.
-          let safeExtra: Record<string, unknown> = {};
           try {
-            safeExtra = JSON.parse(JSON.stringify(ctx.env.extra));
-          } catch {
-            // Non-serializable extra — pass an empty object rather than failing
-            console.debug("[Spindle:%s] Macro '%s': env.extra not serializable, passing empty", this.manifest.identifier, macroName);
-          }
-
-          const safeEnv = {
-            names: ctx.env.names,
-            character: ctx.env.character,
-            chat: ctx.env.chat,
-            system: ctx.env.system,
-            variables: {
-              local: Object.fromEntries(ctx.env.variables.local),
-              global: Object.fromEntries(ctx.env.variables.global),
-              chat: Object.fromEntries(ctx.env.variables.chat),
-            },
-            dynamicMacros: Object.fromEntries(
-              Object.entries(ctx.env.dynamicMacros).filter(
-                ([, v]) => typeof v === "string"
-              )
-            ),
-            extra: safeExtra,
-          };
-
-          try {
+            const safeEnv = this.projectMacroEnvironment(ctx.env);
             this.postToWorker({
               type: "event",
               event: `__macro_invoke__`,
@@ -3274,7 +3339,7 @@ export class WorkerHost {
                   args: ctx.args,
                   flags: ctx.flags,
                   commit: ctx.commit !== false,
-                  chatId: typeof chatId === "string" && chatId ? chatId : undefined,
+                  chatId: safeEnv.chat.id || undefined,
                   isScoped: ctx.isScoped,
                   body: ctx.body,
                   offset: ctx.offset,
@@ -5689,103 +5754,49 @@ export class WorkerHost {
     commit = true,
   ): Promise<void> {
     try {
+      if (typeof template !== "string") throw new Error("A macro template string is required");
+      if (chatId && !this.hasPermission("chats")) {
+        throw new Error(`${PERMISSION_DENIED_PREFIX} chats — Chat context requires the chats permission`);
+      }
+      if (characterId && !this.hasPermission("characters")) {
+        throw new Error(`${PERMISSION_DENIED_PREFIX} characters — Character context requires the characters permission`);
+      }
+
       const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
+      if (resolvedUserId) this.enforceScopedUser(resolvedUserId);
+      if (!resolvedUserId && (chatId || characterId)) throw new Error("userId is required for contextual macro resolution");
 
-      if (!template) {
-        this.postToWorker({ type: "response", requestId, result: { text: "", diagnostics: [] } });
-        return;
-      }
-
-      const { evaluate, buildEnv, initMacros, registry } = await import("../macros");
+      const { evaluate, initMacros, registry } = await import("../macros");
+      const { isTemporaryChatMetadata } = await import("../types/chat");
+      const [charactersSvc, personasSvc, personaAddonStatesSvc] = await Promise.all([
+        import("../services/characters.service"),
+        import("../services/personas.service"),
+        import("../services/persona-addon-states"),
+      ]);
+      const chat = chatId ? await chatsSvc.getChatAsync(resolvedUserId, chatId) : null;
+      if (chatId && !chat) throw new Error("Chat not found");
+      // Grants can change while the chat is being loaded.
+      if (chat && !this.hasPermission("chats")) throw new Error(`${PERMISSION_DENIED_PREFIX} chats`);
+      const allowedCharacterId = this.hasPermission("characters") ? characterId || chat?.character_id : null;
+      if (characterId && !allowedCharacterId) throw new Error(`${PERMISSION_DENIED_PREFIX} characters`);
+      const character = allowedCharacterId && charactersSvc.getCharacter(resolvedUserId, allowedCharacterId);
+      if (characterId && !character) throw new Error("Character not found");
+      const persona = resolvedUserId && this.hasPermission("personas") && !isTemporaryChatMetadata(chat?.metadata)
+        ? personaAddonStatesSvc.resolvePersonaForChatMacros(resolvedUserId, personasSvc.resolvePersonaOrDefault(resolvedUserId), chat?.metadata ?? null)
+        : null;
+      const env = buildEnv({
+        character: character || makeAssistantCharacter(),
+        persona,
+        chat: chat ?? EMPTY_MACRO_CHAT,
+        messages: chat ? chatsSvc.getMessages(resolvedUserId, chat.id) : [],
+        ...(!this.hasPermission("presets") ? { presetHistory: { names: [] } } : {}),
+        generationType: "normal",
+        commit: commit && this.hasPermission("chat_mutation"),
+        connection: resolvedUserId && this.hasPermission("generation") ? connectionsSvc.resolveConnection(resolvedUserId) : null,
+        userId: resolvedUserId || undefined,
+      });
+      env.extra.spindleRegexAccess = this.hasPermission("regex_scripts");
       initMacros();
-
-      const chatsSvc = await import("../services/chats.service");
-      const charactersSvc = await import("../services/characters.service");
-      const personasSvc = await import("../services/personas.service");
-      const connectionsSvc = await import("../services/connections.service");
-      const personaAddonStatesSvc = await import("../services/persona-addon-states");
-
-      let env;
-
-      if (chatId) {
-        const chat = await chatsSvc.getChatAsync(resolvedUserId, chatId);
-        if (chat) {
-          const charId = characterId || chat.character_id;
-          const { makeAssistantCharacter } = await import("../types/character");
-          const { isTemporaryChatMetadata } = await import("../types/chat");
-          const character = charId
-            ? charactersSvc.getCharacter(resolvedUserId, charId)
-            : makeAssistantCharacter();
-          if (character) {
-            const persona = isTemporaryChatMetadata(chat.metadata)
-              ? null
-              : personaAddonStatesSvc.resolvePersonaForChatMacros(resolvedUserId, personasSvc.resolvePersonaOrDefault(resolvedUserId), chat.metadata);
-            const messages = chatsSvc.getMessages(resolvedUserId, chatId);
-            const connection = connectionsSvc.resolveConnection(resolvedUserId);
-
-            env = buildEnv({
-              userId: resolvedUserId,
-              character,
-              persona,
-              chat,
-              messages,
-              generationType: "normal",
-              commit,
-              connection,
-            });
-          }
-        }
-      }
-
-      if (!env && characterId) {
-        const character = charactersSvc.getCharacter(resolvedUserId, characterId);
-        if (character) {
-          const persona = personaAddonStatesSvc.resolvePersonaForChatMacros(resolvedUserId, personasSvc.resolvePersonaOrDefault(resolvedUserId), null);
-          const connection = connectionsSvc.resolveConnection(resolvedUserId);
-
-          env = buildEnv({
-            userId: resolvedUserId,
-            character,
-            persona,
-            chat: { id: "", character_id: character.id, name: "", metadata: {}, created_at: 0, updated_at: 0 } as any,
-            messages: [],
-            generationType: "normal",
-            commit,
-            connection,
-          });
-        }
-      }
-
-      if (!env) {
-        // Minimal fallback. Route through buildEnv so persona add-ons and
-        // outlet-backed add-ons behave the same as other macro contexts.
-        const { makeAssistantCharacter } = await import("../types/character");
-        const persona = personaAddonStatesSvc.resolvePersonaForChatMacros(
-          resolvedUserId,
-          personasSvc.getDefaultPersona(resolvedUserId),
-          null,
-        );
-        const connection = connectionsSvc.resolveConnection(resolvedUserId);
-        env = buildEnv({
-          userId: resolvedUserId,
-          character: makeAssistantCharacter(),
-          persona,
-          chat: {
-            id: "",
-            character_id: null,
-            name: "",
-            metadata: {},
-            created_at: 0,
-            updated_at: 0,
-          },
-          messages: [],
-          generationType: "normal",
-          commit,
-          connection,
-        });
-      }
-
       const result = await evaluate(template, env, registry);
       this.postToWorker({ type: "response", requestId, result: { text: result.text, diagnostics: result.diagnostics } });
     } catch (err: any) {
@@ -5797,7 +5808,7 @@ export class WorkerHost {
 
   private resolveRequest(requestId: string, result: unknown): void {
     const pending = this.pendingRequests.get(requestId);
-    if (pending) {
+    if (pending && (!pending.rpcScopeId || pending.rpcScopeId === this.getDelegatedSharedRpcScope()?.id)) {
       this.pendingRequests.delete(requestId);
       pending.resolve(result);
     }
@@ -5805,7 +5816,7 @@ export class WorkerHost {
 
   private rejectRequest(requestId: string, err: unknown): void {
     const pending = this.pendingRequests.get(requestId);
-    if (pending) {
+    if (pending && (!pending.rpcScopeId || pending.rpcScopeId === this.getDelegatedSharedRpcScope()?.id)) {
       this.pendingRequests.delete(requestId);
       pending.reject(err);
     }

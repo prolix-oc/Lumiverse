@@ -8,6 +8,7 @@ test.each([true, false])("capture approval detects offline revoke/regrant (scope
   const db = initDatabase(":memory:");
   db.run("CREATE TABLE extensions (id TEXT PRIMARY KEY, identifier TEXT, install_scope TEXT, installed_by_user_id TEXT)");
   db.run(`CREATE TABLE extension_grants (id TEXT PRIMARY KEY, extension_id TEXT, permission TEXT${scoped ? ", scope TEXT, UNIQUE(extension_id, permission, scope)" : ", UNIQUE(extension_id, permission)"})`);
+  db.run(`CREATE TABLE extension_permission_denials (extension_id TEXT, permission TEXT, scope TEXT, PRIMARY KEY (extension_id, permission, scope))`);
   db.run("INSERT INTO extensions VALUES ('installed', 'capture-test', 'system', NULL)");
   grantPermission("capture-test", "screen_capture");
   grantPermission("capture-test", "generation");
