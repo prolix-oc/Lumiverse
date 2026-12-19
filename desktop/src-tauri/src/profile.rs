@@ -54,7 +54,7 @@ pub fn prepare(
         for window in &mut config.app.windows {
             #[cfg(target_os = "macos")]
             if mac_custom_store_available() {
-                window.data_store_identifier = Some(profile.store_identifier);
+                window.profile_identifier = Some(profile.store_identifier);
             } else {
                 window.incognito = true;
             }
@@ -138,7 +138,7 @@ pub fn configure_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     #[cfg(target_os = "macos")]
     {
         if mac_custom_store_available() {
-            builder.data_store_identifier(profile.store_identifier)
+            builder.profile_identifier(profile.store_identifier)
         } else {
             builder.incognito(true)
         }
