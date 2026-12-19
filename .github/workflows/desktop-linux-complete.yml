@@ -31,8 +31,8 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
        (github.event.workflow_run.event == 'workflow_dispatch' || github.event.workflow_run.event == 'push'))
-    runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    runs-on: ${{ vars.APPLE_SIGNING_IDENTITY != '' && 'macos-15-intel' || 'ubuntu-22.04' }}
+    timeout-minutes: ${{ vars.APPLE_SIGNING_IDENTITY != '' && 65 || 30 }}
     env:
       SOURCE_RUN_ID: ${{ inputs.source_run || github.event.workflow_run.id }}
       SOURCE_RUN_ATTEMPT: ${{ inputs.source_attempt || github.event.workflow_run.run_attempt }}
@@ -105,6 +105,16 @@ jobs:
           PRIVATE_MACOS_RUN: ${{ steps.resolve.outputs.macos_run }}
           PRIVATE_MACOS_ATTEMPT: ${{ steps.resolve.outputs.macos_attempt }}
         run: bun scripts/private-linux-release.ts stage
+      - name: Sign and notarize the Intel macOS release with Developer ID
+        if: steps.resolve.outputs.ready == 'true' && steps.resolve.outputs.macos_ready == 'true' && steps.resolve.outputs.macos_identity != ''
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ steps.resolve.outputs.macos_identity }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: bash scripts/sign-macos-release.sh source/desktop/src-tauri/target/x86_64-apple-darwin/release/bundle source/desktop/src-tauri/Entitlements.plist
       - name: Publish or reuse the verified Intel LanceDB dependency
         if: steps.resolve.outputs.ready == 'true' && steps.resolve.outputs.macos_ready == 'true'
         run: >-
@@ -129,6 +139,7 @@ jobs:
           MACOS_READY: ${{ steps.resolve.outputs.macos_ready }}
         run: |
           set -euo pipefail
+          shopt -s nullglob
           targets=()
           if [[ "$LINUX_READY" == true ]]; then targets+=(x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu); fi
           if [[ "$WINDOWS_READY" == true ]]; then targets+=(x86_64-pc-windows-msvc aarch64-pc-windows-msvc); fi
@@ -143,8 +154,11 @@ jobs:
               x86_64-apple-darwin) platform=darwin-x86_64; folder=macos; pattern='*.app.tar.gz' ;;
               *) exit 1 ;;
             esac
-            mapfile -d '' payloads < <(find "$bundle/$folder" -maxdepth 1 -type f -name "$pattern" -print0)
-            test "${#payloads[@]}" = 1
+            payloads=("$bundle/$folder"/$pattern)
+            if [[ "${#payloads[@]}" != 1 || ! -f "${payloads[0]}" ]]; then
+              echo "Expected one updater payload for $target" >&2
+              exit 1
+            fi
             bun run --cwd source/desktop tauri signer sign "${GITHUB_WORKSPACE}/${payloads[0]}"
             cargo run --locked --release --manifest-path source/desktop/tools/verify-updater/Cargo.toml -- "$bundle"
             DESKTOP_PLATFORM="$platform" DESKTOP_TARGET="$target" bun source/scripts/publish-desktop-release.ts upload
