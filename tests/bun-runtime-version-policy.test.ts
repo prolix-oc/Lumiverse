@@ -18,7 +18,7 @@ async function read(path: string): Promise<string> {
 }
 
 describe("Bun runtime version policy", () => {
-  test("keeps runtime, types, Docker, desktop CI, and launchers on 1.4.4", async () => {
+  test("pins builds to Bun 1.5.0 and checks the supported runtime minimum", async () => {
     const [rootPackage, frontendPackage, dockerfile, desktopBuild, desktopRelease, unixLauncher, windowsLauncher, backendRuntime, desktopRunner] =
       await Promise.all([
         Bun.file(join(root, "package.json")).json(),
@@ -32,20 +32,29 @@ describe("Bun runtime version policy", () => {
         read("scripts/runner.ts"),
       ]);
 
-    expect(rootPackage.packageManager).toBe("bun@1.4.4");
+    expect(rootPackage.packageManager).toBe("bun@1.5.0");
     expect(rootPackage.engines?.bun).toBe(">=1.4.4");
     const desktopPackage = await Bun.file(join(root, "desktop/package.json")).json();
     expect(desktopPackage.packageManager).toBe(rootPackage.packageManager);
     expect(desktopPackage.engines?.bun).toBe(rootPackage.engines.bun);
-    expect(rootPackage.devDependencies?.["bun-types"]).toBe("^1.4.4");
-    expect(frontendPackage.devDependencies?.["bun-types"]).toBe("^1.4.4");
+    expect(rootPackage.devDependencies?.["bun-types"]).toBe("^1.5.0");
+    expect(frontendPackage.devDependencies?.["bun-types"]).toBe("^1.5.0");
     expect(MIN_BUN_VERSION).toBe("1.4.4");
 
     const pinnedImage =
-      "oven/bun:1.4.4-slim@sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4";
+      "oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d";
     expect(dockerfile.match(new RegExp(pinnedImage, "g"))).toHaveLength(3);
-    expect(desktopBuild).toContain("bun-version: 1.4.4");
-    expect(desktopRelease).toContain("bun-version: 1.4.4");
+    expect(desktopBuild).toContain("bun-version: 1.5.0");
+    expect(desktopRelease).toContain("bun-version: 1.5.0");
+    for (const workflow of [
+      "server-bundle", "desktop-nightly", "desktop-linux-complete",
+      "intel-lancedb", "intel-lancedb-complete", "sqlite-execution", "websocket",
+    ]) {
+      const content = await read(`.github/workflows/${workflow}.yml`);
+      const pins = [...content.matchAll(/bun-version: (\d+\.\d+\.\d+)/g)].map(match => match[1]);
+      expect(pins.length).toBeGreaterThan(0);
+      expect(pins.every(version => version === "1.5.0")).toBe(true);
+    }
     expect(unixLauncher).toContain('MINIMUM_BUN_VERSION="1.4.4"');
     expect(windowsLauncher).toContain('$MinimumBunVersion = [version]"1.4.4"');
     expect(MINIMUM_BUN_VERSION).toBe("1.4.4");

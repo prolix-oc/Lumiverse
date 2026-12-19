@@ -313,7 +313,7 @@ bun run build:linux-appimage root@linux-builder --jobs 12 \
 
 An existing SSH profile also works as the host argument. The SSH identity must
 have Docker access, and the host key must already be trusted. The build runs as
-an unprivileged user inside Ubuntu 22.04, with Bun 1.4.4, Rust 1.95.0, and Node
+an unprivileged user inside Ubuntu 22.04, with Bun 1.5.0, Rust 1.95.0, and Node
 22.16.0. This preserves the nightly's OS/glibc baseline when the remote host is
 Arch or another newer distribution. Native package versions are recorded in
 the returned runtime manifest.
