@@ -8,7 +8,13 @@ on:
       - 'start.sh'
       - 'scripts/frontend-dependency-probe.mjs'
       - 'scripts/start-dependencies.test.ts'
+      - 'scripts/runner.ts'
       - 'scripts/runner/git-ops*'
+      - 'scripts/runner/ipc-handler.ts'
+      - 'scripts/runner/operator-runtime-upgrade.test.ts'
+      - 'scripts/install-bun-runtime.ps1'
+      - 'src/runtime/bun-runtime.ts'
+      - 'package.json'
       - 'frontend/package.json'
       - 'frontend/bun.lock'
       - 'frontend/bunfig.toml'
@@ -19,7 +25,13 @@ on:
       - 'start.sh'
       - 'scripts/frontend-dependency-probe.mjs'
       - 'scripts/start-dependencies.test.ts'
+      - 'scripts/runner.ts'
       - 'scripts/runner/git-ops*'
+      - 'scripts/runner/ipc-handler.ts'
+      - 'scripts/runner/operator-runtime-upgrade.test.ts'
+      - 'scripts/install-bun-runtime.ps1'
+      - 'src/runtime/bun-runtime.ts'
+      - 'package.json'
       - 'frontend/package.json'
       - 'frontend/bun.lock'
       - 'frontend/bunfig.toml'
@@ -30,6 +42,24 @@ permissions:
   contents: read
 
 jobs:
+  operator-runtime-upgrade:
+    env:
+      OPERATOR_UPGRADE_FROM_BUN: '1.4.5'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.OPERATOR_UPGRADE_FROM_BUN }}
+      - name: Verify Operator relaunch from an older Bun
+        env:
+          LUMIVERSE_TEST_OPERATOR_UPGRADE: 'true'
+        run: bun --no-env-file test --isolate scripts/runner/operator-runtime-upgrade.test.ts
+
   dependencies:
     strategy:
       fail-fast: false

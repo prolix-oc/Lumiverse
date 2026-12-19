@@ -701,7 +701,7 @@ async function applyUpdate(): Promise<void> {
   busyMessage = "Applying update…";
   await updateMenu();
   try {
-    await client.request("apply-update", undefined, 60_000);
+    await client.request("apply-update", undefined, 300_000);
   } catch (err) {
     busyMessage = null;
     await updateMenu();

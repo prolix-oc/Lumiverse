@@ -448,6 +448,8 @@ The easiest way to update Lumiverse is from the **Operator Panel** in the runnin
 2. Click **Check for Updates**. The panel reports how many commits behind you are and previews the latest commit message.
 3. If an update is available, click **Apply Update**. Lumiverse pulls the latest code, reinstalls dependencies, rebuilds the frontend, and restarts the server. Your browser reconnects automatically when the new build is ready.
 
+If the update needs a newer Bun on Windows, macOS, or Linux (including WSL), the runner prepares it before stopping the server. If Bun cannot be prepared, Operator shows the error and the current server keeps running.
+
 The runner that the start scripts launch is what carries out the update on your behalf. It needs to be attached for the Operator Panel buttons to work — the panel shows **Runner IPC: Connected** when it is. If the badge reads _Unavailable_ (e.g. you launched with `--no-runner` / `-NoRunner`, or restarted the backend outside the runner), use the command-line flow below instead.
 
 ### From the Command Line

@@ -162,6 +162,7 @@ function Find-Bun {
             return $true
         }
     }
+    if (-not $UpgradeBun -and -not $UpgradeBunCanary) { return (Use-LumiverseBunRuntime) }
     return $false
 }
 
@@ -272,39 +273,53 @@ function Update-BunChannel {
 }
 
 function Get-BunSemanticVersion {
+    param([string]$Executable = "bun")
     try {
-        $raw = (& bun --version | Select-Object -First 1).Trim()
+        $raw = (& $Executable --version | Select-Object -First 1).Trim()
+        if ($LASTEXITCODE -ne 0) { return $null }
         return [version](($raw -split '-', 2)[0])
     } catch {
         return $null
     }
 }
 
-function Install-LumiverseBunRuntime {
+function Get-LumiverseBunRuntimeRoot {
     $runtimeBase = if ($env:LOCALAPPDATA) {
         Join-Path $env:LOCALAPPDATA "Lumiverse\runtimes"
+    } elseif ($env:USERPROFILE) {
+        Join-Path $env:USERPROFILE "AppData\Local\Lumiverse\runtimes"
     } else {
         Join-Path $BackendDir "data\.bun-runtime"
     }
-    $runtimeRoot = Join-Path $runtimeBase "bun-$MinimumBunVersion"
-    $installer = Join-Path $BackendDir "scripts\install-bun-runtime.ps1"
+    return Join-Path $runtimeBase "bun-$MinimumBunVersion"
+}
 
-    & $installer -InstallRoot $runtimeRoot -MinimumVersion $MinimumBunVersion
-    $runtime = Join-Path (Join-Path $runtimeRoot "bin") "bun.exe"
-    if (-not (Test-Path $runtime -PathType Leaf)) {
-        throw "The fallback Bun runtime was not installed at $runtime"
-    }
+function Use-LumiverseBunRuntime {
+    $runtime = Join-Path (Get-LumiverseBunRuntimeRoot) "bin\bun.exe"
+    if (-not (Test-Path $runtime -PathType Leaf)) { return $false }
+    $version = Get-BunSemanticVersion $runtime
+    if (-not $version -or $version -lt $MinimumBunVersion) { return $false }
 
     # Force every later bare `bun` invocation in this launcher to use the
     # validated side-by-side executable rather than an older PATH/npm shim.
     $env:LUMIVERSE_BUN_EXECUTABLE = $runtime
     $env:PATH = "$(Split-Path $runtime);$env:PATH"
     Set-Alias -Name bun -Value $runtime -Scope Script -Force
+    return $true
+}
+
+function Install-LumiverseBunRuntime {
+    $installer = Join-Path $BackendDir "scripts\install-bun-runtime.ps1"
+    & $installer -InstallRoot (Get-LumiverseBunRuntimeRoot) -MinimumVersion $MinimumBunVersion
+    if (-not (Use-LumiverseBunRuntime)) {
+        throw "The fallback Bun runtime did not provide Bun $MinimumBunVersion or newer"
+    }
 }
 
 function Ensure-MinimumBunVersion {
     $current = Get-BunSemanticVersion
     if ($current -and $current -ge $MinimumBunVersion) { return }
+    if (-not $UpgradeBun -and -not $UpgradeBunCanary -and (Use-LumiverseBunRuntime)) { return }
 
     $display = if ($current) { $current.ToString() } else { "unknown" }
     Write-Warn "Bun $display is below Lumiverse's minimum $MinimumBunVersion."

@@ -16,7 +16,7 @@ import {
 import { spawnAsync } from "./lib/spawn-async.js";
 import { npmCmd } from "./lib/termux-cli.js";
 import { resolveWindowsMsvc, windowsMsvcCommand } from "../windows-msvc.js";
-import { configuredBunExecutable, ensureBunRuntime } from "../../src/runtime/bun-runtime.js";
+import { BUN_EXECUTABLE_ENV, bunVersionFromManifest, configuredBunExecutable, prepareBunRuntime } from "../../src/runtime/bun-runtime.js";
 import { frontendBuildIsCurrent } from "../../frontend/scripts/frontend-build-inputs.js";
 
 export interface UpdateState {
@@ -163,11 +163,11 @@ export function bunInstallCmd(
       bunPath, ...installArgs,
     ];
   }
+  const bunExecutable = env.LUMIVERSE_BUN_EXECUTABLE || "bun";
   if (env.LUMIVERSE_IS_PROOT === "true") {
     // A proot-distro shell already provides syscall interception.
-    return ["bun", ...installArgs];
+    return [bunExecutable, ...installArgs];
   }
-  const bunExecutable = env.LUMIVERSE_BUN_EXECUTABLE || "bun";
   if (platform === "win32") {
     // Windows normally hardlinks packages from Bun's cache. Filesystem filters
     // can leave those package directories empty even though install exits 0.
@@ -459,30 +459,13 @@ export function hardSyncRefusalMessage(branchName: string, upstreamRef: string, 
   return `Cannot update '${branchName}' because it has ${ahead} local commit${ahead === 1 ? "" : "s"} not present on ${upstreamRef}. Push them or move them to another branch before retrying; automatic updates will not discard local commits.`;
 }
 
-function assertNoLocalCommitsBeforeHardSync(branchRef: string, branchName: string, upstreamRef: string): void {
-  const ahead = getCommitsAhead(branchRef, upstreamRef);
+function assertNoLocalCommitsBeforeHardSync(
+  branchRef: string, branchName: string, upstreamRef: string, upstreamCommit: string,
+): void {
+  const ahead = getCommitsAhead(branchRef, upstreamCommit);
   if (ahead > 0) {
     throw new Error(hardSyncRefusalMessage(branchName, upstreamRef, ahead));
   }
-}
-
-/** Validate an update before the runner acknowledges it and stops the server. */
-export function assertUpdateCanHardSync(): void {
-  const currentBranch = getCurrentBranch();
-  if (!currentBranch || currentBranch === "HEAD") {
-    throw new Error("Unable to resolve current git branch");
-  }
-  const currentUpstream = getUpstreamRefForSync(currentBranch);
-  assertNoLocalCommitsBeforeHardSync("HEAD", currentBranch, currentUpstream);
-}
-
-/** Validate a branch switch before the runner acknowledges it and stops the server. */
-export function assertBranchCanHardSync(target: string): void {
-  if (!AVAILABLE_BRANCHES.includes(target as any)) {
-    throw new Error(`Invalid branch: ${target}. Available: ${AVAILABLE_BRANCHES.join(", ")}`);
-  }
-  const targetUpstream = getUpstreamRefForSync(target);
-  assertNoLocalCommitsBeforeHardSync(target, target, targetUpstream);
 }
 
 async function stashLocalChanges(label: string): Promise<void> {
@@ -515,15 +498,32 @@ async function checkoutBranch(target: string): Promise<void> {
   });
 }
 
-async function syncBranchToUpstream(branchName: string, upstreamRef: string): Promise<void> {
+async function prepareBranchSync(branchName: string, localRef: string, reportProgress?: ProgressReporter): Promise<{
+  commit: string;
+  upstreamRef: string;
+  bunExecutable: string;
+}> {
+  const upstreamRef = getUpstreamRefForSync(branchName);
+  const remote = runGit("config", "--get", `branch.${branchName}.remote`).out || "origin";
+  reportProgress?.(`Fetching updates for '${branchName}'...`);
   log(`Fetching latest changes for '${branchName}'...`);
-  await runCommandOrThrow(["git", "fetch", "--quiet"], {
+  await runCommandOrThrow(["git", "fetch", "--quiet", "--", remote], {
     cwd: PROJECT_ROOT,
     timeoutMs: TIMEOUT_GIT_FETCH_MS,
     label: "git fetch",
   });
-  log(`Resetting '${branchName}' to '${upstreamRef}'...`);
-  await resetTrackedFiles(upstreamRef);
+  const head = runGit("rev-parse", "--verify", `${upstreamRef}^{commit}`);
+  if (!head.ok || !head.out) throw new Error(`Unable to resolve ${upstreamRef} after fetching.`);
+  assertNoLocalCommitsBeforeHardSync(localRef, branchName, upstreamRef, head.out);
+
+  // Pin the fetched commit so a concurrent fetch cannot swap the tree between
+  // checking its Bun requirement and applying it.
+  const manifest = runGit("show", `${head.out}:package.json`);
+  if (!manifest.ok) throw new Error(`Unable to read package.json from ${upstreamRef}.`);
+  const minimum = bunVersionFromManifest(manifest.out);
+  reportProgress?.(`Preparing Bun ${minimum} for '${branchName}'...`);
+  const bunExecutable = await prepareBunRuntime(PROJECT_ROOT, minimum);
+  return { commit: head.out, upstreamRef, bunExecutable };
 }
 
 /**
@@ -567,8 +567,8 @@ export async function checkForUpdates(): Promise<UpdateState> {
 }
 
 /**
- * Apply update: stash → hard reset tracked files → fetch → hard reset to
- * upstream head → install deps → conditional frontend build → restart
+ * Prepare the upstream runtime while the server is live, then sync to the
+ * validated commit, install dependencies, rebuild as needed, and restart.
  */
 export async function applyUpdate(
   stopServer: () => Promise<void>,
@@ -577,29 +577,28 @@ export async function applyUpdate(
 ): Promise<void> {
   log("Preparing update...");
   const frontendDir = join(PROJECT_ROOT, "frontend");
-  assertUpdateCanHardSync();
+  const currentBranch = getCurrentBranch();
+  if (!currentBranch || currentBranch === "HEAD") {
+    throw new Error("Unable to resolve current git branch");
+  }
+  const previousHead = getHeadRef();
+  const { commit: currentHead, bunExecutable } = await prepareBranchSync(currentBranch, previousHead, reportProgress);
 
   await runWithServerStopped("Update", stopServer, startServer, async () => {
-    const previousHead = getHeadRef();
-    const currentBranch = getCurrentBranch();
-    if (!currentBranch || currentBranch === "HEAD") {
-      throw new Error("Unable to resolve current git branch");
+    if (getCurrentBranch() !== currentBranch || getHeadRef() !== previousHead) {
+      throw new Error("The local branch changed while preparing the update. Retry the update.");
     }
-    const currentUpstream = getUpstreamRefForSync(currentBranch);
-    assertNoLocalCommitsBeforeHardSync("HEAD", currentBranch, currentUpstream);
 
     reportProgress?.("Syncing repository to upstream branch head...");
     await stashLocalChanges("lumiverse-runner-auto-stash");
-    await resetTrackedFiles("HEAD");
-    await syncBranchToUpstream(currentBranch, currentUpstream);
+    await resetTrackedFiles(currentHead);
 
-    const currentHead = getHeadRef();
     const changedFiles = getChangedFilesBetween(previousHead, currentHead);
     if (changedFiles === null) {
       log("Could not inspect changed files; conservatively installing dependencies and rebuilding the frontend.");
     }
 
-    await ensureBunRuntime(PROJECT_ROOT);
+    process.env[BUN_EXECUTABLE_ENV] = bunExecutable;
     await ensureChangedDependencies(frontendDir, changedFiles, reportProgress, {
       fromRef: previousHead,
       toRef: currentHead,
@@ -620,9 +619,7 @@ export async function applyUpdate(
 }
 
 /**
- * Switch branch: stash → hard reset tracked files → checkout → fetch →
- * hard reset target branch to upstream head → install deps → conditional
- * frontend build → restart
+ * Prepare the destination runtime before checking out the target branch.
  */
 export async function switchBranch(
   target: string,
@@ -633,30 +630,28 @@ export async function switchBranch(
   if (!AVAILABLE_BRANCHES.includes(target as any)) {
     throw new Error(`Invalid branch: ${target}. Available: ${AVAILABLE_BRANCHES.join(", ")}`);
   }
-  assertBranchCanHardSync(target);
-
   const frontendDir = join(PROJECT_ROOT, "frontend");
+  const { commit: currentHead, upstreamRef, bunExecutable } = await prepareBranchSync(target, target, reportProgress);
 
   await runWithServerStopped("Branch switch", stopServer, startServer, async () => {
     const currentBranch = getCurrentBranch();
     log(`Switching from '${currentBranch}' to '${target}'...`);
     const previousHead = getHeadRef();
-    const targetUpstream = getUpstreamRefForSync(target);
+    assertNoLocalCommitsBeforeHardSync(target, target, upstreamRef, currentHead);
 
     reportProgress?.(`Syncing '${target}' to upstream branch head...`);
     await stashLocalChanges(`lumiverse-branch-switch-${currentBranch || "detached-head"}`);
     await resetTrackedFiles("HEAD");
     await checkoutBranch(target);
-    assertNoLocalCommitsBeforeHardSync("HEAD", target, targetUpstream);
-    await syncBranchToUpstream(target, targetUpstream);
+    assertNoLocalCommitsBeforeHardSync("HEAD", target, upstreamRef, currentHead);
+    await resetTrackedFiles(currentHead);
 
-    const currentHead = getHeadRef();
     const changedFiles = getChangedFilesBetween(previousHead, currentHead);
     if (changedFiles === null) {
       log("Could not inspect changed files; conservatively installing dependencies and rebuilding the frontend.");
     }
 
-    await ensureBunRuntime(PROJECT_ROOT);
+    process.env[BUN_EXECUTABLE_ENV] = bunExecutable;
     await ensureChangedDependencies(frontendDir, changedFiles, reportProgress, {
       fromRef: previousHead,
       toRef: currentHead,

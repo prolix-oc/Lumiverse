@@ -239,6 +239,15 @@ TERMUX_FRONTEND_NATIVE_DEPS=(
 
 # ─── Ensure Bun is installed ────────────────────────────────────────────────
 
+# Reuse the verified runtime staged by Operator when the system Bun is absent or too old.
+use_managed_bun() {
+  [[ "$IS_TERMUX" != true && -z "$BUN_UPGRADE_CHANNEL" ]] || return 1
+  local managed_bun="$BACKEND_DIR/data/.bun-runtime/bun-$MINIMUM_BUN_VERSION/bin/bun"
+  [[ -x "$managed_bun" ]] || return 1
+  bun_version_at_least "$("$managed_bun" --version 2>/dev/null || true)" "$MINIMUM_BUN_VERSION" || return 1
+  export PATH="$(dirname "$managed_bun"):$PATH"
+}
+
 # Try to find bun in PATH or common install locations.
 # Called at the start and after install attempts.
 _resolve_bun() {
@@ -302,7 +311,7 @@ _resolve_bun() {
     return 0
   done
 
-  return 1
+  use_managed_bun
 }
 
 # Install the standard Termux autobuild signing key when the current Termux
@@ -676,6 +685,9 @@ ensure_minimum_bun_version() {
   local current
   current="$(_bun --version 2>/dev/null | head -1 || echo unknown)"
   if bun_version_at_least "$current" "$MINIMUM_BUN_VERSION"; then
+    return 0
+  fi
+  if use_managed_bun; then
     return 0
   fi
 

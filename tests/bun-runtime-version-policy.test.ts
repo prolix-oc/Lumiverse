@@ -170,6 +170,7 @@ if ($env:PSModulePath -ne 'incompatible-archive-module-path') { throw 'PSModuleP
         `IS_TERMUX=${platform === "termux"}; MINIMUM_BUN_VERSION=1.5.0`,
         "info() { :; }; ok() { :; }; warn() { :; }; err() { echo \"$*\" >&2; }",
         "_resolve_bun() { return 0; }",
+        "use_managed_bun() { return 1; }",
         "verify_termux_bun_install_path() { if [[ \"$LUMIVERSE_TEST_PROBE_WORKS\" == false ]]; then echo 'Termux install probe failed' >&2; return 1; fi; }",
         "mock_install() { [[ \"$LUMIVERSE_TEST_NEXT_VERSION\" != unavailable ]] || return 1; printf '%s' \"$LUMIVERSE_TEST_NEXT_VERSION\" > \"$LUMIVERSE_TEST_VERSION_FILE\"; }",
         "_bun() { if [[ \"$1\" == --version ]]; then cat \"$LUMIVERSE_TEST_VERSION_FILE\"; else [[ \"$*\" == 'upgrade --stable' ]] || return 99; mock_install; fi; }",

@@ -16,8 +16,6 @@ import {
   ensureFrontendDependencies,
   rebuildFrontend,
   runWithServerStopped,
-  assertUpdateCanHardSync,
-  assertBranchCanHardSync,
   evaluateDesktopShell,
   rebuildDesktopShell,
   bunRuntimeCmd,
@@ -178,76 +176,46 @@ export async function handleIPCMessage(msg: any, sink?: ResponseSink): Promise<v
       break;
     }
 
-    case "apply-update": {
-      if (operationInProgress) {
-        respond(id, false, undefined, `Operation '${operationInProgress}' already in progress`);
-        break;
-      }
-      try {
-        assertUpdateCanHardSync();
-      } catch (err) {
-        respond(id, false, undefined, err instanceof Error ? err.message : "Update preflight failed");
-        break;
-      }
-      operationInProgress = "update";
-      // Ack before killing the server. The fetch that initiated this request
-      // will otherwise die along with the old server process — the frontend
-      // relies on WS reconnect to drive the rest of the UX, so an early
-      // success is what an "expected" restart looks like on the wire.
-      respond(id, true, { message: "Applying update..." });
-      try {
-        await waitForResponseFlush();
-        progress(id, "update", "Starting update...");
-        await applyUpdate(
-          () => stopServer(),
-          () => startServer(isDev),
-          (message) => progress(id, "update", message),
-        );
-        lastUpdateState = { available: false, commitsBehind: 0, latestMessage: "" };
-      } catch (err) {
-        console.error("[runner] Update failed:", err);
-      } finally {
-        operationInProgress = null;
-      }
-      break;
-    }
-
+    case "apply-update":
     case "switch-branch": {
       if (operationInProgress) {
         respond(id, false, undefined, `Operation '${operationInProgress}' already in progress`);
         break;
       }
+      const switching = type === "switch-branch";
       const target = payload?.target;
-      if (!target) {
+      if (switching && !target) {
         respond(id, false, undefined, "No target branch specified");
         break;
       }
-      // Validate the target before killing the server. The inner switchBranch()
-      // has the same guard, but throwing from inside would leave the IPC
-      // request hanging the full 5-minute timeout with no user feedback.
-      if (!AVAILABLE_BRANCHES.includes(target)) {
+      if (switching && !AVAILABLE_BRANCHES.includes(target)) {
         respond(id, false, undefined, `Invalid branch: ${target}. Available: ${AVAILABLE_BRANCHES.join(", ")}`);
         break;
       }
-      try {
-        assertBranchCanHardSync(target);
-      } catch (err) {
-        respond(id, false, undefined, err instanceof Error ? err.message : "Branch switch preflight failed");
-        break;
-      }
-      operationInProgress = "branch-switch";
-      respond(id, true, { message: `Switching to ${target}...` });
-      try {
+      const operation = switching ? "branch-switch" : "update";
+      operationInProgress = operation;
+      let acknowledged = false;
+      const stopAfterAcknowledging = async (): Promise<void> => {
+        // Preflight errors can still reach the caller while the server is live.
+        // Flush the success response before stopping the server that carries it.
+        respond(id, true, { message: switching ? `Switching to ${target}...` : "Applying update..." });
+        acknowledged = true;
         await waitForResponseFlush();
-        progress(id, "branch-switch", `Switching to ${target}...`);
-        await switchBranch(
-          target,
-          () => stopServer(),
-          () => startServer(isDev),
-          (message) => progress(id, "branch-switch", message),
-        );
+        await stopServer();
+      };
+      try {
+        const start = () => startServer(isDev);
+        const report = (message: string) => progress(id, operation, message);
+        if (switching) {
+          await switchBranch(target, stopAfterAcknowledging, start, report);
+        } else {
+          await applyUpdate(stopAfterAcknowledging, start, report);
+          lastUpdateState = { available: false, commitsBehind: 0, latestMessage: "" };
+        }
       } catch (err) {
-        console.error("[runner] Branch switch failed:", err);
+        const label = switching ? "Branch switch" : "Update";
+        console.error(`[runner] ${label} failed:`, err);
+        if (!acknowledged) respond(id, false, undefined, err instanceof Error ? err.message : `${label} failed`);
       } finally {
         operationInProgress = null;
       }
