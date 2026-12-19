@@ -25,5 +25,12 @@
   "error": {
     "title": "Ricerca non riuscita",
     "description": "Qualcosa è andato storto durante la ricerca. Riprova tra poco."
+  },
+  "semantic": {
+    "title": "Significato simile",
+    "disabled": "La vettorizzazione delle chat è disattivata, quindi viene cercata solo la formulazione esatta. Attivala nelle impostazioni degli embedding per cercare per significato.",
+    "failed": "La ricerca per significato non è disponibile al momento.",
+    "openSettings": "Apri impostazioni",
+    "score": "{{percent}}% di corrispondenza"
   }
 }

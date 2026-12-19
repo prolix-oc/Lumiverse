@@ -25,5 +25,12 @@
   "error": {
     "title": "搜索失败",
     "description": "搜索时出现问题，请稍后再试。"
+  },
+  "semantic": {
+    "title": "语义相近",
+    "disabled": "聊天向量化已关闭，目前仅搜索完全一致的表述。请在嵌入设置中开启，以按语义搜索。",
+    "failed": "语义搜索暂时不可用。",
+    "openSettings": "打开设置",
+    "score": "匹配度 {{percent}}%"
   }
 }

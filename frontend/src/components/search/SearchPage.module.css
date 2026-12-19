@@ -219,3 +219,37 @@
   font-size: calc(12.5px * var(--lumiverse-font-scale, 1));
   line-height: 1.5;
 }
+
+.groupMeta {
+  margin-left: 6px;
+  letter-spacing: 0;
+  opacity: 0.7;
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--lumiverse-border);
+  border-radius: 10px;
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  color: var(--lumiverse-text-dim);
+}
+
+.noticeAction {
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--lumiverse-border-hover);
+  background: transparent;
+  color: var(--lumiverse-text);
+  font-family: inherit;
+  font-size: calc(11.5px * var(--lumiverse-font-scale, 1));
+  cursor: pointer;
+}
+
+.noticeAction:hover {
+  background: var(--lumiverse-primary-010);
+}

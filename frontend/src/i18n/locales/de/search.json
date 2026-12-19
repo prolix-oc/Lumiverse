@@ -25,5 +25,12 @@
   "error": {
     "title": "Suche fehlgeschlagen",
     "description": "Beim Suchen ist etwas schiefgelaufen. Versuche es gleich noch einmal."
+  },
+  "semantic": {
+    "title": "Ähnliche Bedeutung",
+    "disabled": "Chat-Vektorisierung ist aus, daher wird nur nach exakter Formulierung gesucht. Aktiviere sie in den Embedding-Einstellungen, um nach Bedeutung zu suchen.",
+    "failed": "Bedeutungssuche ist derzeit nicht verfügbar.",
+    "openSettings": "Einstellungen öffnen",
+    "score": "{{percent}} % Übereinstimmung"
   }
 }

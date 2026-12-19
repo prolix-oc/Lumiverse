@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
 import { useTranslation } from 'react-i18next'
-import { BookOpen, MessageSquare, MessagesSquare, Search, User } from 'lucide-react'
+import { BookOpen, MessageSquare, MessagesSquare, Search, Sparkles, User } from 'lucide-react'
 import clsx from 'clsx'
-import { searchEverything } from '@/api/search'
+import { searchEverything, searchMessagesSemantic } from '@/api/search'
 import type {
   CharacterSearchHit,
   ChatSearchHit,
@@ -11,6 +11,8 @@ import type {
   MessageSearchHit,
   MessageSearchRole,
   SearchKind,
+  SemanticSearchHit,
+  SemanticSearchResponse,
   WorldBookSearchHit,
 } from '@/api/search'
 import { chatHistoryPath } from '@/lib/chatHistoryPath'
@@ -23,6 +25,9 @@ type RoleFilter = 'any' | MessageSearchRole
 
 const KIND_ORDER: SearchKind[] = ['messages', 'chats', 'characters', 'world_books']
 const MIN_QUERY_LENGTH = 2
+// Embedding a query costs a provider round trip, so wait for a settled phrase.
+const MIN_SEMANTIC_QUERY_LENGTH = 3
+const SEMANTIC_DEBOUNCE_MS = 350
 const RESULT_LIMIT = 20
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -46,6 +51,7 @@ export default function SearchPage() {
   const { t } = useTranslation('search')
   const navigate = useNavigate()
   const openDrawer = useStore((s) => s.openDrawer)
+  const openSettings = useStore((s) => s.openSettings)
   const [params, setParams] = useSearchParams()
   const query = params.get('q') ?? ''
   const [draft, setDraft] = useState(query)
@@ -54,6 +60,8 @@ export default function SearchPage() {
   const [result, setResult] = useState<GlobalSearchResponse | null>(null)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [semantic, setSemantic] = useState<SemanticSearchResponse | null>(null)
+  const [semanticLoading, setSemanticLoading] = useState(false)
 
   useEffect(() => {
     setDraft(query)
@@ -99,12 +107,46 @@ export default function SearchPage() {
     return () => controller.abort()
   }, [query, kind, role])
 
+  // Meaning search needs an embedding round trip, so it runs beside the lexical
+  // request and renders as soon as it lands instead of blocking the page.
+  useEffect(() => {
+    const trimmed = query.trim()
+    if (trimmed.length < MIN_SEMANTIC_QUERY_LENGTH || (kind !== 'all' && kind !== 'messages')) {
+      setSemantic(null)
+      setSemanticLoading(false)
+      return
+    }
+    const controller = new AbortController()
+    setSemanticLoading(true)
+    const timer = window.setTimeout(() => {
+      searchMessagesSemantic({
+        query: trimmed,
+        limit: 8,
+        role: role === 'any' ? undefined : role,
+      }, { signal: controller.signal })
+        .then((response) => {
+          if (controller.signal.aborted) return
+          setSemantic(response)
+          setSemanticLoading(false)
+        })
+        .catch(() => {
+          if (controller.signal.aborted) return
+          setSemantic(null)
+          setSemanticLoading(false)
+        })
+    }, SEMANTIC_DEBOUNCE_MS)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [query, kind, role])
+
   const total = useMemo(() => {
     if (!result) return 0
     return (result.messages?.total ?? 0) + (result.chats?.total ?? 0) + (result.characters?.total ?? 0) + (result.world_books?.total ?? 0)
   }, [result])
 
-  function openMessage(hit: MessageSearchHit) {
+  function openMessage(hit: MessageSearchHit | SemanticSearchHit) {
     navigate(chatHistoryPath(hit.chat_id, hit.id), { state: { historyQuery: query.trim() } })
   }
 
@@ -123,6 +165,33 @@ export default function SearchPage() {
   const sections: ReactNode[] = []
   const visibleKinds = KIND_ORDER.filter((entry) => kind === 'all' || kind === entry)
   const showGroups = !!result && !loading
+
+  if (semantic?.available && semantic.hits.length > 0 && (kind === 'all' || kind === 'messages')) {
+    sections.push(
+      <section key="semantic" className={styles.section}>
+        <header className={styles.sectionHeader}>
+          <Sparkles size={14} strokeWidth={1.9} />
+          <span>{t('semantic.title')}</span>
+          {semanticLoading && <span className={styles.groupMeta}>{'…'}</span>}
+        </header>
+        {semantic.hits.map((hit) => (
+          <button key={`${hit.chunk_id}`} type="button" className={styles.row} onClick={() => openMessage(hit)}>
+            <span className={styles.rowIcon}><Sparkles size={15} strokeWidth={1.8} /></span>
+            <span className={styles.rowBody}>
+              <span className={styles.rowTitle}>
+                {hit.chat_name || hit.character_name || hit.chat_id}
+                <span className={styles.rowMeta}>
+                  {hit.name ? <>{hit.name} · </> : null}
+                  {t('semantic.score', { percent: Math.round(hit.score * 100) })}
+                </span>
+              </span>
+              <span className={styles.rowExcerpt}>{hit.excerpt}</span>
+            </span>
+          </button>
+        ))}
+      </section>,
+    )
+  }
 
   for (const entry of visibleKinds) {
     if (entry === 'messages' && result?.messages && result.messages.hits.length > 0) {
@@ -306,6 +375,18 @@ export default function SearchPage() {
           <>
             {total > 0 && <div className={styles.summary}>{t('summary', { total })}</div>}
             {sections}
+            {semantic && !semantic.available && (kind === 'all' || kind === 'messages') && (
+              <div className={styles.notice}>
+                <span>
+                  {semantic.reason === 'disabled' ? t('semantic.disabled') : t('semantic.failed')}
+                </span>
+                {semantic.reason === 'disabled' && (
+                  <button type="button" className={styles.noticeAction} onClick={() => openSettings('embeddings')}>
+                    {t('semantic.openSettings')}
+                  </button>
+                )}
+              </div>
+            )}
           </>
         )}
       </div>

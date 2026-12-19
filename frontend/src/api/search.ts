@@ -6,6 +6,7 @@ import type {
   MessageSearchResponse,
   MessageSearchRole,
   SearchKind,
+  SemanticSearchResponse,
   WorldBookSearchHit,
 } from '../../../src/shared/global-search'
 
@@ -19,6 +20,8 @@ export type {
   MessageSearchRole,
   SearchGroup,
   SearchKind,
+  SemanticSearchHit,
+  SemanticSearchResponse,
   WorldBookSearchHit,
 } from '../../../src/shared/global-search'
 
@@ -55,6 +58,24 @@ export function searchEverything(params: GlobalSearchParams, options?: RequestOp
   return get<GlobalSearchResponse>('/search', {
     q: params.query,
     kinds: params.kinds?.length ? params.kinds.join(',') : undefined,
+    limit: params.limit,
+    chat_id: params.chatId,
+    character_id: params.characterId,
+    role: params.role,
+  }, options)
+}
+
+export interface SemanticSearchParams {
+  query: string
+  limit?: number
+  chatId?: string
+  characterId?: string
+  role?: MessageSearchRole
+}
+
+export function searchMessagesSemantic(params: SemanticSearchParams, options?: RequestOptions) {
+  return get<SemanticSearchResponse>('/search/semantic', {
+    q: params.query,
     limit: params.limit,
     chat_id: params.chatId,
     character_id: params.characterId,

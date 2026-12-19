@@ -25,5 +25,12 @@
   "error": {
     "title": "Search failed",
     "description": "Something went wrong while searching. Try again in a moment."
+  },
+  "semantic": {
+    "title": "Similar meaning",
+    "disabled": "Chat vectorization is off, so only exact wording is searched. Turn it on in embeddings settings to search by meaning.",
+    "failed": "Meaning search is unavailable right now.",
+    "openSettings": "Open settings",
+    "score": "{{percent}}% match"
   }
 }

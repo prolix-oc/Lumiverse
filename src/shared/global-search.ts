@@ -67,3 +67,16 @@ export interface GlobalSearchResponse {
   characters?: SearchGroup<CharacterSearchHit>;
   world_books?: SearchGroup<WorldBookSearchHit>;
 }
+
+export interface SemanticSearchHit extends MessageSearchHit {
+  chunk_id: string;
+  /** Normalized cosine similarity, higher is closer in meaning. */
+  score: number;
+}
+
+export interface SemanticSearchResponse {
+  available: boolean;
+  reason?: "disabled" | "failed";
+  query: string;
+  hits: SemanticSearchHit[];
+}

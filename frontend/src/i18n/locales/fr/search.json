@@ -25,5 +25,12 @@
   "error": {
     "title": "Échec de la recherche",
     "description": "Une erreur est survenue pendant la recherche. Réessayez dans un instant."
+  },
+  "semantic": {
+    "title": "Sens proche",
+    "disabled": "La vectorisation des discussions est désactivée, seule la formulation exacte est recherchée. Activez-la dans les réglages d'embeddings pour rechercher par sens.",
+    "failed": "La recherche par sens est indisponible pour le moment.",
+    "openSettings": "Ouvrir les réglages",
+    "score": "{{percent}} % de correspondance"
   }
 }
