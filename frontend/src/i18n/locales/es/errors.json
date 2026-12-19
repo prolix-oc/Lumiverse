@@ -1,0 +1,9 @@
+{
+  "failedToRegenerate": "No se pudo regenerar",
+  "failedToContinue": "No se pudo continuar la generación",
+  "failedToStartGeneration": "No se pudo iniciar la generación",
+  "failedToImpersonate": "No se pudo suplantar",
+  "failedToResolveMacros": "No se pudieron resolver las macros",
+  "failedToGenerate": "No se pudo generar",
+  "failedMentionChain": "No se pudo continuar la cadena de @menciones"
+}
