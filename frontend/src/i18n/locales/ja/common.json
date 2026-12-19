@@ -52,6 +52,7 @@
     "it": "Italiano",
     "de": "ドイツ語",
     "ko": "한국어",
+    "pt-BR": "Português (Brasil)",
     "helper": "メニュー、ボタン、ラベルなどアプリ内 UI の表示言語を選びます。"
   },
   "time": {

@@ -75,6 +75,15 @@ test('an explicit login language survives device changes and does not edit the a
   expect(localStorage.getItem(UI_LANGUAGE_STORAGE_KEY)).toBe('ko')
 })
 
+test('a Portuguese device lands on the Brazilian locale', () => {
+  for (const device of ['pt-BR', 'pt-PT', 'pt']) {
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true, value: { language: device, languages: [device] },
+    })
+    expect(readLoginLanguage(), device).toBe('pt-BR')
+  }
+})
+
 test('unsupported device languages fall through to a supported preference', () => {
   Object.defineProperty(globalThis, 'navigator', {
     configurable: true, value: { language: 'es-ES', languages: ['es-ES', 'zh-Hant-TW'] },

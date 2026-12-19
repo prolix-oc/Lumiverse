@@ -17,6 +17,7 @@ const languageGlobs = {
   it: import.meta.glob('./locales/it/*.json') as Record<string, LocaleJsonLoader>,
   de: import.meta.glob('./locales/de/*.json') as Record<string, LocaleJsonLoader>,
   ko: import.meta.glob('./locales/ko/*.json') as Record<string, LocaleJsonLoader>,
+  'pt-BR': import.meta.glob('./locales/pt-BR/*.json') as Record<string, LocaleJsonLoader>,
 }
 
 export type UiLanguage = keyof typeof languageGlobs

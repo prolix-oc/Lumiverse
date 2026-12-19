@@ -1,0 +1,310 @@
+{
+  "groups": {
+    "actions": "Ações",
+    "panels": "Painéis",
+    "settings": "Configurações",
+    "extensions": "Extensões"
+  },
+  "items": {
+    "action-regenerate": {
+      "label": "Regerar resposta",
+      "description": "Gere uma nova variação para a última resposta da IA"
+    },
+    "action-continue": {
+      "label": "Continuar geração",
+      "description": "Peça à IA para continuar a última resposta"
+    },
+    "action-stop-generation": {
+      "label": "Parar geração",
+      "description": "Interrompa a resposta que está sendo gerada neste chat"
+    },
+    "action-swipe-left": {
+      "label": "Variação anterior",
+      "description": "Mostre a variação anterior da última resposta da IA"
+    },
+    "action-swipe-right": {
+      "label": "Próxima variação",
+      "description": "Mostre a próxima variação da última resposta da IA ou gere uma nova após a última"
+    },
+    "action-new-chat": {
+      "label": "Novo chat",
+      "description": "Vá para a tela inicial para começar uma nova conversa"
+    },
+    "action-character-browser": {
+      "label": "Explorar personagens",
+      "description": "Abra a biblioteca completa de personagens"
+    },
+    "action-import-character": {
+      "label": "Importar personagem",
+      "description": "Envie um cartão de personagem (.png, .charx, .jpg, .json)"
+    },
+    "action-new-chat-same-character": {
+      "label": "Novo chat (mesmo personagem)",
+      "description": "Inicie uma nova conversa com o personagem atual"
+    },
+    "action-fork-chat": {
+      "label": "Bifurcar chat",
+      "description": "Crie uma ramificação do chat atual na última mensagem"
+    },
+    "action-manage-chats": {
+      "label": "Gerenciar chats",
+      "description": "Abra o gerenciador de chats do personagem atual"
+    },
+    "action-copy-last-message": {
+      "label": "Copiar última mensagem",
+      "description": "Copie a mensagem mais recente para a área de transferência"
+    },
+    "action-delete-last-message": {
+      "label": "Excluir última mensagem",
+      "description": "Remova a mensagem mais recente deste chat"
+    },
+    "action-toggle-hidden-last": {
+      "label": "Alternar ocultação da última mensagem",
+      "description": "Mostre ou oculte a última mensagem do contexto da IA"
+    },
+    "action-dry-run": {
+      "label": "Pré-visualizar prompt",
+      "description": "Execute uma simulação para ver o prompt montado e a contagem de tokens"
+    },
+    "action-edit-character": {
+      "label": "Editar personagem",
+      "description": "Abra o editor do personagem atual"
+    },
+    "action-duplicate-character": {
+      "label": "Duplicar personagem",
+      "description": "Crie uma cópia do personagem atual"
+    },
+    "action-toggle-portrait": {
+      "label": "Alternar painel de retrato",
+      "description": "Mostre ou oculte a barra lateral com o retrato do personagem"
+    },
+    "action-delete-chat": {
+      "label": "Excluir chat",
+      "description": "Exclua esta conversa permanentemente"
+    },
+    "panel-profile": {
+      "label": "Perfil",
+      "description": "Veja e edite o personagem ativo"
+    },
+    "panel-presets": {
+      "label": "Raciocínio",
+      "description": "Configure o raciocínio, a cadeia de pensamento e o comportamento do prompt"
+    },
+    "panel-loom": {
+      "label": "Preset",
+      "description": "Configure a estrutura narrativa e os marcos da história"
+    },
+    "panel-dream-weaver": {
+      "label": "Dream Weaver",
+      "description": "Crie personagens a partir da sua imaginação"
+    },
+    "panel-connections": {
+      "label": "Conexões",
+      "description": "Gerencie conexões de API e provedores"
+    },
+    "panel-browser": {
+      "label": "Navegador de pacotes",
+      "description": "Explore e gerencie pacotes de conteúdo"
+    },
+    "panel-characters": {
+      "label": "Personagens",
+      "description": "Explore e gerencie seus cartões de personagem"
+    },
+    "panel-personas": {
+      "label": "Personas",
+      "description": "Gerencie suas personas de usuário"
+    },
+    "panel-lorebook": {
+      "label": "Livro do mundo",
+      "description": "Edite as entradas do livro do mundo"
+    },
+    "panel-cortex": {
+      "label": "Memory Cortex",
+      "description": "Veja e gerencie as entradas do Memory Cortex"
+    },
+    "panel-databank": {
+      "label": "Banco de dados",
+      "description": "Envie e gerencie documentos de referência para o contexto da IA"
+    },
+    "panel-create": {
+      "label": "Oficina do criador",
+      "description": "Crie e edite itens do Lumia e presets do Loom"
+    },
+    "panel-ooc": {
+      "label": "OOC",
+      "description": "Configurações de exibição de comentários fora do personagem"
+    },
+    "panel-prompt": {
+      "label": "Composição",
+      "description": "Escolha conteúdo do Lumia e do Loom, Sovereign Hand e filtros de contexto"
+    },
+    "panel-council": {
+      "label": "Conselho",
+      "description": "Configure o Conselho do Lumia e as funções de ferramenta"
+    },
+    "panel-summary": {
+      "label": "Resumo",
+      "description": "Configure o resumo e o corte do contexto"
+    },
+    "panel-feedback": {
+      "label": "Comentários do conselho",
+      "description": "Veja os resultados mais recentes da execução do conselho"
+    },
+    "panel-worldinfo": {
+      "label": "Informações do mundo",
+      "description": "Veja as entradas de informações do mundo ativadas no momento"
+    },
+    "panel-imagegen": {
+      "label": "Geração de imagens",
+      "description": "Configure e controle a geração de cenas com IA"
+    },
+    "panel-wallpaper": {
+      "label": "Papel de parede",
+      "description": "Defina papéis de parede globais ou por chat"
+    },
+    "panel-regex": {
+      "label": "Scripts de regex",
+      "description": "Crie e gerencie scripts de busca e substituição com regex"
+    },
+    "panel-branches": {
+      "label": "Árvore de ramificações",
+      "description": "Veja e navegue pelo histórico de ramificações do chat"
+    },
+    "panel-theme": {
+      "label": "Tema",
+      "description": "Personalize cores, destaque e estilo visual"
+    },
+    "panel-spindle": {
+      "label": "Extensões",
+      "description": "Gerencie as extensões do Spindle"
+    },
+    "settings-account": {
+      "label": "Configurações da conta",
+      "description": "Gerencie os dados da sua conta e a senha"
+    },
+    "settings-display": {
+      "label": "Tela e layout",
+      "description": "Largura do painel, posição da barra lateral e opções de layout"
+    },
+    "settings-chat": {
+      "label": "Comportamento do chat",
+      "description": "Modo de exibição das mensagens, tecla de envio e opções do chat"
+    },
+    "settings-extensions": {
+      "label": "Configurações de extensões",
+      "description": "Gerencie a configuração das extensões do Spindle"
+    },
+    "settings-guided": {
+      "label": "Geração guiada",
+      "description": "Configure sequências de geração guiada e vieses do prompt"
+    },
+    "settings-quickReplies": {
+      "label": "Respostas rápidas",
+      "description": "Gerencie conjuntos de respostas rápidas e atalhos de mensagem"
+    },
+    "settings-extensionPools": {
+      "label": "Reservas de extensões",
+      "description": "Configure os limites de recursos das reservas de extensões"
+    },
+    "settings-webSearch": {
+      "label": "Busca na web",
+      "description": "Configure a busca na web SearXNG, Exa, Tavily ou DeepSeek para as ferramentas do conselho"
+    },
+    "settings-embeddings": {
+      "label": "Embeddings",
+      "description": "Configure modelos de embedding e armazenamento vetorial"
+    },
+    "settings-memoryCortex": {
+      "label": "Configurações do Memory Cortex",
+      "description": "Configure a extração e a relevância do Memory Cortex"
+    },
+    "settings-notifications": {
+      "label": "Notificações",
+      "description": "Configure preferências de notificação e alertas"
+    },
+    "settings-voice": {
+      "label": "Voz e fala",
+      "description": "Configurações de texto para fala, fala para texto e voz"
+    },
+    "settings-mcpServers": {
+      "label": "Servidores MCP",
+      "description": "Conecte servidores externos de ferramentas MCP para chamadas de função"
+    },
+    "settings-advanced": {
+      "label": "Configurações avançadas",
+      "description": "Configuração avançada e opções de depuração"
+    },
+    "settings-lumihub": {
+      "label": "LumiHub",
+      "description": "Configurações de sincronização na nuvem e compartilhamento do LumiHub"
+    },
+    "settings-dataPortability": {
+      "label": "Portabilidade de dados",
+      "description": "Exporte seus dados ou importe um arquivo exportado anteriormente"
+    },
+    "settings-diagnostics": {
+      "label": "Diagnóstico",
+      "description": "Saúde do sistema, métricas de desempenho e informações de depuração"
+    },
+    "settings-operator": {
+      "label": "Painel do operador",
+      "description": "Gerenciamento do servidor, atualizações e controles de reinício"
+    },
+    "settings-tokenizers": {
+      "label": "Gerenciador de tokenizadores",
+      "description": "Gerencie e teste configurações de tokenizador"
+    },
+    "settings-users": {
+      "label": "Gerenciamento de usuários",
+      "description": "Gerencie contas de usuário, papéis e permissões"
+    },
+    "settings-migration": {
+      "label": "Migração",
+      "description": "Importe dados do SillyTavern e de outras fontes"
+    }
+  },
+  "palette": {
+    "search": "Buscar comandos…",
+    "clear": "Limpar busca",
+    "aria": "Paleta de comandos",
+    "noResults": "Sem resultados para \"{{query}}\"",
+    "listAria": "Comandos"
+  },
+  "confirm": {
+    "forkChat": {
+      "title": "Bifurcar chat",
+      "message": "Criar uma nova ramificação a partir da última mensagem?",
+      "confirm": "Bifurcar",
+      "nameLabel": "Nome do chat (opcional)",
+      "namePlaceholder": "Deixe em branco para usar um nome automático"
+    },
+    "deleteChat": {
+      "title": "Excluir chat",
+      "message": "Excluir esta conversa permanentemente?",
+      "confirm": "Excluir"
+    }
+  },
+  "toast": {
+    "failedRegenerate": "Não foi possível regerar",
+    "failedContinue": "Não foi possível continuar",
+    "importedCharacter": "{{name}} foi importado",
+    "failedImportCharacter": "Não foi possível importar o personagem",
+    "failedForkChat": "Não foi possível bifurcar o chat",
+    "copiedToClipboard": "Copiado para a área de transferência",
+    "failedCopy": "Não foi possível copiar",
+    "messageDeleted": "Mensagem excluída",
+    "failedDeleteMessage": "Não foi possível excluir a mensagem",
+    "messageHidden": "Mensagem oculta do contexto da IA",
+    "messageVisible": "Mensagem visível no contexto da IA",
+    "failedUpdateMessage": "Não foi possível atualizar a mensagem",
+    "dryRunFailed": "A simulação falhou",
+    "duplicatedCharacter": "{{name}} duplicado",
+    "failedDuplicateCharacter": "Não foi possível duplicar o personagem",
+    "chatDeleted": "Chat excluído",
+    "failedDeleteChat": "Não foi possível excluir o chat"
+  },
+  "misc": {
+    "groupChat": "Chat em grupo",
+    "character": "Personagem"
+  }
+}
