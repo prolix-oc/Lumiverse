@@ -998,6 +998,8 @@ start_backend() {
       warn "Visual runner failed — falling back to plain mode..."
       USE_RUNNER=false
     fi
+  else
+    USE_RUNNER=false
   fi
 
   if [[ "$USE_RUNNER" != true ]]; then
