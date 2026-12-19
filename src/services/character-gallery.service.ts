@@ -1,12 +1,14 @@
+import { uuidv4 } from "../utils/uuid";
 import { getDb } from "../db/connection";
 import { executeDatabaseOperation } from '../db/execution';
 import { readDatabaseRow } from '../db/queries';
 import { GALLERY_REFERENCE_NAMES_KEY } from '../db/gallery-operations';
 export { GALLERY_REFERENCE_NAMES_KEY } from '../db/gallery-operations';
-import { deleteImageIfUnreferenced, deleteImageIfUnreferencedAsync, uploadImageDeferred } from "./images.service";
+import { deleteImageIfUnreferenced, deleteImageIfUnreferencedAsync, isImageDeletionPending, uploadImageDeferred } from "./images.service";
 import { getCharacter, updateCharacter, getCharacterAsync, rowToCharacter, collectCharacterImageIds } from "./characters.service";
 import type { CharacterGalleryItem, GalleryItemRemoval } from "../types/character-gallery";
 import { safeFetch } from "../utils/safe-fetch";
+import { classifyUserMediaContentType } from "../utils/user-media-headers";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import {
@@ -18,11 +20,25 @@ import {
   parseGalleryImageReference,
 } from "../utils/gallery-image-reference";
 
+import {
+  EMBEDDED_IMAGE_FIELDS,
+  characterEmbeddedImageUrls,
+  mapEmbeddedImageText,
+  replaceEmbeddedImageUrls,
+} from "../shared/embedded-images";
+export { extractImageUrls } from "../shared/embedded-images";
+
 const GALLERY_REFERENCE_SEQUENCE_KEY = "gallery_reference_sequence";
 
 interface GalleryReferenceRegistration {
   assetMap: Record<string, string>;
   referenceNames: Record<string, string>;
+}
+
+export class GalleryLinkError extends Error {
+  constructor(message: string, readonly status: 400 | 404) {
+    super(message);
+  }
 }
 
 export class GalleryReferenceConflictError extends Error {
@@ -89,7 +105,8 @@ export function listGallery(
       `SELECT g.id, g.image_id, g.caption, g.sort_order, g.created_at,
               i.width, i.height, i.mime_type
        FROM character_gallery g
-       JOIN images i ON i.id = g.image_id
+       JOIN images i ON i.id = g.image_id AND i.user_id = g.user_id
+       JOIN characters c ON c.id = g.character_id AND c.user_id = g.user_id AND c.deleting = 0
        WHERE g.user_id = ? AND g.character_id = ?
        ORDER BY g.sort_order`
     )
@@ -107,6 +124,16 @@ export function listGallery(
     registration = registerGalleryReferences(userId, characterId, rows);
   }
   return rows.map((row) => rowToGalleryItem(row, registration.assetMap, registration.referenceNames));
+}
+
+/** Read captions without resolving or registering gallery references. */
+export function getGalleryCaptions(userId: string, characterId: string): Map<string, string> {
+  const rows = getDb().query<{ image_id: string; caption: string }, [string, string]>(
+    `SELECT image_id, caption FROM character_gallery
+     WHERE user_id = ? AND character_id = ? AND trim(caption) <> ''
+     ORDER BY sort_order DESC, id DESC`,
+  ).all(userId, characterId);
+  return new Map(rows.map(({ image_id, caption }) => [image_id, caption]));
 }
 
 const GALLERY_REFERENCE_IN_TEXT_RE = /gallery:\/\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}/g;
@@ -131,12 +158,44 @@ function replaceGalleryReferencesDeep(value: unknown, replacements: Map<string, 
   );
 }
 
-function registerGalleryReferences(
+export function registerGalleryReferences(
   userId: string,
   characterId: string,
   items: Array<Pick<CharacterGalleryItem, "id" | "image_id">>,
 ): GalleryReferenceRegistration {
   if (items.length === 0) return { assetMap: {}, referenceNames: {} };
+  const preview = prepareGalleryReferences(userId, characterId, items);
+  if (!preview.updates) return preview;
+  const db = getDb();
+  const { updated, ...registration } = db.transaction(() => {
+    const rows = db.query(`SELECT g.id, g.image_id FROM character_gallery g
+      JOIN characters c ON c.id = g.character_id AND c.user_id = g.user_id AND c.deleting = 0
+      JOIN images i ON i.id = g.image_id AND i.user_id = g.user_id
+      WHERE g.user_id = ? AND g.character_id = ?`).all(userId, characterId) as typeof items;
+    const live = new Map(rows.map(row => [row.id, row.image_id]));
+    return registerLocked(userId, characterId, items.filter(item => live.get(item.id) === item.image_id));
+  }).immediate();
+  if (updated) eventBus.emit(EventType.CHARACTER_EDITED, { id: characterId, character: updated }, userId);
+  return registration;
+}
+
+function registerLocked(
+  userId: string,
+  characterId: string,
+  items: Array<Pick<CharacterGalleryItem, "id" | "image_id">>,
+) {
+  const { updates, ...registration } = prepareGalleryReferences(userId, characterId, items);
+  const updated = updates ? updateCharacter(userId, characterId, updates, { emitEvent: false }) : null;
+  if (updates && !updated) throw new GalleryLinkError("Character not found", 404);
+  return { ...registration, updated };
+}
+
+function prepareGalleryReferences(
+  userId: string,
+  characterId: string,
+  items: Array<Pick<CharacterGalleryItem, "id" | "image_id">>,
+): GalleryReferenceRegistration & { updates?: Parameters<typeof updateCharacter>[2] } {
+  if (!items.length) return { assetMap: {}, referenceNames: {} };
   const character = getCharacter(userId, characterId);
   if (!character) return { assetMap: {}, referenceNames: {} };
   const assetMap = asStringMap(character.extensions?.risu_asset_map);
@@ -195,9 +254,21 @@ function registerGalleryReferences(
     if (nextAlternateGreetings.some((value, index) => value !== alternateGreetings[index])) {
       updates.alternate_greetings = nextAlternateGreetings;
     }
-    updateCharacter(userId, characterId, updates);
+    return { assetMap, referenceNames, updates };
   }
   return { assetMap, referenceNames };
+}
+
+export function linkExistingGalleryImage(
+  userId: string,
+  characterId: string,
+  input: { image_id: string; caption?: string },
+  ownerExtensionIdentifier?: string,
+): CharacterGalleryItem {
+  if (typeof characterId !== "string" || !characterId.trim()) throw new GalleryLinkError("characterId is required", 400);
+  if (typeof input?.image_id !== "string" || !input.image_id.trim()) throw new GalleryLinkError("image_id is required", 400);
+  if (input.caption !== undefined && typeof input.caption !== "string") throw new GalleryLinkError("caption must be a string", 400);
+  return addToGallery(userId, characterId, input.image_id, input.caption, { reuseExisting: true, ownerExtensionIdentifier });
 }
 
 export function addToGallery(
@@ -205,22 +276,38 @@ export function addToGallery(
   characterId: string,
   imageId: string,
   caption?: string,
-  options: { registerReference?: boolean } = {},
+  options: { registerReference?: boolean; reuseExisting?: boolean; ownerExtensionIdentifier?: string } = {},
 ): CharacterGalleryItem {
-  const id = crypto.randomUUID();
-  const now = Math.floor(Date.now() / 1000);
-
-  getDb()
-    .query(
-      `INSERT INTO character_gallery (id, user_id, character_id, image_id, caption, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(id, userId, characterId, imageId, caption ?? "", 0, now);
-
-  if (options.registerReference !== false) {
-    registerGalleryReferences(userId, characterId, [{ id, image_id: imageId }]);
-  }
-  return getGalleryItem(userId, id)!;
+  const db = getDb();
+  const { item, updated } = db.transaction(() => {
+    if (!db.query("SELECT 1 FROM characters WHERE id = ? AND user_id = ? AND deleting = 0").get(characterId, userId)) {
+      throw new GalleryLinkError("Character not found", 404);
+    }
+    const image = db.query("SELECT mime_type, owner_extension_identifier FROM images WHERE id = ? AND user_id = ?")
+      .get(imageId, userId) as { mime_type: string; owner_extension_identifier: string | null } | null;
+    if (!image || isImageDeletionPending(userId, imageId) || (options.ownerExtensionIdentifier !== undefined && image.owner_extension_identifier !== options.ownerExtensionIdentifier)) {
+      throw new GalleryLinkError("Image not found", 404);
+    }
+    if (options.ownerExtensionIdentifier !== undefined && (!/^image\//i.test(image.mime_type) || classifyUserMediaContentType(image.mime_type) !== "safe")) {
+      throw new GalleryLinkError("Expected an image", 400);
+    }
+    const existing = options.reuseExisting && db.query<{ id: string }, [string, string, string]>(`SELECT id FROM character_gallery
+      WHERE user_id = ? AND character_id = ? AND image_id = ? ORDER BY sort_order, rowid LIMIT 1`)
+      .get(userId, characterId, imageId);
+    const id = existing ? existing.id : uuidv4();
+    if (!existing) {
+      db.query(`INSERT INTO character_gallery (id, user_id, character_id, image_id, caption, sort_order, created_at)
+        VALUES (?, ?, ?, ?, ?, 0, ?)`).run(id, userId, characterId, imageId, caption ?? "", Math.floor(Date.now() / 1000));
+    }
+    const updated = options.registerReference !== false
+      ? registerLocked(userId, characterId, [{ id, image_id: imageId }]).updated
+      : null;
+    const item = getGalleryItem(userId, id);
+    if (!item) throw new GalleryLinkError("Gallery item not found", 404);
+    return { item, updated };
+  }).immediate();
+  if (updated) eventBus.emit(EventType.CHARACTER_EDITED, { id: characterId, character: updated }, userId);
+  return item;
 }
 
 /** Insert used by background flows (image-gen auto-link) that do not need the resulting row. */
@@ -230,15 +317,7 @@ export function linkImageToGallery(
   imageId: string,
   caption?: string
 ): void {
-  const id = crypto.randomUUID();
-  const now = Math.floor(Date.now() / 1000);
-  getDb()
-    .query(
-      `INSERT INTO character_gallery (id, user_id, character_id, image_id, caption, sort_order, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-    .run(id, userId, characterId, imageId, caption ?? "", 0, now);
-  registerGalleryReferences(userId, characterId, [{ id, image_id: imageId }]);
+  addToGallery(userId, characterId, imageId, caption);
 }
 
 export async function uploadToGallery(
@@ -496,21 +575,16 @@ export function getGalleryItem(
 ): CharacterGalleryItem | null {
   const row = getDb()
     .query(
-      `SELECT g.id, g.image_id, g.caption, g.sort_order, g.created_at,
+      `SELECT g.id, g.character_id, g.image_id, g.caption, g.sort_order, g.created_at,
               i.width, i.height, i.mime_type
        FROM character_gallery g
-       JOIN images i ON i.id = g.image_id
+       JOIN images i ON i.id = g.image_id AND i.user_id = g.user_id
        WHERE g.id = ? AND g.user_id = ?`
     )
     .get(itemId, userId) as any;
 
   if (!row) return null;
-  const characterId = getDb()
-    .query("SELECT character_id FROM character_gallery WHERE id = ? AND user_id = ?")
-    .get(itemId, userId) as { character_id: string } | null;
-  const character = characterId
-    ? getCharacter(userId, characterId.character_id)
-    : null;
+  const character = getCharacter(userId, row.character_id);
   return rowToGalleryItem(
     row,
     asStringMap(character?.extensions?.risu_asset_map),
@@ -520,71 +594,14 @@ export function getGalleryItem(
 
 // ── Image extraction from character data ──
 
-const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g;
-const HTML_IMG_RE = /<img[^>]+src=["']([^"']+)["']/gi;
-const BARE_URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi;
-const IMAGE_PATH_RE = /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|jfif|pjp|pjpeg|png|svg|webp)$/i;
-
-function trimTrailingUrlPunctuation(url: string): string {
-  let trimmed = url.trim();
-
-  while (/[.,!?;:]$/.test(trimmed)) {
-    trimmed = trimmed.slice(0, -1);
-  }
-
-  while (trimmed.endsWith(")") && ((trimmed.match(/\(/g)?.length ?? 0) < (trimmed.match(/\)/g)?.length ?? 0))) {
-    trimmed = trimmed.slice(0, -1);
-  }
-
-  while (trimmed.endsWith("]") && ((trimmed.match(/\[/g)?.length ?? 0) < (trimmed.match(/\]/g)?.length ?? 0))) {
-    trimmed = trimmed.slice(0, -1);
-  }
-
-  return trimmed;
-}
-
-function isDirectImageUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-    return IMAGE_PATH_RE.test(parsed.pathname);
-  } catch {
-    return false;
-  }
-}
-
-export function extractImageUrls(text: string): string[] {
-  const seen = new Set<string>();
-  const urls: string[] = [];
-  let m: RegExpExecArray | null;
-
-  const push = (url: string): void => {
-    if (!seen.has(url)) {
-      seen.add(url);
-      urls.push(url);
-    }
-  };
-
-  MD_IMAGE_RE.lastIndex = 0;
-  while ((m = MD_IMAGE_RE.exec(text)) !== null) push(m[1]);
-
-  HTML_IMG_RE.lastIndex = 0;
-  while ((m = HTML_IMG_RE.exec(text)) !== null) push(m[1]);
-
-  BARE_URL_RE.lastIndex = 0;
-  while ((m = BARE_URL_RE.exec(text)) !== null) {
-    const candidate = trimTrailingUrlPunctuation(m[0]);
-    if (isDirectImageUrl(candidate)) push(candidate);
-  }
-
-  return urls;
-}
-
 function dataUriToFile(dataUri: string): File {
-  const [header, base64] = dataUri.split(",", 2);
-  const mime = header.match(/data:([^;]+)/)?.[1] || "image/png";
+  const separator = dataUri.indexOf(",");
+  if (separator < 0) throw new Error("Invalid image data URI");
+  const header = dataUri.slice(0, separator);
+  const data = dataUri.slice(separator + 1);
+  const mime = header.match(/^data:([^;,]+)/i)?.[1] || "image/png";
   const ext = mime.split("/")[1]?.replace("+xml", "") || "png";
-  const buffer = Buffer.from(base64, "base64");
+  const buffer = /;base64$/i.test(header) ? Buffer.from(data, "base64") : Buffer.from(decodeURIComponent(data));
   return new File([buffer], `extracted.${ext}`, { type: mime });
 }
 
@@ -608,51 +625,46 @@ export async function extractImagesFromCharacter(
   const character = await getCharacterAsync(userId, characterId);
   if (!character) return [];
 
-  const textFields = [
-    character.first_mes,
-    character.description,
-    character.personality,
-    character.scenario,
-    character.mes_example,
-    character.system_prompt,
-    character.post_history_instructions,
-    character.creator_notes,
-    ...(character.alternate_greetings || []),
-  ];
-
-  if (character.extensions && Object.keys(character.extensions).length > 0) {
-    textFields.push(JSON.stringify(character.extensions));
-  }
-
-  const seen = new Set<string>();
-  const urls: string[] = [];
-  for (const text of textFields) {
-    if (!text) continue;
-    for (const url of extractImageUrls(text)) {
-      if (!seen.has(url)) {
-        seen.add(url);
-        urls.push(url);
-      }
-    }
-  }
+  const urls = characterEmbeddedImageUrls(character);
 
   if (urls.length === 0) return [];
 
   const items: CharacterGalleryItem[] = [];
+  const replacements = new Map<string, string>();
   for (const url of urls) {
     try {
       let file: File;
-      if (url.startsWith("data:")) {
+      if (/^data:/i.test(url)) {
         file = dataUriToFile(url);
-      } else if (url.startsWith("http://") || url.startsWith("https://")) {
+      } else if (/^https?:\/\//i.test(url)) {
         file = await fetchUrlAsFile(url);
       } else {
         continue; // skip relative or unrecognised URLs
       }
       const item = await uploadToGallery(userId, characterId, file);
       items.push(item);
+      replacements.set(url, item.reference);
     } catch {
       // skip images that fail to download/convert
+    }
+  }
+
+  if (replacements.size > 0) {
+    // Downloads may take a while. Apply replacements to the latest saved text
+    // and extensions, including the reference mappings registered by uploads.
+    const current = getCharacter(userId, characterId);
+    if (current) {
+      const updates: Record<string, unknown> = {};
+      for (const field of EMBEDDED_IMAGE_FIELDS) {
+        let changed = false;
+        const next = mapEmbeddedImageText(current[field], (text) => {
+          const replaced = replaceEmbeddedImageUrls(text, replacements);
+          if (replaced !== text) changed = true;
+          return replaced;
+        });
+        if (changed) updates[field] = next;
+      }
+      if (Object.keys(updates).length) updateCharacter(userId, characterId, updates);
     }
   }
 

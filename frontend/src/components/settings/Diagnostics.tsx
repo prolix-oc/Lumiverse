@@ -12,6 +12,7 @@ import { BASE_URL } from '@/api/client'
 import { usePushSubscription } from '@/hooks/usePushSubscription'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { getPwaLifecycleDiagnostics } from '@/lib/pwaLifecycleDiagnostics'
+import { formatConnectionDiagnostics } from '@/lib/connectionDiagnostics'
 import styles from './Diagnostics.module.css'
 import clsx from 'clsx'
 
@@ -158,6 +159,16 @@ function buildMarkdown(
     lines.push(`- ${t('diagnostics.reportNoExtensions')}`)
   }
 
+  lines.push(...formatConnectionDiagnostics())
+
+  if (backend?.subprocesses) {
+    lines.push('', '### Background processes', `Backend PID: ${backend.subprocesses.parentPid}`)
+    for (const child of backend.subprocesses.processes) {
+      lines.push(`- PID ${child.pid}: ${child.purpose}; owner=${child.owner}; ${child.state}; started=${new Date(child.startedAt).toISOString()}`)
+    }
+    if (!backend.subprocesses.processes.length) lines.push('- No active child processes')
+  }
+
   const lifecycle = getPwaLifecycleDiagnostics()
   if (lifecycle.length > 0) {
     lines.push('')
@@ -259,6 +270,12 @@ export default function Diagnostics() {
             {backend.git.branch && <InfoRow label={t('diagnostics.branch')} value={backend.git.branch} />}
             {backend.git.commit && <InfoRow label={t('diagnostics.commit')} value={backend.git.commit} />}
             <InfoRow label={t('diagnostics.runtime')} value={backend.backend.runtime} />
+            {backend.subprocesses && <>
+              <InfoRow label={t('diagnostics.backgroundProcesses', { defaultValue: 'Background processes' })} value={`${backend.subprocesses.processes.length} (backend PID ${backend.subprocesses.parentPid})`} />
+              {backend.subprocesses.processes.map(child => (
+                <InfoRow key={child.pid} label={`${child.purpose} · ${child.owner}`} value={`PID ${child.pid} · ${child.state}`} />
+              ))}
+            </>}
             <InfoRow label={t('diagnostics.os')} value={`${getPlatformLabel(backend.os.platform)}${backend.os.release ? ` ${backend.os.release}` : ''} (${backend.os.arch})`} />
             {backend.os.hostname && <InfoRow label={t('diagnostics.host')} value={backend.os.hostname} />}
             {backend.cpu.cores > 0 && <InfoRow label={t('diagnostics.cpu')} value={t('diagnostics.cpuCores', { model: backend.cpu.model, count: backend.cpu.cores })} />}

@@ -112,12 +112,11 @@ export function getEffectiveDiskWarningSettings(): ResolvedDiskWarningSettings {
   return currentEffectiveSettings;
 }
 
-export function putDiskWarningSettings(
-  userId: string,
-  input: unknown,
-): DiskWarningSettingsStatus {
+export function putDiskWarningSettings(input: unknown): DiskWarningSettingsStatus {
   const normalized = normalizeDiskWarningSettings(input);
-  putSetting(userId, DISK_WARNING_SETTINGS_KEY, normalized);
+  const ownerId = getFirstUserId();
+  if (!ownerId) throw new InvalidSettingError("Server owner is not initialized yet");
+  putSetting(ownerId, DISK_WARNING_SETTINGS_KEY, normalized);
   return applyDiskWarningSettings(normalized);
 }
 

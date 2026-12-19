@@ -3,7 +3,7 @@
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::sync::OnceLock;
-use tauri::{Manager, State, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, State, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 static ACTIVE: OnceLock<DesktopProfile> = OnceLock::new();
 static WEBVIEW_DIRECTORY: OnceLock<PathBuf> = OnceLock::new();
@@ -54,7 +54,7 @@ pub fn prepare(
         for window in &mut config.app.windows {
             #[cfg(target_os = "macos")]
             if mac_custom_store_available() {
-                window.data_store_identifier = Some(profile.store_identifier);
+                window.profile_identifier = Some(profile.store_identifier);
             } else {
                 window.incognito = true;
             }
@@ -106,6 +106,29 @@ fn mac_custom_store_available() -> bool {
     })
 }
 
+pub fn webview_window_builder<'a, R: tauri::Runtime, M: Manager<R>>(
+    manager: &'a M,
+    label: &str,
+    url: WebviewUrl,
+) -> WebviewWindowBuilder<'a, R, M> {
+    let builder = WebviewWindowBuilder::new(manager, label, url);
+    // WebView2 requires matching environment options for a shared data folder.
+    // Use the hidden tray WebView's arguments, including its streaming timer setting.
+    #[cfg(windows)]
+    let builder = match manager
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|window| window.label == "main")
+        .and_then(|window| window.additional_browser_args.as_deref())
+    {
+        Some(args) => builder.additional_browser_args(args),
+        None => builder,
+    };
+    builder
+}
+
 pub fn configure_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     builder: WebviewWindowBuilder<'a, R, M>,
 ) -> WebviewWindowBuilder<'a, R, M> {
@@ -115,7 +138,7 @@ pub fn configure_webview<'a, R: tauri::Runtime, M: Manager<R>>(
     #[cfg(target_os = "macos")]
     {
         if mac_custom_store_available() {
-            builder.data_store_identifier(profile.store_identifier)
+            builder.profile_identifier(profile.store_identifier)
         } else {
             builder.incognito(true)
         }

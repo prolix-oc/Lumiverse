@@ -10,7 +10,7 @@ Lumiverse runs on your own machine. It needs **Bun** (a fast JavaScript runtime)
 
 ## Requirements
 
-- **Bun** v1.4.4 or later — [Install Bun](https://bun.sh) (the start scripts auto-install Bun if missing and auto-upgrade older versions to latest stable)
+- **Bun** v1.5.0 or later — [Install Bun](https://bun.sh) (the start scripts auto-install Bun if missing and auto-upgrade older versions to latest stable)
 - A modern web browser (Chrome, Firefox, Edge, Safari)
 - An API key from at least one AI provider (OpenAI, Anthropic, Google, etc.)
 
@@ -74,7 +74,7 @@ After the shell opens, continue with the normal startup command below.
     ./start.sh
     ```
 
-    The script auto-detects Termux and installs required packages (`glibc-repo`, `glibc-runner`, `proot`). It uses a three-tier execution strategy to find the best way to run Bun on your device, then validates the exact `proot`-wrapped path it will later use for `bun install`. If Bun is older than 1.4.4, startup uses the `bun-termux` manager to atomically update both the Bun runtime and its wrapper before continuing.
+    The script auto-detects Termux and installs required packages (`glibc-repo`, `glibc-runner`, `proot`). It uses a three-tier execution strategy to find the best way to run Bun on your device, then validates the exact `proot`-wrapped path it will later use for `bun install`. If Bun is older than 1.5.0, startup uses the `bun-termux` manager to atomically update both the Bun runtime and its wrapper before continuing.
 
     If `grun bun --version` works but the native Termux install path is still broken, `start.sh` now attempts a `bun-termux` rebuild before it lets first-run setup continue.
 
@@ -130,38 +130,51 @@ The start scripts accept flags to control behavior:
 
     | Flag | Description |
     |------|-------------|
-    | *(no flags)* | Start normally; auto-upgrade Bun to latest stable when below 1.4.4 |
+    | *(no flags)* | Start normally; auto-upgrade Bun to latest stable when below 1.5.0 |
     | `-b`, `--build` | Rebuild frontend before starting |
+    | `-a`, `--auto-open` | Open Lumiverse in the default browser on startup |
     | `--build-only` | Rebuild frontend only, don't start |
-    | `--backend-only` | Start backend only, skip frontend |
+    | `--backend-only` | Start the backend without rebuilding the frontend. Serve the existing frontend build if available. |
     | `--dev` | Watch mode (auto-reload on changes) |
     | `--setup` | Run the setup wizard |
     | `--reset-password` | Reset the owner account password |
+    | `--edit-env` | Open [`.env`](../reference/environment-variables.md#find-and-edit-the-file) in your editor |
     | `-m`, `--migrate-st` | Run the [SillyTavern migration](#migrating-from-sillytavern) tool |
+    | `-k`, `--kill-pkgs` | Delete the frontend and backend `bun.lock` files and `node_modules` directories. Reinstall backend dependencies now and frontend dependencies on the next build. |
+    | `--install-desktop` or `--desktop` | Build and install Lumiverse Desktop and create launcher shortcuts |
     | `--no-runner` | Start without the runner (disables Operator Panel update/restart/branch-switch controls) |
+    | `--safe-theme` | Start with custom CSS and component overrides suppressed for theme recovery |
     | `--upgrade-bun` | Upgrade Bun to the latest stable release, then continue |
     | `--upgrade-bun-canary` | Upgrade Bun to the latest canary build, then continue |
+    | `-h`, `--help` | Show launcher usage and exit |
+
+    To use a different frontend source directory, set `FRONTEND_PATH` in your shell before running `start.sh`. The default is the `frontend/` folder beside the script.
 
     !!! note "Termux behavior"
         Bun's built-in `bun upgrade` command does not work on native Termux — it aborts with `'bun upgrade' is unsupported on systems without ld` because Termux uses Android's bionic libc, not glibc. On Termux:
 
-        * `--upgrade-bun` updates the Bun runtime through [`bun-termux`](https://github.com/Happ1ness-dev/bun-termux), which downloads binaries directly from the [official Bun releases](https://github.com/oven-sh/bun/releases). There is no separate Termux Bun release to wait for. If the installed Bun version actually changes, Lumiverse then rebuilds the wrapper at `$HOME/.bun-termux`; if Bun is already current, the working wrapper is left untouched. The upstream manager installs updates through atomic renames, so an already-running wrapper does not cause Android's `Text file busy` error. Startup stops if the update fails to reach Bun 1.4.4 or later.
-        * `--upgrade-bun-canary` is **not supported** by Lumiverse's native Termux path. The start script skips that upgrade, then enforces the same Bun 1.4.4 minimum using stable releases. If you specifically need canary, run Lumiverse inside a [proot-distro Linux](https://github.com/termux/proot-distro) environment, where standard `bun upgrade --canary` works normally.
+        * `--upgrade-bun` updates the Bun runtime through [`bun-termux`](https://github.com/Happ1ness-dev/bun-termux), which downloads binaries directly from the [official Bun releases](https://github.com/oven-sh/bun/releases). There is no separate Termux Bun release to wait for. If the installed Bun version actually changes, Lumiverse then rebuilds the wrapper at `$HOME/.bun-termux`; if Bun is already current, the working wrapper is left untouched. The upstream manager installs updates through atomic renames, so an already-running wrapper does not cause Android's `Text file busy` error. Startup stops if the update fails to reach Bun 1.5.0 or later.
+        * `--upgrade-bun-canary` is **not supported** by Lumiverse's native Termux path. The start script skips that upgrade, then enforces the same Bun 1.5.0 minimum using stable releases. If you specifically need canary, run Lumiverse inside a [proot-distro Linux](https://github.com/termux/proot-distro) environment, where standard `bun upgrade --canary` works normally.
         * If native Termux reports a broken install path, launcher validation attempts a wrapper rebuild automatically before failing the install path.
 
 === "Windows (`start.ps1`)"
 
     | Flag | Description |
     |------|-------------|
-    | *(no flags)* | Start normally; auto-upgrade Bun to latest stable when below 1.4.4 |
+    | `-Mode all` (default) | Start normally. Auto-upgrade Bun to the latest stable release when below 1.5.0. |
     | `-Build` or `-b` | Rebuild frontend before starting |
     | `-Mode build-only` | Rebuild frontend only |
-    | `-Mode backend-only` | Start backend only |
+    | `-Mode backend-only` | Start the backend without rebuilding the frontend. Serve the existing frontend build if available. |
     | `-Mode dev` | Watch mode |
     | `-Mode setup` | Run the setup wizard |
     | `-Mode reset-password` | Reset the owner account password |
-    | `-MigrateST` or `-m` | Run the SillyTavern migration tool |
+    | `-EditEnv` or `-Mode edit-env` | Open [`.env`](../reference/environment-variables.md#find-and-edit-the-file) in your editor |
+    | `-MigrateST`, `-m`, or `-Mode migrate-st` | Run the [SillyTavern migration](#migrating-from-sillytavern) tool |
+    | `-KillPkgs`, `-k`, or `-Mode kill-pkgs` | Delete the frontend and backend `bun.lock` files and `node_modules` directories. Reinstall backend dependencies now and frontend dependencies on the next build. |
+    | `-InstallDesktop`, `-Desktop`, or `-Mode install-desktop` | Build and install Lumiverse Desktop and create launcher shortcuts |
+    | `-FrontendPath <path>` | Use a different frontend source directory. The default is the `frontend/` folder beside the script. |
     | `-NoRunner` | Start without the runner (disables Operator Panel update/restart/branch-switch controls) |
+    | `-SafeTheme` | Start with custom CSS and component overrides suppressed for theme recovery |
     | `-UpgradeBun` | Upgrade Bun to the latest stable release, then continue |
     | `-UpgradeBunCanary` | Upgrade Bun to the latest canary build, then continue |
 
@@ -288,7 +301,7 @@ If you'd rather throw away the cache entirely (slower, but belt-and-braces), pas
 | `TRUST_ANY_ORIGIN` | `true` | Accept requests from any origin |
 | `LUMIVERSE_SAFE_THEME` | `false` | Temporarily suppress custom CSS and component overrides for emergency recovery |
 | `TRUSTED_ORIGINS` | — | Comma-separated allowed origins (for production) |
-| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply external host/protocol headers for dynamic auth origins and client-IP headers. Host/protocol forwarding requires this explicit list. |
+| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply forwarded host, protocol, and client IP headers. See [proxy settings](../reference/environment-variables.md#server-access). |
 | `AUTH_BASE_URL` | request origin | Optional single-origin auth/OAuth override; normally use Operator → Trusted Hostnames. |
 | `LUMIVERSE_TLS_CERT_FILE` | — | PEM certificate/full-chain file for direct HTTPS; set together with `LUMIVERSE_TLS_KEY_FILE`. |
 | `LUMIVERSE_TLS_KEY_FILE` | — | PEM private key paired with `LUMIVERSE_TLS_CERT_FILE`. |
@@ -355,7 +368,7 @@ Lumiverse uses a `.env` file for runtime configuration (created by the setup wiz
 | `PORT` | `7860` | Server port |
 | `DATA_DIR` | `./data` | Override the data directory location |
 | `TRUSTED_ORIGINS` | — | CORS origins (comma-separated) |
-| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply external host/protocol headers for dynamic auth origins and client-IP headers. Host/protocol forwarding requires this explicit list. |
+| `TRUSTED_PROXIES` | — | Proxy IPs/CIDRs allowed to supply forwarded host, protocol, and client IP headers. See [proxy settings](../reference/environment-variables.md#server-access). |
 | `TRUST_ANY_ORIGIN` | `false` | Accept requests from any origin |
 | `LUMIVERSE_SAFE_THEME` | `false` | Temporarily suppress custom CSS and component overrides for emergency recovery |
 | `FRONTEND_DIR` | — | Custom path to frontend dist folder |
@@ -434,6 +447,8 @@ The easiest way to update Lumiverse is from the **Operator Panel** in the runnin
 1. Open **Settings → Operator Panel**.
 2. Click **Check for Updates**. The panel reports how many commits behind you are and previews the latest commit message.
 3. If an update is available, click **Apply Update**. Lumiverse pulls the latest code, reinstalls dependencies, rebuilds the frontend, and restarts the server. Your browser reconnects automatically when the new build is ready.
+
+If the update needs a newer Bun on Windows, macOS, or Linux (including WSL), the runner prepares it before stopping the server. If Bun cannot be prepared, Operator shows the error and the current server keeps running.
 
 The runner that the start scripts launch is what carries out the update on your behalf. It needs to be attached for the Operator Panel buttons to work — the panel shows **Runner IPC: Connected** when it is. If the badge reads _Unavailable_ (e.g. you launched with `--no-runner` / `-NoRunner`, or restarted the backend outside the runner), use the command-line flow below instead.
 
@@ -638,6 +653,7 @@ The web UI wizard walks you through these steps:
     - Personas only
     - Characters + Chat History (including group chats)
     - Everything (recommended)
+    - **Galleries & Media** — Copy CharacterLibrary media from the selected user's `user/images/` folders and attach it to imported characters. This requires **Characters**. Known local paths and matched external URLs are rewritten in card text, alternate fields, embedded lore, and imported one-to-one chat messages and swipes. Shared gallery folders and ambiguous URL matches are skipped with warnings. No external media is downloaded.
     - Custom selection
 5. **Select target** — Choose which Lumiverse account receives the data.
 6. **(Optional) TagLibrary Backup** — If you used the [SillyTavern-TagLibrary](https://github.com/Inkbottle007/SillyTavern-TagLibrary) extension and exported a JSON backup, upload it here. Lumiverse will re-apply your tags to the imported characters once the main migration finishes. See [TagLibrary Re-Apply](#taglibrary-re-apply) below.

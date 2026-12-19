@@ -6,8 +6,8 @@
 //
 // Ordering:
 //   1. Stop runtime work touching the user (generations, MCP, Spindle).
-//   2. Snapshot file paths from rows we're about to delete.
-//   3. Delete LanceDB rows (separate store; can't participate in the SQL txn).
+//   2. Delete LanceDB rows (separate store; can't participate in the SQL txn).
+//   3. Snapshot file paths from rows we're about to delete.
 //   4. Single SQLite transaction: delete every user-owned row, then the auth
 //      rows. FK cascades fan out from there.
 //   5. After commit, unlink files and remove per-user directory trees.
@@ -17,6 +17,7 @@ import { join } from "path";
 import { getDb } from "../../db/connection";
 import { env } from "../../env";
 import { getUserBaseDir } from "../../auth/provision";
+import { getStoredAudioPath, type AudioFile } from "../audio.service";
 import { deleteUserVectors } from "../embeddings.service";
 import { getMcpClientManager } from "../mcp-client-manager";
 import { stopUserGenerations } from "../generate.service";
@@ -66,12 +67,12 @@ export async function purgeUser(userId: string): Promise<PurgeReport> {
   }
   await stopUserExtensions(userId);
 
-  // ── 2) Collect file paths before the rows that name them are gone.
-  const filePaths = collectUserFilePaths(userId);
-
-  // ── 3) LanceDB lives outside SQLite; wipe vectors before the SQL txn so
+  // ── 2) LanceDB lives outside SQLite; wipe vectors before the SQL txn so
   //    a successful SQL commit isn't paired with orphaned vectors.
   await deleteUserVectors(userId);
+
+  // ── 3) Collect file paths before the rows that name them are gone.
+  const filePaths = collectUserFilePaths(userId);
 
   // ── 4) SQL wipe. One transaction; FK cascades handle children.
   const deletedRows = performSqlWipe(userId);
@@ -204,6 +205,16 @@ function collectUserFilePaths(userId: string): string[] {
           if (!seen.has(abs)) seen.add(abs);
         }
       }
+    }
+  }
+
+  // Audio rows cascade with the user. Collect their files independently of backups.
+  if (getTableColumns("audio_files").length > 0) {
+    const audio = getDb().query("SELECT id, filename FROM audio_files WHERE user_id = ?")
+      .all(userId) as Pick<AudioFile, "id" | "filename">[];
+    for (const row of audio) {
+      const path = getStoredAudioPath(row);
+      if (path) seen.add(path);
     }
   }
 

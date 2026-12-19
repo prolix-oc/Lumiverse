@@ -47,7 +47,7 @@ an expired/rejected credential or an uncertain refresh outcome requires connecti
 
 ## Extensions
 
-Owners and admins can receive Spindle extensions sent from Illarin. The first install is **disabled**; review and approve all permissions it requests in **Extensions** before its first run. Updates keep the extension's enabled state, previously granted permissions, and stored data. New permissions require a separate approval. A send cannot overwrite an extension from a different Illarin work or another source; remove the other extension yourself if you want to install it instead. A takedown notice is shown on the extension and does not disable it automatically.
+Owners and admins can receive Spindle extensions sent from Illarin. The first install is **disabled**. Review its requested permissions in **Extensions** before its first run. If it requests **Run native programs on this server**, you can leave that permission off and still enable the extension. Updates keep the extension's enabled state, previously granted permissions, and stored data. New permissions require a separate approval. A send cannot overwrite an extension from a different Illarin work or another source; remove the other extension yourself if you want to install it instead. A takedown notice is shown on the extension and does not disable it automatically.
 
 Extension creators can publish an archive on Illarin, then optionally connect a public GitHub repository using a `.illarin-proof` file on its default branch. Illarin imports eligible GitHub releases and serves the archive unchanged; publishing never grants an app permission to install or run it. See Illarin's **Extension publishing** guide for release-source and prerelease options.
 

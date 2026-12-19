@@ -30,8 +30,11 @@ mock.module('@/api/client', () => ({ BASE_URL: '/api/v1', upload: async () => un
 let activeMessageId: string | null = null
 mock.module('@/lib/ttsAudio', () => ({
   getActiveMessageId: () => activeMessageId,
+  getPlaybackSession: () => 0,
+  subscribeTTSPlayback: () => () => {},
   subscribeActiveMessage: () => () => {},
   stop: () => { activeMessageId = null },
+  stopAllTTSPlayback: () => { activeMessageId = null },
   speak: () => {},
   speakSegments: (_segments: unknown, id: string) => { activeMessageId = id },
   setTTSVolume: () => {}, setTTSSpeed: () => {}, unlockTTSAudio: () => {},
@@ -148,6 +151,25 @@ describe('message TTS button with default connection', () => {
       text: 'First sentence. Like a delivery guy. <brand new cue> Still talking.',
       voice: { connectionId: 'default', voice: 'Kore', parameters: undefined },
     }])
+  })
+
+  test('custom spoken tags are read aloud and settings saved before the field existed still work', () => {
+    const messageContent = '<speech>"Hello there."</speech> <ooc>Hidden note</ooc>'
+    useStore.setState({ voiceSettings: { ...settings, ttsProseTags: undefined } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent })).toEqual([])
+    useStore.setState({ voiceSettings: { ...settings, ttsProseTags: ['Speech'] } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }))
+      .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
+  })
+
+  test('ignored tags are never read and settings saved before the field existed still work', () => {
+    const messageContent = '"Hello there." [[internal_states]][[loc]]Home[[/loc]][[/internal_states]]'
+    useStore.setState({ voiceSettings: { ...settings, ttsIgnoredTags: undefined } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }).map((item) => item.text).join(' '))
+      .toContain('Home')
+    useStore.setState({ voiceSettings: { ...settings, ttsIgnoredTags: ['Internal_States'] } })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent }))
+      .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
   })
 
   test('plain TTS strips cues while keeping the rest of the message', () => {

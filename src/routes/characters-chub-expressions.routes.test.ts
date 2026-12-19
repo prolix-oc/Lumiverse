@@ -87,6 +87,23 @@ function mockImageStorage(beforeBatch?: (batch: number) => void) {
   });
 }
 
+test.each([
+  { definition: { personality: "Character profile", description: "Creator notes" }, description: "Character profile" },
+  { definition: { description: "Creator notes" }, description: "" },
+])("Chub URL import keeps missing card fields empty", async ({ definition, description }) => {
+  spyOn(chub, "fetchChubJson").mockResolvedValue({
+    node: { name: "New card", fullPath: "author/new-card", definition },
+  });
+  const response = await app.request("/import-url", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ url: "https://chub.ai/characters/author/new-card" }),
+  });
+  expect(response.status).toBe(201);
+  expect(await response.json()).toMatchObject({
+    character: { description, personality: "", creator_notes: "Creator notes" },
+  });
+});
+
 describe("Chub expression backfill metadata", () => {
   test.each(["no pack", "404 source", "already mapped"])("%s preserves gallery pages and records the check quietly", async (outcome) => {
     if (outcome === "already mapped") {

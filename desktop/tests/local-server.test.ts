@@ -1,6 +1,16 @@
-import { expect, test } from "bun:test";
-import { LocalServerClient, resolveLocalServerSource } from "../src/local-server";
-import { RunnerClient, type FullStatus } from "../src/runner-client";
+import { expect, mock, test } from "bun:test";
+import { resolveLocalServerSource } from "../src/instance-connection";
+import type { FullStatus } from "../src/runner-client";
+
+mock.module("@tauri-apps/api/core", () => ({
+  invoke: (command: string) => { throw new Error(`Unexpected native command: ${command}`); },
+}));
+mock.module("@tauri-apps/api/event", () => ({
+  listen: (event: string) => { throw new Error(`Unexpected native event subscription: ${event}`); },
+}));
+
+const { LocalServerClient } = await import("../src/local-server");
+const { RunnerClient } = await import("../src/runner-client");
 
 test("adding a bundled runtime preserves existing checkout selections", () => {
   expect(resolveLocalServerSource(null, "/my/checkout", true)).toBe("checkout");

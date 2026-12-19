@@ -46,6 +46,24 @@ app.post("/", requireOwner, async (c) => {
   }
 });
 
+// HuggingFace access token (owner-only, write-only).
+app.get("/hf-token", requireOwner, async (c) => {
+  return c.json({ configured: await hfSvc.hasHfToken() });
+});
+
+app.put("/hf-token", requireOwner, async (c) => {
+  const body = await c.req.json().catch(() => null);
+  const token = body?.token;
+  if (typeof token !== "string" && token !== null) {
+    return c.json({ error: "token must be a string or null" }, 400);
+  }
+  try {
+    return c.json(await hfSvc.setHfToken(token));
+  } catch (err: any) {
+    return c.json({ error: err.message }, 400);
+  }
+});
+
 app.put("/:id", requireOwner, async (c) => {
   const id = c.req.param("id")!;
   const body = await c.req.json();
@@ -106,10 +124,11 @@ app.post("/count-batch", publicTokenizerBodyLimit, async (c) => {
   }
 
   const results: Array<{ token_count: number | null; char_count: number }> = [];
+  const deadline = performance.now() + tokenizerSvc.TOKENIZER_FOREGROUND_WAIT_MS;
   for (let index = 0; index < body.texts.length; index += 1) {
     const text = body.texts[index] as string;
     results.push({
-      token_count: await tokenizerSvc.countForModel(body.model_id, text),
+      token_count: await tokenizerSvc.countForModel(body.model_id, text, Math.max(0, deadline - performance.now())),
       char_count: text.length,
     });
     if ((index + 1) % tokenizerSvc.COUNT_BATCH_YIELD_EVERY === 0) {
@@ -127,21 +146,6 @@ app.post("/resolve", requireOwner, async (c) => {
   if (!body.url || typeof body.url !== "string") return c.json({ error: "url is required" }, 400);
   const result = await resolveSvc.resolveTokenizer(body.url);
   return c.json(result);
-});
-
-// HuggingFace access token (owner-only, write-only — never echoes the token).
-app.get("/hf-token", requireOwner, async (c) => {
-  return c.json({ configured: await hfSvc.hasHfToken() });
-});
-
-app.put("/hf-token", requireOwner, async (c) => {
-  const body = await c.req.json().catch(() => ({}));
-  const token = typeof body.token === "string" ? body.token : null;
-  try {
-    return c.json(await hfSvc.setHfToken(token));
-  } catch (err: any) {
-    return c.json({ error: err.message }, 400);
-  }
 });
 
 // Install a resolved tokenizer (config + optional model-match rule) atomically.

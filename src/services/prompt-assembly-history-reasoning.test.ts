@@ -55,4 +55,36 @@ describe("native reasoning prompt history", () => {
       { type: "thinking", thinking: "new native", signature: "sig" },
     ]);
   });
+
+  test("encrypted history replay is opt-in and retains the complete reasoning sequence", () => {
+    const details = [{ type: "reasoning.text", text: "Summary", signature: "signature" },
+      { type: "reasoning.encrypted", data: "opaque", format: "provider-format", index: 1 }];
+    const message = { is_user: false, extra: { reasoningCarrier: {
+      type: "reasoning_details", details, provider: "openrouter", model: "vendor/model",
+    } } } as any;
+    const connection = { provider: "openrouter", model: "vendor/model", metadata: {} } as any;
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({});
+    connection.metadata.openrouter = { replay_encrypted_reasoning: true };
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({ reasoning_details: details });
+    connection.model = "vendor/another-model";
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({});
+    connection.model = "vendor/model";
+    connection.provider = "other";
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({});
+    connection.provider = "openrouter";
+    delete message.extra.reasoningCarrier.model;
+    delete message.extra.reasoningCarrier.provider;
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({});
+    message.extra.generationMetrics = { model: "vendor/model", provider: "openrouter" };
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, connection)).toEqual({ reasoning_details: details });
+  });
+
+  test("saved continuation checkpoints cannot resume a newly assembled conversation", () => {
+    const message = { is_user: false, extra: { reasoningCarrier: { type: "reasoning_details", details: [
+      { type: "reasoning.encrypted", id: "gemini-continuation", data: "old-checkpoint" },
+    ] } } } as any;
+    expect(__reasoningHistoryTest.getStoredReasoningCarrier(message, {
+      provider: "openrouter", metadata: { openrouter: { replay_encrypted_reasoning: true } },
+    } as any)).toEqual({});
+  });
 });

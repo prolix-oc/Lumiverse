@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeDatabase, getDb, initDatabase } from "../../db/connection";
 import { eventBus } from "../../ws/bus";
 import { EventType } from "../../ws/events";
 import { buildExportStream } from "./export.service";
+import { env } from "../../env";
+import { strFromU8, unzipSync } from "fflate";
 
 const USER_ID = "export-locks-user";
 let directory: string;
@@ -79,4 +81,46 @@ describe("export cursor cleanup", () => {
       expect(() => db.exec("VACUUM")).not.toThrow();
     });
   }
+});
+
+test("a paused backup leaves the media unfinished until its reader resumes", async () => {
+  const priorDataDir = env.dataDir;
+  env.dataDir = directory;
+  const bytes = new Uint8Array(4 * 1024 * 1024);
+  const imagesDir = join(directory, "images");
+  mkdirSync(imagesDir);
+  writeFileSync(join(imagesDir, "fixture.bin"), bytes);
+  getDb().query("INSERT INTO images (id, user_id, filename, mime_type, byte_size) VALUES ('file', ?, 'fixture.bin', 'application/octet-stream', ?)")
+    .run(USER_ID, bytes.byteLength);
+  const started = Promise.withResolvers<void>();
+  const completed = Promise.withResolvers<void>();
+  const unsubscribe = eventBus.on(EventType.USER_EXPORT_PROGRESS, ({ payload }) => {
+    if (payload.phase === "files") started.resolve();
+    if (payload.phase === "complete") completed.resolve();
+  });
+  try {
+    const stream = buildExportStream({ userId: USER_ID, includeVectors: false });
+    await started.promise;
+    const premature = await Promise.race([completed.promise.then(() => true), Bun.sleep(30).then(() => false)]);
+    expect(premature).toBe(false);
+    const archive = await new Response(stream).arrayBuffer();
+    await completed.promise;
+    expect(unzipSync(new Uint8Array(archive))["files/images/fixture.bin"]).toEqual(bytes);
+  } finally {
+    unsubscribe();
+    env.dataDir = priorDataDir;
+  }
+});
+
+test("large settings retain their sidecar and preserve UTF-8 across chunk boundaries", async () => {
+  const value = JSON.stringify("x".repeat(65_534) + "🌙" + "x".repeat(8 * 1024 * 1024));
+  getDb().query("INSERT INTO settings (key, value, user_id) VALUES ('fixture_setting', ?, ?)").run(value, USER_ID);
+  const archive = await new Response(buildExportStream({ userId: USER_ID, includeVectors: false })).arrayBuffer();
+  const entries = unzipSync(new Uint8Array(archive));
+  const row = strFromU8(entries["database/settings.ndjson"]).trim().split("\n")
+    .map(line => JSON.parse(line)).find(setting => setting.key === "fixture_setting");
+  const valueFile = row?.valueFile;
+  expect(row).toMatchObject({ key: "fixture_setting", value: null, valueFile: expect.stringMatching(/^settings-values\//) });
+  expect(Object.keys(entries).filter(name => name.startsWith("settings-values/"))).toEqual([valueFile]);
+  expect(Buffer.from(entries[valueFile]).equals(Buffer.from(value))).toBe(true);
 });

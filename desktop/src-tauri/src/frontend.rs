@@ -1,5 +1,8 @@
 //! Frontend window — a native WebView loading the local Lumiverse server.
 
+use crate::desktop_surface::{Backend, SurfaceMode};
+use crate::profile::{configure_webview, webview_window_builder};
+
 use std::{
     path::PathBuf,
     sync::{
@@ -9,7 +12,7 @@ use std::{
 };
 use tauri::{
     webview::DownloadEvent, AppHandle, Emitter, LogicalSize, Manager, State, Webview, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+    WebviewWindow, WindowEvent,
 };
 
 /// Emit a native marker after the hidden webview has created its tray icon.
@@ -31,6 +34,7 @@ fn high_refresh_webview_configuration(
     use objc2_web_kit::WKWebViewConfiguration;
 
     const FPS_LIMIT_FEATURE: &str = "PreferPageRenderingUpdatesNear60FPSEnabled";
+    const MULTIPLE_COMMIT_FEATURE: &str = "AllowMultipleCommitLayerTreePending";
 
     let main_thread = MainThreadMarker::new()?;
 
@@ -39,9 +43,15 @@ fn high_refresh_webview_configuration(
     // instead of using the display's refresh rate. Safari overrides WebKit
     // preferences internally, but an embedded WKWebView inherits the default.
     //
-    // Apple does not expose this switch through public WKPreferences API. The
+    // High-refresh page updates can overlap one layer-tree commit with the
+    // previous commit's CoreGraphics flush. During async scrolling that
+    // pipelining can leave tile updates behind the presented scroll position,
+    // blacking out parts of the page, so serialize commits while keeping the
+    // display-rate rendering cadence.
+    //
+    // Apple does not expose either switch through public WKPreferences API. The
     // generic feature API below is declared in WKPreferencesPrivate.h. Keep the
-    // lookup defensive so a future WebKit version that removes or renames the
+    // lookups defensive so a future WebKit version that removes or renames a
     // feature falls back to the stock WKWebView configuration.
     unsafe {
         let configuration = WKWebViewConfiguration::new(main_thread);
@@ -55,13 +65,32 @@ fn high_refresh_webview_configuration(
         let features: objc2::rc::Retained<NSArray<AnyObject>> =
             msg_send![preferences_class, _features];
 
+        let mut fps_limit_configured = false;
+        let mut multiple_commit_configured = false;
         for index in 0..features.count() {
             let feature = features.objectAtIndex(index);
             let key: objc2::rc::Retained<NSString> = msg_send![&*feature, key];
-            if key.to_string() == FPS_LIMIT_FEATURE {
-                let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
-                return Some(configuration);
+            let key = key.to_string();
+            match key.as_str() {
+                FPS_LIMIT_FEATURE => {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                    fps_limit_configured = true;
+                }
+                MULTIPLE_COMMIT_FEATURE => {
+                    let _: () = msg_send![&*preferences, _setEnabled: false, forFeature: &*feature];
+                    multiple_commit_configured = true;
+                }
+                _ => {}
             }
+        }
+
+        if fps_limit_configured {
+            if !multiple_commit_configured {
+                eprintln!(
+                    "WebKit feature {MULTIPLE_COMMIT_FEATURE} was unavailable; leaving the default commit pipelining"
+                );
+            }
+            return Some(configuration);
         }
     }
 
@@ -118,25 +147,81 @@ static NEXT_FRONTEND_POPUP_ID: AtomicU64 = AtomicU64::new(1);
 const CHROMELESS_WIDGET_MIN_SIZE: u32 = 24;
 const CHROMED_WIDGET_MIN_WIDTH: u32 = 160;
 const CHROMED_WIDGET_MIN_HEIGHT: u32 = 100;
-const WIDGET_MAX_WIDTH: u32 = 1200;
-const WIDGET_MAX_HEIGHT: u32 = 900;
+const WIDGET_MAX_WIDTH: u32 = 7680;
+const WIDGET_MAX_HEIGHT: u32 = 4320;
 
-// WebView2 explicitly supports this switch for applications whose foreground
-// work must not be coalesced into background-timer batches. Supplying browser
-// arguments replaces Wry's defaults, so retain its UI/SmartScreen feature
-// exclusions alongside the streaming fix. Every WebView in this process uses
-// the same value because WebView2 requires matching environment options for a
-// shared user-data directory.
-#[cfg(target_os = "windows")]
-const WINDOWS_WEBVIEW_BROWSER_ARGS: &str =
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-timer-throttling";
+fn create_frontend_popup(
+    app: &AppHandle,
+    url: tauri::Url,
+    features: tauri::webview::NewWindowFeatures,
+) -> tauri::webview::NewWindowResponse<tauri::Wry> {
+    // Only an empty placeholder or a web page may become a native popup.
+    if !matches!(url.scheme(), "http" | "https") && url.as_str() != "about:blank" {
+        return tauri::webview::NewWindowResponse::Deny;
+    }
 
-fn configure_webview_runtime<'a, R: tauri::Runtime, M: tauri::Manager<R>>(
-    builder: WebviewWindowBuilder<'a, R, M>,
-) -> WebviewWindowBuilder<'a, R, M> {
-    #[cfg(target_os = "windows")]
-    let builder = builder.additional_browser_args(WINDOWS_WEBVIEW_BROWSER_ARGS);
-    crate::profile::configure_webview(builder)
+    #[cfg(target_os = "macos")]
+    {
+        let Some(main_thread) = objc2::MainThreadMarker::new() else {
+            return tauri::webview::NewWindowResponse::Deny;
+        };
+        // WebKit's child configuration shares the opener's content controller.
+        // Reusing it inherits the opener's non-configurable Tauri metadata and
+        // IPC handler: callbacks then identify as `frontend`, and destroying a
+        // child can remove its opener's IPC handler. Keep WebKit's process pool
+        // and cookie store, but let Tauri install fresh scripts/IPC for this view.
+        unsafe {
+            let configuration = &features.opener().target_configuration;
+            configuration.setUserContentController(&objc2_web_kit::WKUserContentController::new(
+                main_thread,
+            ));
+        }
+    }
+
+    let popup_id = NEXT_FRONTEND_POPUP_ID.fetch_add(1, Ordering::Relaxed);
+    let label = format!("frontend-popup-{popup_id}");
+    let child_app = app.clone();
+    let popup = configure_webview(webview_window_builder(
+        app,
+        &label,
+        // The browser attaches this view to the opener and loads the original
+        // request after Create returns. Loading the target here as well races
+        // that handoff and can repeat one-use OAuth redirects.
+        WebviewUrl::External("about:blank".parse().unwrap()),
+    ))
+    .title("Lumiverse Authorization")
+    .window_features(features)
+    .initialization_script(include_str!("frontend-popup.js"))
+    .on_new_window(move |url, features| create_frontend_popup(&child_app, url, features))
+    .on_document_title_changed(|window, title| {
+        let _ = window.set_title(&title);
+    })
+    .build();
+
+    match popup {
+        Ok(window) => {
+            #[cfg(target_os = "macos")]
+            {
+                // An about:blank reservation may never execute initialization
+                // scripts. Handle its browser close through WKUIDelegate too.
+                if let Err(error) = window.with_webview(|webview| unsafe {
+                    extern "C" {
+                        fn lumiverse_install_popup_close_handler(webview: *mut std::ffi::c_void);
+                    }
+                    lumiverse_install_popup_close_handler(webview.inner());
+                }) {
+                    eprintln!("[desktop-window] could not install popup close handler: {error}");
+                    let _ = window.destroy();
+                    return tauri::webview::NewWindowResponse::Deny;
+                }
+            }
+            tauri::webview::NewWindowResponse::Create { window }
+        }
+        Err(error) => {
+            eprintln!("[desktop-window] could not create frontend popup: {error}");
+            tauri::webview::NewWindowResponse::Deny
+        }
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -186,21 +271,50 @@ fn is_frontend_popup_label(label: &str) -> bool {
     })
 }
 
-/// Destroy the invoking SSO popup without granting remote content generic
+fn close_popup_window<R: tauri::Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        // Let WebKit close the browsing context before WKUIDelegate closes the
+        // native container, so the opener also observes WindowProxy.closed.
+        window.eval("window.close()").or_else(|_| window.destroy())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.destroy()
+    }
+}
+
+/// Close the invoking authorization popup without granting remote content generic
 /// access to other native windows. Browser `window.close()` is not a reliable
 /// lifecycle signal for Rust-created WebviewWindows on every platform.
 #[tauri::command]
 pub fn close_current_sso_popup(window: WebviewWindow) -> Result<(), String> {
     if !is_frontend_popup_label(window.label()) {
-        return Err("Only a Lumiverse sign-in popup may invoke this command".into());
+        return Err("Only a Lumiverse authorization popup may invoke this command".into());
     }
-    window.destroy().map_err(|error| error.to_string())
+    close_popup_window(&window).map_err(|error| error.to_string())
+}
+
+/// Cmd+W belongs to the focused authorization window while one is active.
+/// Hiding the main frontend instead leaves the popup stranded on macOS.
+#[cfg(target_os = "macos")]
+pub fn close_focused_popup<R: tauri::Runtime>(app: &AppHandle<R>) -> bool {
+    let popup = app.webview_windows().into_values().find(|window| {
+        is_frontend_popup_label(window.label()) && window.is_focused().unwrap_or(false)
+    });
+    if let Some(window) = popup {
+        let _ = close_popup_window(&window);
+        return true;
+    }
+    false
 }
 
 #[derive(Default)]
 pub struct FrontendState {
     /// Persisted window bounds: (x, y, width, height) or None for defaults.
     bounds: Mutex<Option<(i32, i32, u32, u32)>>,
+    surface_mode: Mutex<Option<SurfaceMode>>,
+    surface_color: Mutex<Option<[u8; 3]>>,
 }
 
 /// Native window-presence snapshot consumed by the remote frontend. Browser
@@ -251,6 +365,41 @@ pub fn emit_frontend_presence<R: tauri::Runtime>(
     let _ = app.emit_to(FRONTEND_LABEL, "desktop-presence-changed", presence);
 }
 
+/// Native window state consumed by the tray menu. The title bar's close button
+/// hides the frontend to the tray instead of destroying it, so `exists` alone
+/// cannot represent whether the integrated browser is open.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendWindowState {
+    exists: bool,
+    visible: bool,
+    minimized: bool,
+}
+
+impl FrontendWindowState {
+    const CLOSED: Self = Self {
+        exists: false,
+        visible: false,
+        minimized: false,
+    };
+}
+
+fn frontend_window_state_for<R: tauri::Runtime>(app: &AppHandle<R>) -> FrontendWindowState {
+    match app.get_webview_window(FRONTEND_LABEL) {
+        Some(window) => FrontendWindowState {
+            exists: true,
+            visible: window.is_visible().unwrap_or(false),
+            minimized: window.is_minimized().unwrap_or(false),
+        },
+        None => FrontendWindowState::CLOSED,
+    }
+}
+
+fn emit_frontend_window_state<R: tauri::Runtime>(app: &AppHandle<R>) {
+    let state = frontend_window_state_for(app);
+    let _ = app.emit_to("main", "desktop-frontend-window-state", state);
+}
+
 /// A small, local-only cache written by the trusted frontend after it has
 /// resolved its theme. It lets a new remote WebView draw a familiar titlebar
 /// and surface before the full page bundle has loaded.
@@ -267,6 +416,8 @@ pub struct FrontendStartupAppearance {
     native_color: [u8; 3],
     #[serde(default)]
     high_refresh: bool,
+    #[serde(default)]
+    surface_mode: Option<SurfaceMode>,
 }
 
 impl Default for FrontendStartupAppearance {
@@ -281,6 +432,7 @@ impl Default for FrontendStartupAppearance {
             blur_intensity: "balanced".into(),
             native_color: [10, 8, 18],
             high_refresh: false,
+            surface_mode: Some(SurfaceMode::Opaque),
         }
     }
 }
@@ -335,6 +487,87 @@ fn extension_widget_label(widget: &DesktopWidgetDescriptor) -> String {
             (value ^ u64::from(byte)).wrapping_mul(0x100000001b3)
         });
     format!("widget-{hash:016x}")
+}
+
+/// A pop-out is a second frontend instance whose placement IDs never match the
+/// primary frontend's catalog, so its window label identifies its entry.
+fn widget_for_window_label<'a>(
+    widgets: &'a [DesktopWidgetDescriptor],
+    label: &str,
+) -> Option<&'a DesktopWidgetDescriptor> {
+    widgets
+        .iter()
+        .find(|widget| extension_widget_label(widget) == label)
+}
+
+#[cfg(test)]
+mod widget_label_tests {
+    use super::{extension_widget_label, widget_for_window_label, DesktopWidgetDescriptor};
+    #[test]
+    fn finds_only_the_calling_widget_window() {
+        let widgets = ["a", "b"].map(|id| DesktopWidgetDescriptor {
+            id: format!("spindle:demo:float:{id}"),
+            extension_id: "demo".into(),
+            index: 0,
+            title: "Demo".into(),
+            width: 320,
+            height: 240,
+            chromeless: false,
+        });
+        let label = extension_widget_label(&widgets[1]);
+        let found = widget_for_window_label(&widgets, &label).map(|widget| widget.id.as_str());
+        assert_eq!(found, Some("spindle:demo:float:b"));
+        assert!(widget_for_window_label(&widgets, "main").is_none());
+    }
+
+    #[test]
+    fn widget_capabilities_allow_return_without_catalog_or_tray_access() {
+        use tauri::ipc::Origin;
+        use tauri::utils::{acl::resolved::Resolved, platform::Target};
+
+        // Use Tauri's generated manifests and resolver so permissions are checked
+        // with the same window/origin matching as an actual IPC request.
+        for platform in [Target::MacOS, Target::Windows, Target::Linux] {
+            let manifests =
+                serde_json::from_str(include_str!("../gen/schemas/acl-manifests.json")).unwrap();
+            let capabilities =
+                serde_json::from_str(include_str!("../gen/schemas/capabilities.json")).unwrap();
+            let resolved = Resolved::resolve(&manifests, capabilities, platform).unwrap();
+            let authority = tauri::runtime_authority!(manifests, resolved);
+            for url in [
+                "http://127.0.0.1:7860/widget.html",
+                "https://example.com/widget.html",
+            ] {
+                let origin = Origin::Remote {
+                    url: url.parse().unwrap(),
+                };
+                for command in ["return_extension_widget", "sync_desktop_widget_size"] {
+                    assert!(
+                        authority
+                            .resolve_access(command, "widget-1234", "widget-1234", &origin)
+                            .is_some(),
+                        "{command} is blocked on {platform:?}"
+                    );
+                    assert!(authority
+                        .resolve_access(command, "unrelated", "unrelated", &origin)
+                        .is_none());
+                }
+                for command in [
+                    "set_desktop_widget_catalog",
+                    "resize_extension_widget",
+                    "return_extension_widget_from_tray",
+                    "show_extension_widget",
+                ] {
+                    assert!(
+                        authority
+                            .resolve_access(command, "widget-1234", "widget-1234", &origin)
+                            .is_none(),
+                        "{command} must remain unavailable to widgets"
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn valid_widget_descriptor(widget: &DesktopWidgetDescriptor) -> bool {
@@ -421,6 +654,7 @@ fn frontend_startup_shell_script(
         "square" => 0,
         _ => FRONTEND_CORNER_RADIUS,
     };
+    let native_corners = cfg!(target_os = "macos");
     format!(
         r#"(() => {{
   // WKWebView popup configurations inherit the opener's user scripts. Keep
@@ -436,6 +670,34 @@ fn frontend_startup_shell_script(
   set('--lumiverse-startup-text-muted', snapshot.textMuted);
   set('--lumiverse-startup-primary', snapshot.primary);
   root.setAttribute('data-tauri-desktop', '');
+  if (snapshot.surfaceMode) root.setAttribute('data-desktop-surface', snapshot.surfaceMode);
+  if ({native_corners}) root.setAttribute('data-desktop-native-corners', '');
+  if (snapshot.surfaceMode === 'opaque') {{
+    const rgb = snapshot.nativeColor || [10, 8, 18];
+    const color = `rgb(${{rgb.join(',')}})`;
+    set('--lumiverse-native-background', color);
+    set('--lumiverse-startup-background', color);
+    const surfaceStyle = document.createElement('style');
+    surfaceStyle.id = 'lumiverse-native-surface';
+    surfaceStyle.textContent = `
+      html[data-desktop-surface="opaque"] {{
+        background: var(--lumiverse-native-background) !important;
+        --desktop-window-corner-radius: 0px !important;
+        border-radius: 0 !important;
+      }}
+      html[data-desktop-surface="opaque"] body {{
+        background: var(--lumiverse-native-background);
+      }}
+      /* Older frontends use the app root itself as the wallpaper surface. */
+      html[data-desktop-surface="opaque"] [data-app-frame],
+      html[data-desktop-surface="opaque"] [data-app-root]:not([data-app-frame] *) {{
+        background-color: var(--lumiverse-native-background) !important;
+        border-radius: 0 !important;
+        clip-path: none !important;
+      }}
+    `;
+    (document.head || root).appendChild(surfaceStyle);
+  }}
   if ('{windows_corners}') root.setAttribute('data-desktop-windows-corners', '{windows_corners}');
   root.setAttribute('data-lumiverse-startup-shell', '');
 
@@ -578,6 +840,9 @@ fn persist_bounds<R: tauri::Runtime>(
     state: &FrontendState,
     window: &tauri::WebviewWindow<R>,
 ) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
     if let (Ok(pos), Ok(size)) = (window.inner_position(), window.inner_size()) {
         let bounds = (pos.x, pos.y, size.width, size.height);
         *state.bounds.lock().unwrap() = Some(bounds);
@@ -587,7 +852,7 @@ fn persist_bounds<R: tauri::Runtime>(
 
 /// Give the visible frontend its normal task-switcher presence, without
 /// making the always-running tray host appear as a separate desktop app.
-pub fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
+fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
     app: &AppHandle<R>,
     window: &tauri::WebviewWindow<R>,
     visible: bool,
@@ -603,6 +868,23 @@ pub fn set_frontend_task_switcher_visible<R: tauri::Runtime>(
         .map_err(|error| error.to_string())
 }
 
+fn reveal_frontend_window<R: tauri::Runtime>(
+    app: &AppHandle<R>,
+    window: &WebviewWindow<R>,
+) -> Result<(), String> {
+    set_frontend_task_switcher_visible(app, window, true)?;
+    #[cfg(target_os = "macos")]
+    app.show().map_err(|error| error.to_string())?;
+    if window.is_minimized().map_err(|error| error.to_string())? {
+        window.unminimize().map_err(|error| error.to_string())?;
+    }
+    window.show().map_err(|error| error.to_string())?;
+    window.set_focus().map_err(|error| error.to_string())?;
+    emit_frontend_presence(app, window);
+    emit_frontend_window_state(app);
+    Ok(())
+}
+
 pub fn hide_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(FRONTEND_LABEL) {
         let state = app.state::<FrontendState>();
@@ -610,6 +892,7 @@ pub fn hide_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) {
         let _ = window.hide();
         let _ = set_frontend_task_switcher_visible(app, &window, false);
         emit_frontend_presence(app, &window);
+        emit_frontend_window_state(app);
     }
 }
 
@@ -661,7 +944,9 @@ pub fn show_frontend(
             .set_shadow(rounded_windows)
             .map_err(|e| e.to_string())?;
         #[cfg(target_os = "macos")]
-        enforce_frontend_content_corner_radius(&window)?;
+        if *state.surface_mode.lock().unwrap() != Some(SurfaceMode::Opaque) {
+            enforce_frontend_content_corner_radius(&window)?;
+        }
         let target_changed = window
             .url()
             .map(|current| {
@@ -673,31 +958,19 @@ pub fn show_frontend(
         if target_changed {
             window.navigate(url).map_err(|e| e.to_string())?;
         }
-        set_frontend_task_switcher_visible(&app, &window, true)?;
-        #[cfg(target_os = "macos")]
-        app.show().map_err(|e| e.to_string())?;
-        window.show().map_err(|e| e.to_string())?;
-        window.set_focus().map_err(|e| e.to_string())?;
-        emit_frontend_presence(&app, &window);
-        return Ok(());
+        return reveal_frontend_window(&app, &window);
     }
 
-    let startup_appearance = load_frontend_startup_appearance(&app);
-    let opaque_window = crate::linux_runtime::opaque();
-    // GTK must leave the native surface clear beneath the page's rounded
-    // corners, even when the theme does not use blur. An opaque fill here
-    // exposes a rectangle behind the CSS clip; Tao 0.35.3 also clamps its
-    // unnormalized RGB channels to white in the transparent draw path.
-    let native_background =
-        if !opaque_window && (cfg!(target_os = "linux") || startup_appearance.blur) {
-            tauri::webview::Color(0, 0, 0, 0)
-        } else {
-            let [red, green, blue] = startup_appearance.native_color;
-            tauri::webview::Color(red, green, blue, 255)
-        };
+    let mut startup_appearance = load_frontend_startup_appearance(&app);
+    let surface_mode = resolved_surface_mode(startup_appearance.surface_mode);
+    // The page receives the actual creation-time mode, including a Linux
+    // compatibility override or a debug-only profiling override.
+    startup_appearance.surface_mode = Some(surface_mode);
+    let webview_background =
+        surface_mode.webview_background(Backend::current(), startup_appearance.native_color);
     let popup_app = app.clone();
     let frontend_origin = url.origin().ascii_serialization();
-    let mut builder = WebviewWindowBuilder::new(&app, FRONTEND_LABEL, WebviewUrl::External(url))
+    let mut builder = webview_window_builder(&app, FRONTEND_LABEL, WebviewUrl::External(url))
         .title(FRONTEND_TITLE)
         .disable_drag_drop_handler()
         .inner_size(DEFAULT_WIDTH as f64, DEFAULT_HEIGHT as f64)
@@ -713,12 +986,8 @@ pub fn show_frontend(
         // The tray host starts without a Dock/taskbar entry. Enable the
         // frontend's entry immediately before its first show below.
         .skip_taskbar(true)
-        // The frontend owns its own surface color. Keeping the native window
-        // and WebView transparent lets a theme opt into a translucent body.
-        // Opaque themes remain visually identical because their CSS body/app
-        // surfaces cover the transparent host.
-        .transparent(!opaque_window)
-        .background_color(native_background)
+        // Surface opacity is a creation-time contract on all three backends.
+        .transparent(surface_mode == SurfaceMode::Translucent)
         // Install a lightweight titlebar/surface before the remote frontend's
         // bundle executes. It removes itself as soon as the app root mounts.
         .initialization_script(frontend_startup_shell_script(
@@ -734,35 +1003,12 @@ pub fn show_frontend(
         // main frontend. Reuse the opener's WebView configuration/environment;
         // that keeps cookies and window.opener available for the completion
         // page's authenticated handoff on macOS, Windows, and Linux.
-        .on_new_window(move |popup_url, features| {
-            if !matches!(popup_url.scheme(), "about" | "http" | "https") {
-                return tauri::webview::NewWindowResponse::Deny;
-            }
-
-            let popup_id = NEXT_FRONTEND_POPUP_ID.fetch_add(1, Ordering::Relaxed);
-            let label = format!("frontend-popup-{popup_id}");
-            let popup = configure_webview_runtime(WebviewWindowBuilder::new(
-                &popup_app,
-                &label,
-                WebviewUrl::External(popup_url),
-            ))
-            .title("Lumiverse Sign-In")
-            .window_features(features)
-            .on_document_title_changed(|window, title| {
-                let _ = window.set_title(&title);
-            })
-            .build();
-
-            match popup {
-                Ok(window) => tauri::webview::NewWindowResponse::Create { window },
-                Err(error) => {
-                    eprintln!("[desktop-window] could not create frontend popup: {error}");
-                    tauri::webview::NewWindowResponse::Deny
-                }
-            }
-        })
+        .on_new_window(move |url, features| create_frontend_popup(&popup_app, url, features))
         .visible(false);
-    builder = configure_webview_runtime(builder);
+    if let Some([red, green, blue, alpha]) = webview_background {
+        builder = builder.background_color(tauri::webview::Color(red, green, blue, alpha));
+    }
+    builder = configure_webview(builder);
 
     // Quality mode opts into the high-refresh WebView configuration where
     // macOS supports it. Balanced and efficiency retain WebKit's stock policy.
@@ -792,6 +1038,31 @@ pub fn show_frontend(
     }
 
     let window = builder.build().map_err(|e| e.to_string())?;
+    *state.surface_mode.lock().unwrap() = Some(surface_mode);
+    *state.surface_color.lock().unwrap() = None;
+    if surface_mode == SurfaceMode::Opaque {
+        update_opaque_surface(&window, &state, startup_appearance.native_color)?;
+    }
+    eprintln!("[desktop-surface] created {surface_mode:?} frontend");
+    #[cfg(all(debug_assertions, target_os = "macos"))]
+    if std::env::var_os("LUMIVERSE_NATIVE_SURFACE").is_some() {
+        window
+            .with_webview(|webview| unsafe {
+                use objc2::{msg_send, runtime::AnyObject};
+                use objc2_foundation::ns_string;
+                let ns_window = &*webview.ns_window().cast::<AnyObject>();
+                let wk_view = &*webview.inner().cast::<AnyObject>();
+                let opaque: bool = msg_send![ns_window, isOpaque];
+                let draws: objc2::rc::Retained<AnyObject> =
+                    msg_send![wk_view, valueForKey: ns_string!("drawsBackground")];
+                let draws: bool = msg_send![&*draws, boolValue];
+                eprintln!(
+                    "[desktop-surface] AppKit opaque={opaque}, WebKit drawsBackground={draws}"
+                );
+            })
+            .map_err(|error| error.to_string())?;
+    }
+
     #[cfg(target_os = "linux")]
     crate::webview_media::configure_frontend_microphone(&window)?;
     // Applying this again after construction keeps a hot-reloaded frontend
@@ -803,14 +1074,16 @@ pub fn show_frontend(
         .set_shadow(rounded_windows)
         .map_err(|e| e.to_string())?;
     #[cfg(target_os = "macos")]
-    enforce_frontend_content_corner_radius(&window)?;
+    if surface_mode == SurfaceMode::Translucent {
+        enforce_frontend_content_corner_radius(&window)?;
+    }
     // A newly-created hidden GTK window does not have a wl_surface yet. Apply
     // the Wayland effect after `show` below; the other platforms can install
     // their native material before the first visible frame.
     #[cfg(not(target_os = "linux"))]
     apply_frontend_native_appearance(
         &window,
-        startup_appearance.blur,
+        surface_mode.allows_blur(startup_appearance.blur),
         startup_appearance.dark,
         &startup_appearance.blur_intensity,
     )?;
@@ -828,6 +1101,7 @@ pub fn show_frontend(
             // a resize event on the desktop runtimes, so re-query all native
             // flags after either transition instead of guessing from web APIs.
             WindowEvent::Focused(_) => {
+                crate::keybindings::frontend_focus_changed(&close_app);
                 emit_frontend_presence(&close_app, &close_window);
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -843,6 +1117,7 @@ pub fn show_frontend(
             }
             WindowEvent::Destroyed => {
                 crate::system_audio::frontend_gone(&close_app);
+                crate::keybindings::frontend_gone(&close_app);
                 #[cfg(target_os = "linux")]
                 if let Err(error) =
                     crate::wayland_background_effect::clear_background_effects(&close_window)
@@ -851,13 +1126,20 @@ pub fn show_frontend(
                         "[desktop-appearance] failed to clear Wayland background effect: {error}"
                     );
                 }
+                let _ = close_app.emit_to(
+                    "main",
+                    "desktop-frontend-window-state",
+                    FrontendWindowState::CLOSED,
+                );
             }
             _ => {}
         }
     });
     // `tauri dev` runs a debug build, where the inspector is available.
     #[cfg(debug_assertions)]
-    window.open_devtools();
+    if std::env::var_os("LUMIVERSE_PERF_NO_INSPECTOR").is_none() {
+        window.open_devtools();
+    }
     set_frontend_task_switcher_visible(&app, &window, true)?;
     // On macOS `show` unhides the NSApplication. Calling it before focusing
     // ensures the active app (and therefore the menu bar) becomes Lumiverse.
@@ -867,12 +1149,13 @@ pub fn show_frontend(
     #[cfg(target_os = "linux")]
     apply_frontend_native_appearance(
         &window,
-        startup_appearance.blur,
+        surface_mode.allows_blur(startup_appearance.blur),
         startup_appearance.dark,
         &startup_appearance.blur_intensity,
     )?;
     window.set_focus().map_err(|e| e.to_string())?;
     emit_frontend_presence(&app, &window);
+    emit_frontend_window_state(&app);
     Ok(())
 }
 
@@ -909,6 +1192,7 @@ pub fn close_frontend(
         }
     }
 
+    emit_frontend_window_state(&app);
     app.emit_to(
         "main",
         "desktop-widget-catalog",
@@ -926,21 +1210,20 @@ pub fn close_frontend(
     }
 }
 
-/// Reload the current frontend URL, bringing a hidden frontend back first.
+/// Reload the current frontend URL and bring its window forward.
 /// This preserves the user's route (and its query/hash) while reconnecting to
 /// a restarted server or refreshing frontend assets.
 #[tauri::command]
 pub fn reload_frontend(app: AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window(FRONTEND_LABEL)
-        .ok_or("Frontend is not open")?;
-    set_frontend_task_switcher_visible(&app, &window, true)?;
-    #[cfg(target_os = "macos")]
-    app.show().map_err(|e| e.to_string())?;
-    window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())?;
-    emit_frontend_presence(&app, &window);
-    window.reload().map_err(|e| e.to_string())
+    reload_frontend_window(&app)
+}
+
+pub fn reload_frontend_window<R: tauri::Runtime>(app: &AppHandle<R>) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window(FRONTEND_LABEL) {
+        window.reload().map_err(|error| error.to_string())?;
+        reveal_frontend_window(app, &window)?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -973,8 +1256,8 @@ pub fn frontend_presence(app: AppHandle) -> Option<FrontendPresence> {
 }
 
 #[tauri::command]
-pub fn frontend_exists(app: AppHandle) -> bool {
-    app.get_webview_window(FRONTEND_LABEL).is_some()
+pub fn frontend_window_state(app: AppHandle) -> FrontendWindowState {
+    frontend_window_state_for(&app)
 }
 
 /// The frontend owns the live Spindle placement registry. It publishes only
@@ -1043,15 +1326,16 @@ pub fn sync_desktop_widget_size(
     width: u32,
     height: u32,
 ) -> Result<(), String> {
+    // `widget_id` is local to the pop-out's frontend instance; see
+    // `widget_for_window_label`. Matching on the label also limits a widget
+    // window to resizing itself.
+    let _ = widget_id;
     let updated = {
         let mut widgets = state.widgets.lock().unwrap();
         let widget = widgets
             .iter_mut()
-            .find(|entry| entry.id == widget_id)
+            .find(|entry| extension_widget_label(entry) == window.label())
             .ok_or("That floating widget is no longer registered")?;
-        if window.label() != extension_widget_label(widget) {
-            return Err("A widget window may only resize itself".into());
-        }
         if !valid_widget_size(widget.chromeless, width, height) {
             return Err("Invalid floating-widget size".into());
         }
@@ -1059,7 +1343,7 @@ pub fn sync_desktop_widget_size(
         widget.height = height;
         widget.clone()
     };
-    app.emit_to("main", "desktop-widget-size", updated)
+    app.emit_to(FRONTEND_LABEL, "desktop-widget-size", updated)
         .map_err(|error| error.to_string())
 }
 
@@ -1165,7 +1449,7 @@ pub fn show_extension_widget(
             .map_err(|error| error.to_string())?;
         window.show().map_err(|error| error.to_string())?;
     } else {
-        let builder = configure_webview_runtime(WebviewWindowBuilder::new(
+        let builder = configure_webview(webview_window_builder(
             &app,
             &label,
             WebviewUrl::External(url),
@@ -1239,16 +1523,11 @@ pub fn return_extension_widget(
     state: State<'_, DesktopWidgetCatalogState>,
     widget_id: String,
 ) -> Result<(), String> {
-    let widget = state
-        .widgets
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|entry| entry.id == widget_id)
-        .cloned()
-        .ok_or("That floating widget is no longer registered")?;
-    if window.label() != extension_widget_label(&widget) {
-        return Err("A widget window may only return itself to the page".into());
+    // `widget_id` is local to the pop-out's frontend instance; see
+    // `widget_for_window_label`.
+    let _ = widget_id;
+    if widget_for_window_label(&state.widgets.lock().unwrap(), window.label()).is_none() {
+        return Err("That floating widget is no longer registered".into());
     }
     window.close().map_err(|error| error.to_string())
 }
@@ -1277,6 +1556,53 @@ pub fn return_extension_widget_from_tray(
     emit_widget_popout_state(&app, widget.id, false)
 }
 
+fn resolved_surface_mode(requested: Option<SurfaceMode>) -> SurfaceMode {
+    #[cfg(debug_assertions)]
+    let debug_override = match std::env::var("LUMIVERSE_NATIVE_SURFACE").as_deref() {
+        Ok("opaque") => Some(SurfaceMode::Opaque),
+        Ok("translucent") => Some(SurfaceMode::Translucent),
+        _ => None,
+    };
+    #[cfg(not(debug_assertions))]
+    let debug_override = None;
+    SurfaceMode::resolve(requested, crate::linux_runtime::opaque(), debug_override)
+}
+
+fn update_opaque_surface(
+    window: &WebviewWindow,
+    state: &FrontendState,
+    color: [u8; 3],
+) -> Result<(), String> {
+    if *state.surface_color.lock().unwrap() == Some(color) {
+        return Ok(());
+    }
+    let [red, green, blue] = color;
+    let background = Some(tauri::webview::Color(red, green, blue, 255));
+    // The combined WebviewWindow setter would turn off WK drawsBackground.
+    // Window-only preserves it. WebView2/GTK accept a fully opaque WebView color.
+    #[cfg(target_os = "macos")]
+    AsRef::<Webview>::as_ref(window)
+        .window()
+        .set_background_color(background)
+        .map_err(|error| error.to_string())?;
+    #[cfg(not(target_os = "macos"))]
+    window
+        .set_background_color(background)
+        .map_err(|error| error.to_string())?;
+    window.eval(&format!(
+        "document.documentElement.style.setProperty('--lumiverse-native-background', 'rgb({red}, {green}, {blue})')"
+    )).map_err(|error| error.to_string())?;
+    *state.surface_color.lock().unwrap() = Some(color);
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FrontendSurfaceStatus {
+    surface_mode: SurfaceMode,
+    restart_required: bool,
+}
+
 /// Apply the native material behind an opt-in translucent frontend theme.
 /// The document provides the color/tint itself, while the native effect
 /// supplies the platform blur. This is shared by the launch snapshot and the
@@ -1288,7 +1614,7 @@ fn supports_windows_rounded_corners(build: u32) -> bool {
 
 #[cfg(any(target_os = "windows", test))]
 fn supports_windows_system_backdrop(build: u32) -> bool {
-    // This is the same cutoff used by window-vibrancy 0.6 before it selects
+    // This is the same cutoff used by window-vibrancy 0.8 before it selects
     // DWMWA_SYSTEMBACKDROP_TYPE instead of SetWindowCompositionAttribute.
     build >= 22_523
 }
@@ -1307,9 +1633,9 @@ fn apply_frontend_native_appearance(
 
         // The semantic macOS material follows the system appearance itself.
         let _ = dark;
-        // Tauri 2.11 does not clear macOS vibrancy when `set_effects(None)` is
-        // called. Manage the tagged NSVisualEffectView directly so blur can be
-        // disabled while retaining a translucent document tint.
+        // Manage the tagged NSVisualEffectView directly so blur can be cleared
+        // or updated with explicit error reporting while retaining a
+        // translucent document tint.
         let material = blur.then(|| match blur_intensity {
             "subtle" => NSVisualEffectMaterial::WindowBackground,
             "strong" => NSVisualEffectMaterial::HudWindow,
@@ -1397,7 +1723,8 @@ pub fn configure_frontend_appearance(
     blur: bool,
     dark: bool,
     blur_intensity: Option<String>,
-) -> Result<(), String> {
+    surface_mode: Option<SurfaceMode>,
+) -> Result<FrontendSurfaceStatus, String> {
     #[cfg(debug_assertions)]
     eprintln!(
         "[desktop-appearance] native-effect request: blur={blur}, dark={dark}, intensity={blur_intensity:?}"
@@ -1406,12 +1733,22 @@ pub fn configure_frontend_appearance(
     let window = app
         .get_webview_window(FRONTEND_LABEL)
         .ok_or("Frontend is not open")?;
+    let state = app.state::<FrontendState>();
+    let actual = state
+        .surface_mode
+        .lock()
+        .unwrap()
+        .unwrap_or(SurfaceMode::Translucent);
     apply_frontend_native_appearance(
         &window,
-        blur,
+        actual.allows_blur(blur),
         dark,
         blur_intensity.as_deref().unwrap_or("balanced"),
-    )
+    )?;
+    Ok(FrontendSurfaceStatus {
+        surface_mode: actual,
+        restart_required: resolved_surface_mode(surface_mode) != actual,
+    })
 }
 
 /// Persist the last resolved page surface and titlebar palette. It is limited
@@ -1425,7 +1762,15 @@ pub fn cache_frontend_startup_appearance(
     if !valid_startup_appearance(&appearance) {
         return Err("Invalid frontend startup appearance".into());
     }
-    save_frontend_startup_appearance(&app, &appearance)
+    save_frontend_startup_appearance(&app, &appearance)?;
+    let state = app.state::<FrontendState>();
+    let opaque = *state.surface_mode.lock().unwrap() == Some(SurfaceMode::Opaque);
+    if opaque {
+        if let Some(window) = app.get_webview_window(FRONTEND_LABEL) {
+            update_opaque_surface(&window, &state, appearance.native_color)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1435,8 +1780,23 @@ mod tests {
     use super::{
         download_file_name, frontend_startup_shell_script, is_frontend_popup_label,
         supports_windows_rounded_corners, supports_windows_system_backdrop, valid_widget_size,
-        FrontendStartupAppearance,
+        FrontendStartupAppearance, WIDGET_MAX_HEIGHT, WIDGET_MAX_WIDTH,
     };
+
+    #[test]
+    fn old_startup_caches_preserve_translucency_and_new_caches_roundtrip_the_mode() {
+        let mut cache = serde_json::to_value(FrontendStartupAppearance::default()).unwrap();
+        cache.as_object_mut().unwrap().remove("surfaceMode");
+        let old: FrontendStartupAppearance = serde_json::from_value(cache).unwrap();
+        assert_eq!(old.surface_mode, None);
+        let new = FrontendStartupAppearance::default();
+        let new: FrontendStartupAppearance =
+            serde_json::from_slice(&serde_json::to_vec(&new).unwrap()).unwrap();
+        assert_eq!(
+            new.surface_mode,
+            Some(crate::desktop_surface::SurfaceMode::Opaque)
+        );
+    }
 
     #[test]
     fn rounds_only_supported_windows_frames() {
@@ -1488,6 +1848,18 @@ mod tests {
         assert!(valid_widget_size(false, 160, 100));
         assert!(!valid_widget_size(true, 23, 48));
     }
+
+    #[test]
+    fn widgets_can_grow_to_large_display_sizes() {
+        assert!(valid_widget_size(false, 1720, 1362));
+        assert!(valid_widget_size(
+            false,
+            WIDGET_MAX_WIDTH,
+            WIDGET_MAX_HEIGHT
+        ));
+        assert!(!valid_widget_size(false, WIDGET_MAX_WIDTH + 1, 100));
+        assert!(!valid_widget_size(true, 48, WIDGET_MAX_HEIGHT + 1));
+    }
 }
 
 /// Show the small native settings window used to configure a cloud frontend.
@@ -1512,7 +1884,7 @@ pub fn show_frontend_url_settings(app: AppHandle) -> Result<(), String> {
             connection_dialog_size(work.size.width, work.size.height, monitor.scale_factor())
         })
         .unwrap_or((620.0, 680.0, 320.0, 240.0));
-    let mut builder = configure_webview_runtime(WebviewWindowBuilder::new(
+    let mut builder = configure_webview(webview_window_builder(
         &app,
         LABEL,
         WebviewUrl::App("custom-url.html".into()),

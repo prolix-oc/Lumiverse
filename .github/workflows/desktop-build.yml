@@ -38,6 +38,8 @@ on:
       - "scripts/runner/**"
       - "scripts/windows-msvc.ts"
       - "scripts/windows-msvc.test.ts"
+      - "scripts/windows-native-pipe-host*"
+      - "scripts/smoke-test-server.ts"
       - "src/main.ts"
       - "src/services/operator.service.ts"
       - "src/services/runner-channel.ts"
@@ -129,9 +131,12 @@ jobs:
         if: matrix.target == 'x86_64-pc-windows-msvc'
         run: >-
           bun test
+          src/runtime/bundle-backend.test.ts
+          src/runtime/bundle-desktop.test.ts
           src/services/runner-control-transport.test.ts
           scripts/runner/server-manager.test.ts
           scripts/windows-msvc.test.ts
+          scripts/windows-native-pipe-host.test.ts
           scripts/tauri-finalized.test.ts
           desktop/src-tauri/permissions.test.ts
 
@@ -162,6 +167,10 @@ jobs:
         working-directory: desktop
         run: bun install --frozen-lockfile
 
+      - name: Test shared native surface policy
+        run: >-
+          cargo test --locked --lib --manifest-path desktop/src-tauri/Cargo.toml desktop_surface::
+
       - name: Test Windows native capture and WebView lifecycle
         if: matrix.target == 'x86_64-pc-windows-msvc'
         working-directory: desktop
@@ -170,6 +179,18 @@ jobs:
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml capture::
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml system_audio::
           cargo test --locked --lib --manifest-path src-tauri/Cargo.toml webview_visibility::
+
+      - name: Test Windows first-run setup window
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        timeout-minutes: 5
+        working-directory: desktop
+        env:
+          # Embed the built setup page instead of navigating to the dev server.
+          TAURI_CONFIG: '{"build":{"devUrl":null}}'
+        run: >-
+          cargo test --locked --lib --manifest-path src-tauri/Cargo.toml
+          bundled_server::tests::first_run_setup_keeps_windows_event_loop_responsive
+          -- --ignored --exact --nocapture --test-threads=1
 
       - name: Test Linux system audio boundaries
         if: matrix.target == 'x86_64-unknown-linux-gnu'

@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { networkInterfaces, hostname as osHostname } from "node:os";
 import { promises as dnsPromises } from "node:dns";
 import { env } from "../env";
@@ -405,10 +406,10 @@ async function reverseLookup(ip: string, timeoutMs: number): Promise<string[]> {
 
 async function tailscaleSuggestion(timeoutMs: number): Promise<string | null> {
   try {
-    const proc = Bun.spawn(["tailscale", "status", "--json"], {
+    const proc = subprocessSupervisor.track(Bun.spawn(["tailscale", "status", "--json"], {
       stdout: "pipe",
       stderr: "ignore",
-    });
+    }), "tailscale-probe");
     const timeoutHandle = setTimeout(() => {
       try { proc.kill(); } catch { /* already exited */ }
     }, timeoutMs);

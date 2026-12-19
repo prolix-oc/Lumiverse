@@ -1,5 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { Hono } from "hono";
+import { env } from "../env";
 import {
+  getClientIp,
   ipMatchesRule,
   parseCidrRule,
   parseIp,
@@ -37,6 +40,7 @@ describe("parseIp", () => {
     expect(parseIp(":::")).toBeNull();
     expect(parseIp("1::2::3")).toBeNull();
     expect(parseIp("12345::")).toBeNull();
+    expect(parseIp("1::2:3:4:5:6:7:8")).toBeNull();
     expect(parseIp("1:2:3:4:5:6:7")).toBeNull();
   });
 });
@@ -117,5 +121,65 @@ describe("selectForwardedClientIp", () => {
 
   test("empty chain yields null", () => {
     expect(selectForwardedClientIp([], () => false)).toBeNull();
+  });
+});
+
+describe("getClientIp", () => {
+  const app = new Hono();
+  app.get("/", (c) => c.text(getClientIp(c)));
+
+  const originalTrustedProxies = env.trustedProxies;
+  const proxyAddress = "10.0.0.2";
+
+  beforeEach(() => {
+    env.trustedProxies = [proxyAddress, "10.0.1.0/24"];
+  });
+
+  afterEach(() => {
+    env.trustedProxies = originalTrustedProxies;
+  });
+
+  async function clientIp(address: string, headers?: Record<string, string>): Promise<string> {
+    const server = { requestIP: () => ({ address, family: "IPv4", port: 12345 }) };
+    const response = await app.request("/", { headers }, server);
+    return response.text();
+  }
+
+  test("reads X-Forwarded-For and walks past configured proxy hops", async () => {
+    expect(await clientIp(proxyAddress, {
+      "X-Forwarded-For": "198.51.100.12, 10.0.1.5",
+    })).toBe("198.51.100.12");
+  });
+
+  test("uses X-Forwarded-For if Forwarded has no valid client address", async () => {
+    expect(await clientIp(proxyAddress, {
+      Forwarded: "for=999.0.0.1;proto=https",
+      "X-Forwarded-For": "198.51.100.12",
+    })).toBe("198.51.100.12");
+  });
+
+  test("prefers a valid Forwarded chain", async () => {
+    expect(await clientIp(proxyAddress, {
+      Forwarded: 'for="[2001:db8::12]:443";proto=https',
+      "X-Forwarded-For": "10.0.1.5",
+    })).toBe("2001:db8::12");
+  });
+
+  test("uses X-Real-IP or the peer address when neither chain has an address", async () => {
+    expect(await clientIp(proxyAddress, { "X-Real-IP": "198.51.100.12" })).toBe("198.51.100.12");
+    expect(await clientIp(proxyAddress)).toBe(proxyAddress);
+  });
+
+  test("uses the direct peer when it is outside the configured proxy list", async () => {
+    expect(await clientIp("10.0.2.5", {
+      "X-Forwarded-For": "198.51.100.12",
+    })).toBe("10.0.2.5");
+  });
+
+  test("uses the direct peer when no proxies are configured", async () => {
+    env.trustedProxies = [];
+    expect(await clientIp(proxyAddress, {
+      Forwarded: "for=198.51.100.12",
+    })).toBe(proxyAddress);
   });
 });

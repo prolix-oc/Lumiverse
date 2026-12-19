@@ -485,6 +485,8 @@ mock.module('@/lib/regex/pipeline', () => ({
 }))
 mock.module('@/api/macros', () => ({ resolveMacrosBatch: async ({ templates }: { templates: Record<string, string> }) => ({ resolved: templates }) }))
 mock.module('@/lib/spindle/display-resolver-registry', () => ({
+  getDisplayResolverKey: () => 'property-stream-resolver',
+  subscribeDisplayFormatting: () => () => {},
   isDisplayChatOwned: () => true,
   getDisplayResolverForChat: () => ({
     resolveBody: async ({ content }: { content: string }) => ({ content, cacheable: true }),

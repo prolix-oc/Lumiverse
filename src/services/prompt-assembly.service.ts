@@ -1,3 +1,11 @@
+import { readGenerationVariableSeed } from "../db/swipe-variable-state";
+import { CHAT_HISTORY_KEY, isChatHistoryMessage } from "../llm/chat-history";
+import { omitDisabledPenalties } from "../llm/generation-parameters";
+import { openRouterHistoryReasoning } from "../llm/providers/openrouter-continuation";
+import { isGeminiHelium, supportsGeminiXhigh } from "../shared/gemini-model";
+import { zaiRequiresThinking } from "../shared/zai-model";
+import { uuidv4 } from "../utils/uuid";
+import { withVariableValues } from "../utils/variable-checkpoint";
 import {
   getTextContent,
   type LlmMessage,
@@ -78,10 +86,17 @@ import {
   normalizeWorldInfoSettings,
 } from "./world-info-activation.service";
 import { orderWorldInfoForOutput } from "./world-info-output-order";
+import { resolveChatGenerationConnection } from "./generation/connection-resolution";
+import { getMessageRole } from "../utils/message-role";
 import {
   worldInfoInterceptorChain,
   type WorldInfoInterceptorPlacementDTO,
+  type WorldInfoRuntimePlacementDTO,
 } from "../spindle/world-info-interceptor";
+import {
+  resolvePresetSourceOwner,
+  type PresetPromptOwner,
+} from "../spindle/macro-interceptor";
 import { buildWorldInfoCaptureMap } from "../spindle/world-info-capture";
 import {
   getSourceMessageMetadata,
@@ -111,7 +126,7 @@ import {
 import * as charactersSvc from "./characters.service";
 import * as personasSvc from "./personas.service";
 import * as globalAddonsSvc from "./global-addons.service";
-import { applyPersonaAddonStates } from "./persona-addon-states";
+import { applyPersonaAddonStates, getChatPersonaAddonStates } from "./persona-addon-states";
 import * as connectionsSvc from "./connections.service";
 import * as presetsSvc from "./presets.service";
 import * as worldBooksSvc from "./world-books.service";
@@ -132,13 +147,15 @@ import * as audioSvc from "./audio.service";
 import * as presetProfilesSvc from "./preset-profiles.service";
 import * as councilProfilesSvc from "./council/council-profiles.service";
 import { readCachedChatMemory } from "./chat-memory-cache.service";
+import { capturePresetHistory, type PresetHistorySnapshot } from "../types/preset-history";
 import { deduplicateWorldInfoEntries } from "./world-info-dedup.service";
 import * as memoryCortex from "./memory-cortex";
 import { buildEmotionalContext } from "./memory-cortex";
-import {
-  canUseCortexWorker,
-  warmCortexInWorker,
-} from "./cortex-warm-worker-client";
+import { buildCortexHistoryPlan, selectCortexHistoryMessages, type CortexHistoryPlan } from "./memory-cortex/history-replacement";
+import { filterCortexMemoriesForPrompt } from "./memory-cortex/prompt-memory-filter";
+import { filterLinkedCortexByDistance, passesMemoryDistanceThreshold } from "./chat-memory-distance";
+import { scheduleCortexPromptWarm } from "./cortex-prompt-warm.service";
+import type { CortexWarmJob } from "./cortex-warm-worker";
 import * as databankSvc from "./databank";
 import { getCharacterDatabankIds } from "../utils/character-databanks";
 import { getSidecarSettings } from "./sidecar-settings.service";
@@ -195,11 +212,11 @@ export type {
 // new message objects without spreading — is updated to preserve the tag
 // explicitly.
 //
-// Tag is a regular string property because Symbol-keyed props are not copied
-// by spread. Providers explicitly destructure {role, content} when building
+// Tag is a regular string property to survive worker structured cloning.
+// Providers explicitly destructure {role, content} when building
 // outbound requests, so the tag never leaks to the LLM.
 
-const CHAT_HISTORY_KEY = "__chatHistorySource";
+const CORTEX_HISTORY_SUMMARY_KEY = "__cortexHistorySummary";
 const WORLD_INFO_KEY = "__worldInfoSource";
 const RUNTIME_WORLD_INFO_PLACEMENT_KEY = "__runtimeWorldInfoPlacementId";
 const SOURCE_ID_KEY = "__sourceMessageId";
@@ -208,6 +225,22 @@ const CONTEXT_ANCHOR_PROTECTED_KEY = "__contextAnchorProtected";
 const PRESERVE_DISPLAY_REASONING_DELIMS_KEY =
   "__preserveDisplayReasoningDelimiters";
 const CONTINUE_NUDGE_KEY = "__continueNudge";
+const OPAQUE_MACRO_OUTPUT_KEY = "__opaqueMacroOutput";
+
+function markAsOpaqueMacroOutput(msg: LlmMessage): LlmMessage {
+  (msg as any)[OPAQUE_MACRO_OUTPUT_KEY] = true;
+  return msg;
+}
+
+export function isOpaqueMacroOutputMessage(msg: LlmMessage): boolean {
+  return (msg as any)[OPAQUE_MACRO_OUTPUT_KEY] === true;
+}
+
+function clearOpaqueMacroOutput(msg: LlmMessage): void {
+  if (OPAQUE_MACRO_OUTPUT_KEY in (msg as any)) {
+    delete (msg as any)[OPAQUE_MACRO_OUTPUT_KEY];
+  }
+}
 
 function markAsChatHistory(
   msg: LlmMessage,
@@ -224,10 +257,6 @@ function markAsChatHistory(
     stampSourceMessageMetadata(msg, source.metadata);
   }
   return msg;
-}
-
-export function isChatHistoryMessage(msg: LlmMessage): boolean {
-  return (msg as any)[CHAT_HISTORY_KEY] === true;
 }
 
 function isContextAnchorProtected(msg: LlmMessage): boolean {
@@ -269,18 +298,18 @@ export function getSourceIndexInChat(msg: LlmMessage): number | undefined {
   return typeof v === "number" ? v : undefined;
 }
 
-export { getSourceMessageMetadata };
+export { getSourceMessageMetadata, isChatHistoryMessage };
 
 /**
  * Native reasoning is persisted separately from the display-only `extra.reasoning`
  * string. Keeping the carrier name and opaque payload lets prompt history replay
  * what the provider actually returned instead of converting it into CoT tags.
  */
-function getStoredReasoningCarrier(message: Message): Pick<
+function getStoredReasoningCarrier(message: Message, connection?: ConnectionProfile | null): Pick<
   LlmMessage,
   "reasoning_content" | "thinking_blocks" | "reasoning_details" | "thought_signature"
 > {
-  if (message.is_user) return {};
+  if (getMessageRole(message) !== "assistant") return {};
   const carrier = message.extra?.reasoningCarrier;
   if (!carrier || typeof carrier !== "object" || Array.isArray(carrier)) {
     return {};
@@ -299,8 +328,12 @@ function getStoredReasoningCarrier(message: Message): Pick<
     Array.isArray(value.details) &&
     value.details.length > 0
   ) {
+    const details = openRouterHistoryReasoning(value.details as Record<string, unknown>[], connection, {
+      provider: value.provider ?? message.extra?.generationMetrics?.provider,
+      model: value.model ?? message.extra?.generationMetrics?.model,
+    });
     return {
-      reasoning_details: value.details as LlmMessage["reasoning_details"],
+      ...(details.length ? { reasoning_details: details } : {}),
     };
   }
   if (
@@ -373,6 +406,7 @@ export function insertBlocksIntoTaggedHistory(
     Pick<LlmMessage, "role" | "content"> & {
       depth: number;
       worldInfo?: boolean;
+      opaque?: boolean;
     }
   >,
 ): void {
@@ -391,6 +425,7 @@ export function insertBlocksIntoTaggedHistory(
       content: block.content,
     });
     if (block.worldInfo) markAsWorldInfoEntry(messages[insertAt]);
+    if (block.opaque) markAsOpaqueMacroOutput(messages[insertAt]);
   }
 }
 
@@ -406,13 +441,13 @@ export function buildRuntimeWorldInfoChatPlacements(
   entries: readonly WorldBookEntry[],
   placementByEntryId: ReadonlyMap<
     string,
-    WorldInfoInterceptorPlacementDTO
+    WorldInfoRuntimePlacementDTO
   >,
 ): RuntimeWorldInfoChatPlacementEntry[] {
   const placed: RuntimeWorldInfoChatPlacementEntry[] = [];
   for (const entry of entries) {
     const placement = placementByEntryId.get(entry.id);
-    if (!placement) continue;
+    if (!placement || placement.type !== "chat_depth") continue;
     placed.push({
       id: entry.id,
       content: entry.content,
@@ -774,11 +809,15 @@ async function applyPromptRegexScriptsBeforeClipping(
 ): Promise<void> {
   if (ctx.skipPromptRegex) return;
 
-  const scripts = regexScriptsSvc.getActiveScripts(ctx.userId, {
+  const options = {
     characterId: characterId ?? undefined,
     chatId: ctx.chatId,
-    target: "prompt",
-  });
+    target: "prompt" as const,
+  };
+  const presetId = macroEnv.extra.presetId;
+  const scripts = ctx.forcePresetId && typeof presetId === "string"
+    ? regexScriptsSvc.getActiveScriptsForPreset(ctx.userId, { ...options, presetId })
+    : regexScriptsSvc.getActiveScripts(ctx.userId, options);
   if (scripts.length === 0) return;
 
   const chatHistoryDepth = new Map<number, number>();
@@ -824,6 +863,7 @@ async function applyPromptRegexScriptsBeforeClipping(
     if (i > 0 && (i & 15) === 0) await yieldAndCheckAbort(ctx.signal);
 
     const msg = result[i];
+    if ((msg as any)[CORTEX_HISTORY_SUMMARY_KEY]) continue;
     const placement =
       msg.role === "user"
         ? ("user_input" as const)
@@ -833,6 +873,7 @@ async function applyPromptRegexScriptsBeforeClipping(
     const depth = chatHistoryDepth.get(i);
 
     if (typeof msg.content === "string") {
+      const mutationInfo = { modified: false, modifiedByUnowned: false };
       result[i] = {
         ...msg,
         content: await regexScriptsSvc.applyRegexScripts(
@@ -842,11 +883,13 @@ async function applyPromptRegexScriptsBeforeClipping(
           depth,
           macroEnv,
           undefined,
-          regexOptionsFor(i, msg),
+          { ...regexOptionsFor(i, msg), outMutationInfo: mutationInfo },
         ),
       };
       if (isChatHistoryMessage(msg)) markAsChatHistory(result[i]);
+      if (mutationInfo.modifiedByUnowned) clearOpaqueMacroOutput(result[i]);
     } else if (Array.isArray(msg.content)) {
+      const mutationInfo = { modified: false, modifiedByUnowned: false };
       const resolvedParts = await Promise.all(
         msg.content.map(async (part: any) =>
           part.type === "text"
@@ -859,7 +902,7 @@ async function applyPromptRegexScriptsBeforeClipping(
                   depth,
                   macroEnv,
                   undefined,
-                  regexOptionsFor(i, msg),
+                  { ...regexOptionsFor(i, msg), outMutationInfo: mutationInfo },
                 ),
               }
             : part,
@@ -867,6 +910,7 @@ async function applyPromptRegexScriptsBeforeClipping(
       );
       result[i] = { ...msg, content: resolvedParts };
       if (isChatHistoryMessage(msg)) markAsChatHistory(result[i]);
+      if (mutationInfo.modifiedByUnowned) clearOpaqueMacroOutput(result[i]);
     }
   }
 }
@@ -943,6 +987,8 @@ export async function resolvePromptMacrosAfterRegexPass(
   // pass or a regex script left in a block must not be expanded or healed here.
   for (let i = 0; i < result.length; i++) {
     const msg = result[i];
+    if ((msg as any)[CORTEX_HISTORY_SUMMARY_KEY]) continue;
+    if (isOpaqueMacroOutputMessage(msg)) continue;
     if (typeof msg.content === "string") {
       if (!msg.content.includes("{{") && !msg.content.includes("<")) continue;
       const resolved = await withJsonBlocksProtected(msg.content, macroEnv, async (protectedContent) =>
@@ -1247,6 +1293,8 @@ const STRUCTURAL_MARKERS = new Set([
   "persona_description",
   "scenario",
   "dialogue_examples",
+  "system_prompt",
+  "post_history_instructions",
 ]);
 
 const CONTENT_BEARING_MARKERS = new Set([
@@ -1263,6 +1311,8 @@ const MARKER_TO_MACRO: Record<string, string> = {
   persona_description: "{{persona}}",
   scenario: "{{scenario}}",
   dialogue_examples: "{{mesExamples}}",
+  system_prompt: "{{system}}",
+  post_history_instructions: "{{charPostHistoryInstructions}}",
 };
 
 /** Sampler override camelCase → API snake_case mapping. */
@@ -1469,13 +1519,46 @@ export async function resolveRegenFeedbackPrompt(
   return resolved.split(guard).join(regenInput);
 }
 
+async function evaluatePresetPromptSource(
+  content: string,
+  macroEnv: MacroEnv,
+  sourceHint = "prompt_source:preset_setting",
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
+): Promise<string> {
+  if (presetOwner) {
+    return (await evaluateForPromptAssembly(content, macroEnv, {
+      phase: "prompt",
+      sourceHint,
+      sourceOwner: { extensionIdentifier: presetOwner.extensionIdentifier },
+      alwaysDispatchOwned: true,
+      assemblyId,
+    })).text;
+  }
+  return evaluateHostPromptSource(content, macroEnv, sourceHint);
+}
+
 async function evaluatePromptBlockContent(
   content: string,
   macroEnv: MacroEnv,
-  block: Pick<PromptBlock, "id" | "role" | "position" | "depth">,
+  block: Pick<PromptBlock, "id" | "role" | "position" | "depth"> & {
+    name?: string;
+    marker?: string | null;
+  },
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
 ): Promise<string> {
-  return withPromptBlockContext(macroEnv, block, async () =>
-    evaluateHostPromptSource(content, macroEnv, "prompt_source:preset_block"),
+  return withPromptBlockContext(
+    macroEnv,
+    block,
+    async () =>
+      evaluatePresetPromptSource(
+        content,
+        macroEnv,
+        "prompt_source:preset_block",
+        presetOwner,
+        assemblyId,
+      ),
   );
 }
 
@@ -1489,14 +1572,25 @@ const WI_MARKER_MACRO_RE = /\{\{\s*wi_?marker\s*(?:\}\}|::)/i;
 export async function evaluatePromptBlockTokenCountContent(
   content: string,
   macroEnv: MacroEnv,
-  block: Pick<PromptBlock, "id" | "role" | "position" | "depth">,
+  block: Pick<PromptBlock, "id" | "role" | "position" | "depth"> & {
+    name?: string;
+    marker?: string | null;
+  },
+  presetOwner?: PresetPromptOwner | null,
 ): Promise<string | undefined> {
   if (!WI_MARKER_MACRO_RE.test(content)) return undefined;
 
   const tokenCountEnv = cloneEnv(macroEnv);
   tokenCountEnv.commit = false;
   tokenCountEnv.extra.worldInfoAtMarker = "";
-  return evaluatePromptBlockContent(content, tokenCountEnv, block);
+  const tokenCountAssemblyId = presetOwner ? uuidv4() : undefined;
+  return evaluatePromptBlockContent(
+    content,
+    tokenCountEnv,
+    block,
+    presetOwner,
+    tokenCountAssemblyId,
+  );
 }
 
 export function attributeExpandedMarkerWorldInfoTokens(
@@ -1621,13 +1715,19 @@ const MEMORY_CONTENT_MACROS = new Set([
 ]);
 const DATABANK_CONTENT_MACROS = new Set(["databank", "databankraw"]);
 
-function detectPromptContextMacros(
+function detectPromptContentPlacements(
   blocks: PromptBlock[],
   generationType: GenerationType,
   characterTags: string[],
-): { memory: boolean; databank: boolean } {
-  const usage = { memory: false, databank: false };
+  skipNativeMacroScan = false,
+): { memory: boolean; databank: boolean; systemPrompt: boolean; postHistoryInstructions: boolean } {
+  const usage = { memory: false, databank: false, systemPrompt: false, postHistoryInstructions: false };
   for (const block of blocks) {
+    // Explicit character slots own inclusion, even when disabled or filtered.
+    // This lets presets suppress a card field without fallback re-injecting it.
+    if (block.marker === "system_prompt") usage.systemPrompt = true;
+    if (block.marker === "post_history_instructions") usage.postHistoryInstructions = true;
+    if (skipNativeMacroScan) continue;
     if (!block.enabled || !block.content) continue;
     if (block.injectionTrigger?.length && !block.injectionTrigger.includes(generationType)) continue;
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, characterTags)) continue;
@@ -1641,10 +1741,12 @@ function detectPromptContextMacros(
       if (name === "escape" || name === "comment" || name === "//") continue;
       if (MEMORY_CONTENT_MACROS.has(name)) usage.memory = true;
       if (DATABANK_CONTENT_MACROS.has(name)) usage.databank = true;
+      if (name === "system") usage.systemPrompt = true;
+      if (name === "charposthistoryinstructions") usage.postHistoryInstructions = true;
       for (const argument of node.args) pendingNodes.push(...argument);
       if (node.type === "scoped_macro") pendingNodes.push(...node.body);
     }
-    if (usage.memory && usage.databank) break;
+    if (usage.memory && usage.databank && usage.systemPrompt && usage.postHistoryInstructions) break;
   }
   return usage;
 }
@@ -1723,6 +1825,7 @@ interface PendingAppend {
   attributesWorldInfoMarkerTokens?: boolean;
   blockName: string;
   blockId: string;
+  opaque?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1822,11 +1925,15 @@ export async function assemblePrompt(
   let phaseStartedAt = performance.now();
 
   // ---- Load data (use prefetched when available, fallback to DB) ----
-  const chat = pf?.chat ?? (await chatsSvc.getChatAsync(ctx.userId, ctx.chatId));
+  let chat = pf?.chat ?? (await chatsSvc.getChatAsync(ctx.userId, ctx.chatId));
   if (!chat) throw new Error("Chat not found");
 
   const allMessages =
     pf?.messages ?? chatsSvc.getMessages(ctx.userId, ctx.chatId);
+  const variableTarget = allMessages.find(message => message.id === ctx.excludeMessageId);
+  const variableStateSeed = structuredClone(pf?.variableStateSeed ?? readGenerationVariableSeed(chat.metadata, variableTarget?.extra,
+    variableTarget?.swipe_id, ctx.generationType === "regenerate" || ctx.generationType === "swipe"));
+  chat = { ...chat, metadata: withVariableValues(chat.metadata, variableStateSeed.values) };
 
   // Validate the snapshot and live row, then cap history at the committed turn
   // before WI, macros, and MessageLimit. Context errors survive the worker boundary.
@@ -1874,6 +1981,8 @@ export async function assemblePrompt(
   const messages = ctx.excludeMessageId
     ? editedContextMessages.filter((m) => m.id !== ctx.excludeMessageId)
     : editedContextMessages;
+  // Attribution follows the committed branch, including the original selection of a replaced response.
+  const presetHistory = capturePresetHistory(editedContextMessages, ctx.rejectedPresetHistory);
   const contextAnchorMessageId =
     typeof chat.metadata?.context_history_anchor_message_id === "string"
       ? chat.metadata.context_history_anchor_message_id
@@ -1908,7 +2017,7 @@ export async function assemblePrompt(
   if (!pf) {
     // Prefetch already applies add-on states + resolves global add-ons; only do
     // it here for the non-prefetched path so {{persona}} includes global add-ons.
-    persona = applyPersonaAddonStates(persona, ctx.personaAddonStates);
+    persona = applyPersonaAddonStates(persona, ctx.personaAddonStates ?? (ctx.worldInfoQuery ? getChatPersonaAddonStates(chat.metadata, persona?.id) : undefined));
     persona = (await globalAddonsSvc.resolvePersonaGlobalAddonsAsync(ctx.userId, persona));
   }
 
@@ -1916,7 +2025,9 @@ export async function assemblePrompt(
   const connection =
     pf?.connection !== undefined
       ? pf.connection
-      : connectionsSvc.resolveConnection(ctx.userId, ctx.connectionId);
+      : ctx.worldInfoQuery && connectionsSvc.resolveActingConnectionId(ctx.userId)
+        ? resolveChatGenerationConnection(ctx.userId, chat.metadata, ctx.connectionId)
+        : connectionsSvc.resolveConnection(ctx.userId, ctx.connectionId);
 
   // Start cold file loading while the rest of assembly resolves its inputs.
   // Clipping joins this pending load in the same runtime if it is not ready.
@@ -1962,6 +2073,11 @@ export async function assemblePrompt(
     preset = prefetchedPreset;
   }
 
+  const presetOwner = ctx.worldInfoQuery
+    ? null
+    : resolvePresetSourceOwner(preset, ctx.userId);
+  const assemblyId = presetOwner ? uuidv4() : undefined;
+
   // Extract Loom structures from preset
   const blocks: PromptBlock[] = (preset?.prompt_order ?? []).map(
     (b: PromptBlock) => ({ ...b }),
@@ -1971,6 +2087,7 @@ export async function assemblePrompt(
   // never have been opened by the Loom editor. Resolve their behavior values
   // at the generation boundary so every mode shares the same reliable defaults.
   const promptBehavior = resolvePromptBehavior(prompts.promptBehavior);
+  const importedFromSillyTavern = preset?.metadata?.source?.type === "st_import";
   const completionSettings: CompletionSettings =
     prompts.completionSettings ?? {};
   const samplerOverrides: SamplerOverrides | null =
@@ -2005,7 +2122,7 @@ export async function assemblePrompt(
   profiler.addPhase("load-core-data", performance.now() - phaseStartedAt);
 
   // If no blocks, fall back to legacy mapping
-  if (!blocks.length) {
+  if (!blocks.length && !ctx.worldInfoQuery) {
     const legacyResult = await legacyAssembly(
       messages,
       ctx.generationType,
@@ -2016,9 +2133,11 @@ export async function assemblePrompt(
       ctx.userId,
       ctx.userInput,
       ctx.signal,
+      presetHistory,
     );
     return {
       ...legacyResult,
+      variableStateSeed,
       ...(preset
         ? { resolvedPreset: { id: preset.id, name: preset.name, metadata: preset.metadata } }
         : {}),
@@ -2032,8 +2151,8 @@ export async function assemblePrompt(
   // linked retrieval) never interleaves with the cooperatively-yielding
   // assembly loop on this single thread — where it would otherwise be charged
   // to the assembly-loop phase. Prompt assembly only ever consumes warm-cache
-  // hits from the prefetch on this request path; on a cold miss we fall back
-  // immediately so cortex never blocks generation or dry-run rendering.
+  // hits on this request path; on a cold miss we use saved graph context and
+  // available basic recall so vector retrieval never blocks generation.
   const cortexConfig =
     pf?.cortexConfig ?? memoryCortex.getCortexConfig(ctx.userId);
   const cortexEnabledForChat = memoryCortex.isCortexEnabledForChat(
@@ -2047,12 +2166,8 @@ export async function assemblePrompt(
     | import("./embeddings.service").PerChatMemoryOverrides
     | null = null;
 
-  // Skip the warm task when assembly runs inside the assembly worker: its
-  // results must land in the MAIN process's cortex cache, and warmCortexInWorker
-  // would otherwise spawn a nested cortex worker from in here. Cortex warming
-  // runs only on the in-process assembly path (where it reaches the real cache),
-  // matching prior behavior — the per-call worker killed this task anyway.
-  if (cortexEnabledForChat && !runningInAssemblyWorker()) {
+  let prepareCortexWarmJob: ((signal?: AbortSignal) => Promise<CortexWarmJob | undefined>) | undefined;
+  if (cortexEnabledForChat && !ctx.worldInfoQuery) {
     const cmRaw =
       pf?.allSettings.get("chatMemorySettings") ??
       (await settingsSvc.getSettingAsync(ctx.userId, "chatMemorySettings"))?.value ??
@@ -2064,44 +2179,15 @@ export async function assemblePrompt(
       (chat.metadata?.memory_settings as
         | import("./embeddings.service").PerChatMemoryOverrides
         | undefined) ?? null;
-
-    // Cortex retrieval is best-effort warm-cache work for subsequent
-    // generations. It must stay detached from the hot path.
-    // Resolving the embedding config early is cheap/cached; the actual query
-    // text + retrieval are built inside the deferred task below.
     const embCfgPromise = pf?.embeddingConfig
       ? Promise.resolve(pf.embeddingConfig)
       : embeddingsSvc.getEmbeddingConfig(ctx.userId);
 
-    // Combine the generation's own abort with the chat-scoped background
-    // signal. Either firing tears down the fire-and-forget task: stop on
-    // the current gen OR a newer gen arriving on this chat aborts any
-    // orphan cortex/databank work left over from prior gens.
-    const chatBgSignal = getChatBackgroundSignal(ctx.userId, ctx.chatId);
-    const cortexSignal = ctx.signal
-      ? AbortSignal.any([ctx.signal, chatBgSignal])
-      : chatBgSignal;
-
-    // Gate the heavy work behind assembly completion. The task is created and
-    // tracked now (so stop/teardown wiring is in place), but parks on this
-    // gate until the function's finally releases it. By then the hot path is
-    // done, so the work runs during the network-bound streaming window
-    // instead of stealing CPU from the cooperatively-yielding assembly loop.
-    const cortexGate = new Promise<void>((resolve) => {
-      resolveCortexGate = resolve;
-    });
-
-    const cortexBgTask = (async () => {
-      await cortexGate;
-      if (cortexSignal.aborted) return;
+    prepareCortexWarmJob = async (signal) => {
+      if (signal?.aborted) return undefined;
       const embCfg = await embCfgPromise;
-      if (cortexSignal.aborted) return;
-      const effective = cortexChatMemSettings
-        ? embeddingsSvc.resolveEffectiveChatMemorySettings(
-            cortexChatMemSettings,
-            embCfg,
-          )
-        : embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS;
+      if (signal?.aborted) return undefined;
+      const effective = embeddingsSvc.resolveEffectiveChatMemorySettings(cortexChatMemSettings, embCfg);
 
       const cortexQueryText = await buildQueryText(
         messages,
@@ -2128,77 +2214,31 @@ export async function assemblePrompt(
         emotionalContext,
         generationType: ctx.generationType,
         topK: cortexPerChatOverrides?.retrievalTopK ?? effective.retrievalTopK,
+        maxDistance: effective.similarityThreshold,
         includeConsolidations: cortexConfig.consolidation.enabled,
         includeRelationships: cortexConfig.retrieval.relationshipInjection,
         excludeMessageIds,
       };
 
-      // Off-thread the retrieval. queryCortex/queryLinkedCortex perform native
-      // LanceDB vector search + Arrow marshaling that blocks whatever event
-      // loop they run on; on the main thread (the in-process assembly path)
-      // that stalls the WS ping handler long enough to trip the frontend's
-      // pong watchdog and flash a spurious disconnect overlay mid-generation.
-      // The worker computes the results and we mirror them into the host warm
-      // cache here. The worker has no AbortSignal — warm work is best-effort,
-      // so it runs to completion off-thread, but we skip priming if this
-      // generation aborted in the meantime.
-      if (canUseCortexWorker()) {
-        try {
-          const { mainResult, linkedResult } = await warmCortexInWorker({
-            chatId: ctx.chatId,
-            userId: ctx.userId,
-            cortexConfig,
-            mainQuery: mainQueryParams,
-            linkedQueryText: cortexQueryText,
-          });
-          if (cortexSignal.aborted) return;
-          if (mainResult) {
-            memoryCortex.primeCortexCache(
-              ctx.chatId,
-              mainResult,
-              excludeMessageIds,
-            );
-          }
-          if (linkedResult) {
-            memoryCortex.primeLinkedCortexCache(ctx.chatId, linkedResult);
-          }
-          return;
-        } catch (err) {
-          if (cortexSignal.aborted) return;
-          console.warn(
-            "[prompt-assembly] Cortex worker failed; falling back to in-process retrieval:",
-            err,
-          );
-          // Fall through to the in-process path below.
-        }
-      }
-
-      // In-process fallback (worker disabled via env or crashed). The combined
-      // signal is threaded through so a user-initiated stop OR a newer
-      // generation on this chat tears down the embedding API call and LanceDB
-      // retrieval instead of letting the background task live on as an orphan.
-      // These calls self-populate the warm cache as a side effect.
-      const mainQuery = memoryCortex.queryCortex(
-        mainQueryParams,
+      return {
+        chatId: ctx.chatId,
+        userId: ctx.userId,
         cortexConfig,
-        cortexSignal,
-      );
+        mainQuery: mainQueryParams,
+        linkedQueryText: cortexQueryText,
+      };
+    };
 
-      // Linked cortex queries use the same queryText for semantic relevance
-      const linkedQuery = memoryCortex.queryLinkedCortex(
-        ctx.chatId,
-        ctx.userId,
-        cortexConfig,
-        cortexQueryText,
-        cortexSignal,
-      );
-
-      await Promise.all([mainQuery, linkedQuery]);
-    })().catch((err) => {
-      if (cortexSignal.aborted) return;
-      console.warn("[prompt-assembly] Background cortex query failed:", err);
-    });
-    trackChatBackgroundTask(ctx.userId, ctx.chatId, cortexBgTask);
+    if (!runningInAssemblyWorker()) {
+      // Keep retrieval behind assembly completion. Worker assembly returns the
+      // same prepared job below, and the host schedules it in its own process.
+      const cortexGate = new Promise<void>((resolve) => { resolveCortexGate = resolve; });
+      const prepare = prepareCortexWarmJob;
+      scheduleCortexPromptWarm(ctx.userId, ctx.chatId, async (signal) => {
+        await cortexGate;
+        return prepare(signal);
+      }, ctx.signal);
+    }
   }
 
   // ---- Pre-flight: kick off databank retrieval ----
@@ -2246,7 +2286,7 @@ export async function assemblePrompt(
     import("./databank").DatabankRetrievalResult
   > | null = null;
   {
-    if (activeDatabankIds.length > 0) {
+    if (activeDatabankIds.length > 0 && !ctx.worldInfoQuery) {
       const chatBgSignal = getChatBackgroundSignal(ctx.userId, ctx.chatId);
       const dbSignal = ctx.signal
         ? AbortSignal.any([ctx.signal, chatBgSignal])
@@ -2327,6 +2367,7 @@ export async function assemblePrompt(
   const interception = await worldInfoInterceptorChain.run(
     wiEntries,
     {
+      purpose: ctx.worldInfoQuery ? "query" : "prompt",
       chatId: ctx.chatId,
       characterId: character.id,
       userId: ctx.userId,
@@ -2339,7 +2380,7 @@ export async function assemblePrompt(
             : undefined;
         return {
           id: m.id,
-          role: m.is_user ? ("user" as const) : ("assistant" as const),
+          role: getMessageRole(m),
           content: m.content,
           is_user: m.is_user,
           is_greeting: isGreeting,
@@ -2358,6 +2399,7 @@ export async function assemblePrompt(
     ctx.userId,
     wiSources.bookSourceMap
   );
+  for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);
   const worldInfoSettings: WorldInfoSettings = {
     ...normalizedWorldInfoSettings,
     maxRecursionPasses:
@@ -2366,6 +2408,7 @@ export async function assemblePrompt(
         : normalizedWorldInfoSettings.maxRecursionPasses,
   };
   const intercepted = interception.entries;
+  const rawWiEntries = [...wiEntries, ...(interception.additionalEntries ?? [])];
   const hasCaptureRequests = interception.captureRequests.size > 0;
   const hasCapturedIds = [...interception.captureRequests.values()].some(
     (ids) => ids.size > 0,
@@ -2377,7 +2420,7 @@ export async function assemblePrompt(
   if (activationScanCache) {
     primeWorldInfoActivationScanCache(
       activationScanCache,
-      [intercepted, wiEntries],
+      [intercepted, rawWiEntries],
       worldInfoSettings,
     );
   }
@@ -2410,7 +2453,7 @@ export async function assemblePrompt(
   let vectorRetrievalDetails: VectorWorldInfoRetrievalResult | null = null;
   let captureVectorQuery: PreparedWorldInfoVectorQuery | undefined;
   const vectorViewsEquivalent = areWorldInfoVectorViewsEquivalent(
-    wiEntries,
+    rawWiEntries,
     intercepted,
   );
   const captureVectorViewCanShareNative =
@@ -2456,7 +2499,7 @@ export async function assemblePrompt(
       if (captureVectorViewCanShareNative) {
         rawVectorActivated = projectVectorActivatedEntries(
           detailed.entries,
-          wiEntries,
+          rawWiEntries,
         );
       }
 
@@ -2518,18 +2561,28 @@ export async function assemblePrompt(
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
+  const outletOnlyPlacementIds = new Set<string>();
+  for (const entry of mergedWorldInfo.activatedEntries) {
+    if (interception.placementByEntryId.get(entry.id)?.type === "outlet_only") {
+      outletOnlyPlacementIds.add(entry.id);
+    }
+  }
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
     interception.insertionOrderByEntryId,
-    runtimePlacementIds,
+    ctx.worldInfoQuery ? new Set<string>() : runtimePlacementIds,
   );
+  const excludedFromCacheIds =
+    runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
+      ? null
+      : new Set<string>([...runtimePlacementIds, ...outletOnlyPlacementIds]);
   const wiCache =
-    runtimePlacementIds.size === 0 && outputWorldInfo === mergedWorldInfo.activatedEntries
+    excludedFromCacheIds === null && outputWorldInfo === mergedWorldInfo.activatedEntries
       ? mergedWorldInfo.cache
       : materializeWorldInfoCache(
-          runtimePlacementIds.size === 0
+          excludedFromCacheIds === null
             ? outputWorldInfo
-            : outputWorldInfo.filter((entry) => !runtimePlacementIds.has(entry.id)),
+            : outputWorldInfo.filter((entry) => !excludedFromCacheIds.has(entry.id)),
         );
   wiResult.activatedEntries = mergedWorldInfo.activatedEntries;
   const activatedWorldInfo = mergedWorldInfo.activatedWorldInfo;
@@ -2546,7 +2599,7 @@ export async function assemblePrompt(
     const captureKeywordResult = profiler.measureSync(
       "world-info-capture-keyword",
       () => activateWorldInfo({
-        entries: wiEntries,
+        entries: rawWiEntries,
         messages,
         chatTurn: messages.length,
         wiState: captureWiState,
@@ -2564,7 +2617,7 @@ export async function assemblePrompt(
               ctx.userId,
               ctx.chatId,
               wiSources.worldBookIds,
-              wiEntries,
+              rawWiEntries,
               messages,
               ctx.signal,
               worldInfoSettings,
@@ -2680,13 +2733,15 @@ export async function assemblePrompt(
   );
 
   const macroEnv: MacroEnv = buildEnv({
+    userId: ctx.userId,
+    presetHistory,
     character: effectiveCharacter,
     focusedCharacter,
     persona,
     chat,
     messages,
     generationType: ctx.generationType,
-    commit: ctx.macroCommit,
+    commit: ctx.worldInfoQuery ? false : ctx.macroCommit,
     connection,
     rejectedSwipe: ctx.rejectedSwipe,
     userInput: ctx.userInput,
@@ -2704,6 +2759,22 @@ export async function assemblePrompt(
   }
   macroEnv.extra.promptActivation = promptActivation;
   macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
+  macroEnv.ownedPresetWorldInfoEntries = presetOwner ? outputWorldInfo.map((entry) => ({
+    id: entry.id,
+    uid: entry.uid,
+    world_book_id: entry.world_book_id,
+    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
+    comment: entry.comment,
+    content: entry.content,
+    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
+    depth: entry.depth,
+    role: entry.role,
+    priority: entry.priority,
+    order_value: entry.order_value,
+    outlet_name: entry.outlet_name,
+    constant: entry.constant,
+    extensions: entry.extensions ?? {},
+  })) : undefined;
 
   // Prompt variables — resolve creator-defined schemas + end-user overrides and
   // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
@@ -2783,6 +2854,32 @@ export async function assemblePrompt(
   const macroEnvSeed = cloneEnv(macroEnv);
   profiler.addPhase("macro-setup", performance.now() - phaseStartedAt);
 
+  if (ctx.worldInfoQuery) {
+    await resolveWorldInfoOutlets(outputWorldInfo, macroEnv, ctx.signal);
+    const parameters = buildParameters(samplerOverrides, preset, reasoningVal, connection?.provider, connection?.model);
+    const reserve = ctx.worldInfoQuery.reserveTokens;
+    const contextSize = parameters.max_context_length;
+    // Without a context size, prompt clipping has no limit either.
+    const limit = reserve !== undefined && typeof contextSize === "number" && Number.isFinite(contextSize) && contextSize > 0
+      ? contextSize - reserve
+      : Infinity;
+    const counter = limit === Infinity ? null : await resolveCounter(connection?.model || "");
+    const resolved: LlmMessage[] = [];
+    let tokens = 0;
+    for (const [index, entry] of outputWorldInfo.entries()) {
+      if (index % 32 === 0) await yieldAndCheckAbort(ctx.signal);
+      const content = restoreLiteralBraces((await evaluateForPromptAssembly(entry.content, macroEnv)).text).trim();
+      if (!content) continue;
+      const size = counter?.count(content) ?? 0;
+      if (tokens + size > limit) break;
+      tokens += size;
+      const entryPlacement = interception.placementByEntryId.get(entry.id);
+      const role = entryPlacement?.type === "chat_depth" ? entryPlacement.role : entry.role;
+      resolved.push({ content, role: role === "assistant" || role === "user" ? role : "system" });
+    }
+    return { messages: resolved, breakdown: [], parameters, activatedWorldInfo };
+  }
+
   // ---- Impersonate one-liner mode: skip preset blocks, just chat history + impersonation prompt ----
   if (
     ctx.generationType === "impersonate" &&
@@ -2801,6 +2898,8 @@ export async function assemblePrompt(
       ctx,
       macroEnv,
       reasoningVal,
+      presetOwner,
+      assemblyId,
     );
   }
 
@@ -2828,120 +2927,36 @@ export async function assemblePrompt(
       | undefined) ??
     null;
 
-  // Memory Cortex: use warm cache hits only. On a cold miss, fall back
-  // immediately to vector retrieval so background cortex work never stalls the
-  // generation path.
-  let cortexResult: memoryCortex.CortexResult | null = null;
+  const effectiveHistoryMessages = selectCortexHistoryMessages(
+    messages,
+    settingsMap.get("summarization") as { messageLimitEnabled?: boolean; messageLimitCount?: number } | undefined,
+    contextAnchorIndex,
+  );
+  const hasActiveHistoryBlock = effectiveBlocks.some((block) => block.enabled && block.marker === "chat_history" &&
+    (!block.injectionTrigger?.length || block.injectionTrigger.includes(ctx.generationType)) &&
+    promptBlockMatchesCharacterTags(block.characterTagTrigger, focusedCharacter.tags));
+  const cortexHistoryPlan = cortexEnabledForChat && hasActiveHistoryBlock
+    ? buildCortexHistoryPlan(chat.id, effectiveHistoryMessages, cortexConfig, contextAnchorIndex, ctx.continueMessageId)
+    : undefined;
 
-  let memoryResult: Awaited<ReturnType<typeof collectChatVectorMemory>>;
-
-  if (cortexEnabledForChat) {
-    // Fast path: warm cache from a previous generation (synchronous, no I/O).
-    // Require the cached entry to have excluded the current live-context tail
-    // (and regen target, if any), otherwise it may re-inject recent messages as
-    // long-term memory.
-    cortexResult = memoryCortex.getCachedCortexResult(
-      ctx.chatId,
-      buildMemoryExcludeMessageIds(
-        messages,
-        chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS,
-        perChatOverrides,
-        ctx.excludeMessageId,
-      ),
-    );
-
-    if (cortexResult) {
-      const cortexMemoryResult = formatCortexForAssembly(
-        cortexResult,
-        cortexConfig,
-        character,
-        macroEnv,
-        ctx.chatId,
-        chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS,
-      );
-      if (hasCortexContent(cortexResult, macroEnv)) {
-        memoryResult = cortexMemoryResult;
-      } else {
-        // Genuinely no cortex context (new chat, no chunks, etc.) - fall back to vector retrieval.
-        memoryResult = await safeCollectChatVectorMemory(
-          ctx.userId,
-          ctx.chatId,
-          messages,
-          chatMemSettings,
-          perChatOverrides,
-          ctx.excludeMessageId,
-        );
-      }
-    } else {
-      // Genuinely no memories (new chat, no chunks, etc.) — fall back to vector retrieval
-      memoryResult = await safeCollectChatVectorMemory(
-        ctx.userId,
-        ctx.chatId,
-        messages,
-        chatMemSettings,
-        perChatOverrides,
-        ctx.excludeMessageId,
-      );
-    }
-  } else {
-    // Existing path: pure vector retrieval
-    memoryResult = await safeCollectChatVectorMemory(
-      ctx.userId,
-      ctx.chatId,
-      messages,
-      chatMemSettings,
-      perChatOverrides,
-      ctx.excludeMessageId,
-    );
-  }
-
-  // Merge linked cortex data (vaults + interlinks) if available
-  const linkedCortexResult = cortexEnabledForChat
-    ? memoryCortex.getCachedLinkedCortexResult(ctx.chatId)
-    : null;
-  let linkedMemoryText = "";
-  if (
-    linkedCortexResult &&
-    (linkedCortexResult.vaults.length > 0 ||
-      linkedCortexResult.interlinks.length > 0)
-  ) {
-    const linkedBudget = Math.floor(cortexConfig.contextTokenBudget * 0.3);
-    const linkedFormatted = memoryCortex.formatLinkedCortexSection(
-      linkedCortexResult.vaults,
-      linkedCortexResult.interlinks,
-      {
-        mode: cortexConfig.formatterMode,
-        tokenBudget: linkedBudget,
-        currentSpeakerName: character?.name,
-      },
-    );
-    linkedMemoryText = linkedFormatted.text;
-  }
-
-  // Store in macroEnv for {{memories}} macro access
-  const combinedFormatted = linkedMemoryText
-    ? memoryResult.formatted
-      ? memoryResult.formatted + "\n\n" + linkedMemoryText
-      : linkedMemoryText
-    : memoryResult.formatted;
-
-  const memoryInjectionStrategy =
-    chatMemSettings?.injectionStrategy ??
-    embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS.injectionStrategy;
-  const effectiveMemoryEnabled =
-    (memoryResult.enabled || !!linkedMemoryText) && memoryInjectionStrategy !== "disabled";
-  const memoryFallbackAllowed =
-    memoryInjectionStrategy === "fallback" ||
-    !!macroEnv.extra.cortex?.formatted ||
-    !!linkedMemoryText;
-
-  macroEnv.extra.memory = {
-    chunks: memoryResult.chunks,
-    formatted: combinedFormatted,
-    count: memoryResult.count,
-    enabled: effectiveMemoryEnabled,
-    settings: chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS,
-  };
+  const {
+    memoryResult,
+    combinedFormatted,
+    effectiveMemoryEnabled,
+    memoryFallbackAllowed,
+  } = await populateMemoryMacroContext({
+    userId: ctx.userId,
+    chat,
+    character,
+    messages,
+    macroEnv,
+    chatMemorySettings: chatMemSettings,
+    perChatOverrides,
+    cortexConfig,
+    excludeMessageId: ctx.excludeMessageId,
+    cortexCache: ctx.cortexCache,
+    historyPlan: cortexHistoryPlan ?? null,
+  });
   profiler.addPhase("memory-retrieval", performance.now() - phaseStartedAt);
 
   // ---- Databank retrieval ----
@@ -2990,10 +3005,16 @@ export async function assemblePrompt(
   };
   profiler.addPhase("databank-retrieval", performance.now() - phaseStartedAt);
 
-  const { memory: macroHandlesMemory, databank: macroHandlesDatabank } = detectPromptContextMacros(
+  const {
+    memory: macroHandlesMemory,
+    databank: macroHandlesDatabank,
+    systemPrompt: hasSystemPromptPlacement,
+    postHistoryInstructions: hasPostHistoryInstructionsPlacement,
+  } = detectPromptContentPlacements(
     effectiveBlocks,
     ctx.generationType,
     focusedCharacter.tags,
+    presetOwner !== null,
   );
 
   // ---- Resolve #mentions in user messages ----
@@ -3155,15 +3176,32 @@ export async function assemblePrompt(
     blockId: string;
     marker?: string;
     worldInfo?: boolean;
+    opaque?: boolean;
   }[] = [];
   let chatHistoryInserted = false;
   let chatHistoryCount = 0;
   let hasWiBefore = false;
   let hasWiAfter = false;
   let firstChatIdx = -1;
-  let phiMacroReferenced = false;
+  const standaloneHistorySeparators = new WeakSet<LlmMessage>();
   let blockYieldCounter = 0;
   phaseStartedAt = performance.now();
+
+  // Older presets have no character-instruction slots. Keep populated card
+  // fields useful by default while allowing explicit markers/macros to place
+  // them (or disabled markers to suppress them).
+  if (!presetOwner && !hasSystemPromptPlacement && effectiveCharacter.system_prompt) {
+    const resolved = normalizePromptBlockText(await evaluateHostPromptSource(
+      "{{system}}", macroEnv, "prompt_source:character_wrapper",
+    ));
+    if (resolved) {
+      result.push({ role: "system", content: resolved });
+      breakdown.push({
+        type: "block", name: "Character System Prompt", role: "system",
+        content: resolved, marker: "system_prompt",
+      });
+    }
+  }
   // Marker-pinned WI entries (position-7 entries whose wi_marker targets a
   // specific loom block): splice adjacent to that block rather than joining
   // the legacy {{wi_marker}} macro pool. Group by target marker, then by side.
@@ -3268,8 +3306,8 @@ export async function assemblePrompt(
         });
       }
 
-      // Insert new-chat separator only before the first real assistant reply.
-      if (isGenuinelyNewChat(messages)) {
+      // SillyTavern uses this prompt to mark the start of history on every request.
+      if (importedFromSillyTavern || isGenuinelyNewChat(messages)) {
         const {
           prompt: newChatPrompt,
           label: newChatPromptLabel,
@@ -3278,15 +3316,25 @@ export async function assemblePrompt(
           chat.metadata?.group === true,
         );
         if (newChatPrompt) {
-          const resolved = await evaluateHostPromptSource(newChatPrompt, macroEnv);
+          const resolved = await evaluatePresetPromptSource(
+            newChatPrompt,
+            macroEnv,
+            "prompt_source:preset_setting",
+            presetOwner,
+            assemblyId,
+          );
           const trimmed = resolved.trim();
-          if (trimmed && !isDecorativeNewChatSeparator(trimmed)) {
-            result.push({ role: "system", content: trimmed });
+          if (trimmed && (importedFromSillyTavern || !isDecorativeNewChatSeparator(trimmed))) {
+            const content = importedFromSillyTavern || presetOwner ? resolved : trimmed;
+            const msg: LlmMessage = { role: "system", content };
+            if (importedFromSillyTavern) standaloneHistorySeparators.add(msg);
+            if (presetOwner) markAsOpaqueMacroOutput(msg);
+            result.push(msg);
             breakdown.push({
               type: "separator",
               name: newChatPromptLabel,
               role: "system",
-              content: trimmed,
+              content,
             });
           }
         }
@@ -3313,35 +3361,9 @@ export async function assemblePrompt(
 
       firstChatIdx = result.length;
 
-      // Apply message limit — keep only the N most recent messages when enabled.
-      // This works independently of summarization; users can use {{loomSummary}}
-      // in their preset to retain context from older messages.
-      const summarizationSettings = settingsMap.get("summarization") as
-        | { messageLimitEnabled?: boolean; messageLimitCount?: number }
-        | undefined;
-      let effectiveMessages = messages;
-      if (
-        summarizationSettings?.messageLimitEnabled &&
-        summarizationSettings.messageLimitCount != null &&
-        summarizationSettings.messageLimitCount > 0
-      ) {
-        const requestedStart = Math.max(
-          0,
-          messages.length - summarizationSettings.messageLimitCount,
-        );
-        const anchorStart = contextAnchorIndex == null
-          ? -1
-          : messages.findIndex(
-              (message) => message.index_in_chat >= contextAnchorIndex,
-            );
-        // An anchor tail always wins over the count-based Message Limit. This
-        // may include more than N messages, but never slices the marked
-        // message or anything newer out of model context.
-        const start = anchorStart >= 0
-          ? Math.min(requestedStart, anchorStart)
-          : requestedStart;
-        effectiveMessages = messages.slice(start);
-      }
+      // Select original turns before compression so a summary cannot pull
+      // history back across the message limit or a regeneration boundary.
+      const effectiveMessages = effectiveHistoryMessages;
       const generatedImageContextPolicy = resolveGeneratedImageContextPolicy(
         settingsMap.get("imageGeneration"),
         effectiveMessages,
@@ -3355,6 +3377,7 @@ export async function assemblePrompt(
       const attachmentSources = new Map<string, MessageAttachment>();
       for (const msg of effectiveMessages) {
         if (msg.extra?.hidden === true) continue;
+        if (cortexHistoryPlan?.replacedMessageIds.has(msg.id)) continue;
         const atts = attachmentsForContext(msg, generatedImageContextPolicy);
         for (const att of atts) {
           if (att.image_id) attachmentSources.set(attachmentCacheKey(att), att);
@@ -3386,7 +3409,16 @@ export async function assemblePrompt(
         } else if (ctx.signal?.aborted) {
           throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        const role: "user" | "assistant" = msg.is_user ? "user" : "assistant";
+        const role = getMessageRole(msg);
+        const replacement = cortexHistoryPlan?.replacements.get(msg.id);
+        if (replacement) {
+          result.push(markAsChatHistory({
+            role, content: replacement.content, [CORTEX_HISTORY_SUMMARY_KEY]: true,
+          } as LlmMessage, { id: msg.id, index_in_chat: msg.index_in_chat }));
+          historyCount++;
+          continue;
+        }
+        if (cortexHistoryPlan?.replacedMessageIds.has(msg.id)) continue;
         // Inline fast-path: most stored messages contain no macro markers.
         // Skip the full evaluate() call (lex → parse → AST walk → diagnostics
         // alloc) when no markers are present. This mirrors the evaluator's own
@@ -3462,7 +3494,7 @@ export async function assemblePrompt(
           if (parts.length > 0) {
             result.push(
               markAsChatHistory(
-                { role, content: parts, ...getStoredReasoningCarrier(msg) },
+                { role, content: parts, ...getStoredReasoningCarrier(msg, connection) },
                 source,
                 contextAnchorProtected,
               ),
@@ -3473,7 +3505,7 @@ export async function assemblePrompt(
                 {
                   role,
                   content: contentForPrompt,
-                  ...getStoredReasoningCarrier(msg),
+                  ...getStoredReasoningCarrier(msg, connection),
                 },
                 source,
                 contextAnchorProtected,
@@ -3486,7 +3518,7 @@ export async function assemblePrompt(
               {
                 role,
                 content: contentForPrompt,
-                ...getStoredReasoningCarrier(msg),
+                ...getStoredReasoningCarrier(msg, connection),
               },
               {
                 id: msg.id,
@@ -3655,16 +3687,27 @@ export async function assemblePrompt(
       continue;
     }
 
-    // Structural markers → resolve via macro
+    // Structural markers → resolve via macro (or verbatim owner dispatch)
     if (
       block.marker &&
       STRUCTURAL_MARKERS.has(block.marker) &&
       MARKER_TO_MACRO[block.marker]
     ) {
-      const macro = MARKER_TO_MACRO[block.marker];
-      const resolved = normalizePromptBlockText(
-        await evaluatePromptBlockContent(macro, macroEnv, block),
+      const template = presetOwner
+        ? block.content || ""
+        : MARKER_TO_MACRO[block.marker];
+      const rawResolved = await evaluatePromptBlockContent(
+        template,
+        macroEnv,
+        block,
+        presetOwner,
+        assemblyId,
       );
+      const resolved = presetOwner
+        ? rawResolved.trim().length > 0
+          ? rawResolved
+          : ""
+        : normalizePromptBlockText(rawResolved);
       if (resolved) {
         const role = (block.role || "system") as LlmMessage["role"];
         if (block.position === "in_history") {
@@ -3675,9 +3718,12 @@ export async function assemblePrompt(
             blockName: block.name,
             blockId: block.id,
             marker: block.marker,
+            opaque: presetOwner !== null,
           });
         } else {
-          result.push({ role, content: resolved });
+          const message: LlmMessage = { role, content: resolved };
+          if (presetOwner) markAsOpaqueMacroOutput(message);
+          result.push(message);
           breakdown.push({
             type: "block",
             name: block.name,
@@ -3693,24 +3739,19 @@ export async function assemblePrompt(
 
     // Content-bearing markers and regular blocks → resolve block.content
     const content = block.content || "";
-    if (
-      !phiMacroReferenced &&
-      /\{\{\s*(?:jailbreak|charJailbreak|charInstruction|charPostHistoryInstructions)\s*(?:\}\}|::)/i.test(
-        content,
-      )
-    ) {
-      phiMacroReferenced = true;
-    }
     const rawTokenCountContent = await evaluatePromptBlockTokenCountContent(
       content,
       macroEnv,
       block,
+      presetOwner,
     );
     delete macroEnv.extra._worldInfoAtMarkerMacroUsed;
     const rawResolved = await evaluatePromptBlockContent(
       content,
       macroEnv,
       block,
+      presetOwner,
+      assemblyId,
     );
     const attributesWorldInfoMarkerTokens =
       macroEnv.extra._worldInfoAtMarkerMacroUsed === true
@@ -3732,16 +3773,25 @@ export async function assemblePrompt(
           attributesWorldInfoMarkerTokens,
           blockName: block.name,
           blockId: block.id,
+          opaque: presetOwner !== null,
         });
       }
       continue;
     }
 
-    const resolved = normalizePromptBlockText(rawResolved);
+    const resolved = presetOwner
+      ? rawResolved.trim().length > 0
+        ? rawResolved
+        : ""
+      : normalizePromptBlockText(rawResolved);
     const tokenCountContent = !attributesWorldInfoMarkerTokens
       || rawTokenCountContent === undefined
       ? undefined
-      : normalizePromptBlockText(rawTokenCountContent);
+      : presetOwner
+        ? rawTokenCountContent.trim().length > 0
+          ? rawTokenCountContent
+          : ""
+        : normalizePromptBlockText(rawTokenCountContent);
     if (resolved) {
       const role: LlmMessage["role"] =
         (block.role as LlmMessage["role"]) || "system";
@@ -3758,9 +3808,12 @@ export async function assemblePrompt(
           blockName: block.name,
           blockId: block.id,
           marker: block.marker ?? undefined,
+          opaque: presetOwner !== null,
         });
       } else {
-        result.push({ role, content: resolved });
+        const message: LlmMessage = { role, content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(message);
+        result.push(message);
         breakdown.push({
           type: "block",
           name: block.name,
@@ -3783,7 +3836,7 @@ export async function assemblePrompt(
 
   // ---- Post-history instructions ----
   phaseStartedAt = performance.now();
-  if (!phiMacroReferenced && effectiveCharacter.post_history_instructions) {
+  if (!presetOwner && !hasPostHistoryInstructionsPlacement && effectiveCharacter.post_history_instructions) {
     const resolved = (await evaluateHostPromptSource(
       "{{charPostHistoryInstructions}}",
       macroEnv,
@@ -3796,7 +3849,7 @@ export async function assemblePrompt(
         name: "Post-History Instructions",
         role: "system",
         content: resolved,
-        marker: "jailbreak",
+        marker: "post_history_instructions",
       });
     }
   }
@@ -3952,7 +4005,7 @@ export async function assemblePrompt(
 
   // ---- Author's Note injection ----
   const authorsNote: AuthorsNote | null = chat.metadata?.authors_note ?? null;
-  if (authorsNote && authorsNote.content) {
+  if (!presetOwner && authorsNote && authorsNote.content) {
     const resolvedAN = (
       await evaluateForPromptAssembly(authorsNote.content, macroEnv)
     ).text;
@@ -4097,9 +4150,17 @@ export async function assemblePrompt(
   ) {
     const nudge = promptBehavior.continueNudge;
     if (nudge) {
-      const resolved = await evaluateHostPromptSource(nudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        nudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push(markAsContinueNudge({ role: "system", content: resolved }));
+        const msg = markAsContinueNudge({ role: "system", content: resolved });
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Continue Nudge",
@@ -4119,7 +4180,13 @@ export async function assemblePrompt(
         : "";
     let resolved = "";
     if (prompt) {
-      resolved = await evaluateHostPromptSource(prompt, macroEnv);
+      resolved = await evaluatePresetPromptSource(
+        prompt,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
     }
     if (userInput) {
       resolved = resolved ? `${resolved}\n\n${userInput}` : userInput;
@@ -4132,7 +4199,9 @@ export async function assemblePrompt(
       const role = completionSettings.continuePrefill === true
         ? "system"
         : "user";
-      result.push({ role, content: resolved });
+      const msg: LlmMessage = { role, content: resolved };
+      if (presetOwner && prompt) markAsOpaqueMacroOutput(msg);
+      result.push(msg);
       breakdown.push({
         type: "utility",
         name: "Impersonation Prompt",
@@ -4150,12 +4219,17 @@ export async function assemblePrompt(
       typeof last.content === "string" &&
       !last.content.trim()
     ) {
-      const resolved = await evaluateHostPromptSource(
+      const resolved = await evaluatePresetPromptSource(
         promptBehavior.sendIfEmpty,
         macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
       );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Send If Empty",
@@ -4179,9 +4253,17 @@ export async function assemblePrompt(
   ) {
     const nudge = promptBehavior.emptySendNudge;
     if (nudge) {
-      const resolved = await evaluateHostPromptSource(nudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        nudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Empty Send Nudge",
@@ -4207,9 +4289,17 @@ export async function assemblePrompt(
   ) {
     const groupNudge = promptBehavior.groupNudge;
     if (groupNudge) {
-      const resolved = await evaluateHostPromptSource(groupNudge, macroEnv);
+      const resolved = await evaluatePresetPromptSource(
+        groupNudge,
+        macroEnv,
+        "prompt_source:preset_setting",
+        presetOwner,
+        assemblyId,
+      );
       if (resolved) {
-        result.push({ role: "user", content: resolved });
+        const msg: LlmMessage = { role: "user", content: resolved };
+        if (presetOwner) markAsOpaqueMacroOutput(msg);
+        result.push(msg);
         breakdown.push({
           type: "utility",
           name: "Group Nudge",
@@ -4225,6 +4315,7 @@ export async function assemblePrompt(
   // assistant prefill would make the provider continue that text instead, while
   // the response still gets appended to the original chat message.
   const prefillParts: string[] = [];
+  let hasOwnedPrefill = false;
   let assistantReasoningPrefill: string | undefined;
   const impersonationPrefillEnabled =
     ctx.generationType !== "impersonate" ||
@@ -4260,8 +4351,17 @@ export async function assemblePrompt(
         ? completionSettings.assistantImpersonation
         : completionSettings.assistantPrefill;
   if (csPrefill) {
-    const resolvedPrefill = await evaluateHostPromptSource(csPrefill, macroEnv);
-    if (resolvedPrefill) prefillParts.push(resolvedPrefill);
+    const resolvedPrefill = await evaluatePresetPromptSource(
+      csPrefill,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
+    if (resolvedPrefill) {
+      prefillParts.push(resolvedPrefill);
+      if (presetOwner) hasOwnedPrefill = true;
+    }
   }
 
   // Moonshot/Kimi Partial Mode and DeepSeek Chat Prefix Completion can continue
@@ -4274,25 +4374,31 @@ export async function assemblePrompt(
     (connection?.provider === "moonshot" || connection?.provider === "deepseek") &&
     completionSettings.reasoningPrefill
   ) {
-    const resolvedReasoningPrefill = await evaluateHostPromptSource(
+    const resolvedReasoningPrefill = await evaluatePresetPromptSource(
       completionSettings.reasoningPrefill,
       macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
     );
     if (resolvedReasoningPrefill) {
       assistantReasoningPrefill = resolvedReasoningPrefill;
+      if (presetOwner) hasOwnedPrefill = true;
     }
   }
 
   if (prefillParts.length > 0 || assistantReasoningPrefill) {
     assistantPrefill = prefillParts.length > 0 ? prefillParts.join("") : undefined;
-    result.push({
+    const prefillMsg: LlmMessage = {
       role: "assistant",
       content: assistantPrefill ?? "",
       partial: true,
       ...(assistantReasoningPrefill
         ? { reasoning_content: assistantReasoningPrefill }
         : {}),
-    });
+    };
+    if (hasOwnedPrefill) markAsOpaqueMacroOutput(prefillMsg);
+    result.push(prefillMsg);
     breakdown.push({
       type: "utility",
       name: "Assistant Prefill",
@@ -4315,7 +4421,7 @@ export async function assemblePrompt(
     completionSettings,
     character,
     persona,
-    ctx.generationType,
+    standaloneHistorySeparators,
   );
 
   // ---- Apply pending append blocks ----
@@ -4357,12 +4463,6 @@ export async function assemblePrompt(
   // contain non-whitespace text".
   stripEmptyTextParts(result);
   profiler.addPhase("post-assembly-injections", performance.now() - phaseStartedAt);
-
-  // ---- Collapse all messages into a single user message (if enabled) ----
-  const advSettings: AdvancedSettings | undefined = prompts.advancedSettings;
-  if (advSettings?.collapseMessages) {
-    collapseToSingleUserMessage(result);
-  }
 
   // ---- Build parameters from sampler overrides + advanced settings + reasoning + custom body ----
   const parameters = buildParameters(
@@ -4558,6 +4658,7 @@ export async function assemblePrompt(
       ? { resolvedPreset: { id: preset.id, name: preset.name, metadata: preset.metadata } }
       : {}),
     trimIncompleteWords: prompts.advancedSettings?.trimIncompleteWords === true,
+    collapseMessages: prompts.advancedSettings?.collapseMessages === true,
     assistantPrefill,
     assistantReasoningPrefill,
     activatedWorldInfo:
@@ -4568,10 +4669,17 @@ export async function assemblePrompt(
     databankStats,
     contextClipStats,
     deferredWiState,
+    deferredCortexWarmJob: runningInAssemblyWorker() && prepareCortexWarmJob
+      ? await prepareCortexWarmJob().catch((err) => {
+          console.warn("[prompt-assembly] Preparing Cortex warm job failed:", err);
+          return undefined;
+        })
+      : undefined,
     deliberationHandledByMacro: !!(macroEnv.extra as any)
       ._deliberationMacroUsed,
     macroEnv,
     macroEnvSeed,
+    variableStateSeed,
   };
   } finally {
     // Release the deferred cortex warm-cache task now that the hot path is
@@ -6100,14 +6208,13 @@ export async function collectVectorActivatedWorldInfo(
  * bridge) and the full `activatedEntries` models (with content + outlet_name),
  * which `resolveWorldInfoOutlets` needs to populate `{{outlet::name}}`.
  */
-async function computeActivatedWorldInfoForChat(
+async function prepareWorldInfoActivationForChat(
   userId: string,
   chatId: string,
-): Promise<MergedWorldInfoEntriesResult> {
+): Promise<() => Promise<MergedWorldInfoEntriesResult>> {
   const chat = await chatsSvc.getChatAsync(userId, chatId);
   if (!chat) throw new Error("Chat not found");
 
-  const messages = chatsSvc.getMessages(userId, chatId);
   const character = chat.character_id
     ? (await charactersSvc.getCharacterAsync(userId, chat.character_id))
     : makeAssistantCharacter();
@@ -6137,15 +6244,13 @@ async function computeActivatedWorldInfoForChat(
       | Partial<WorldInfoSettings>
       | undefined) ?? {};
 
-  const wiResult = activateWorldInfo({
-    entries: wiSources.entries,
-    messages,
-    chatTurn: messages.length,
-    wiState,
-    settings: worldInfoSettings,
-  });
-
-  const [vectorActivated, embeddingConfig] = await Promise.all([
+  // Empty sources cannot activate anything. Avoid hydrating all stored swipes
+  // and history, and avoid querying embedding providers, for ordinary chats.
+  if (!wiSources.entries.some((entry) => !entry.disabled)) {
+    return async () => mergeActivatedWorldInfoEntries([], [], worldInfoSettings);
+  }
+  const messages = chatsSvc.getMessages(userId, chatId);
+  const loadVectorInputs = () => Promise.all([
     collectVectorActivatedWorldInfo(
       userId,
       chatId,
@@ -6157,16 +6262,42 @@ async function computeActivatedWorldInfoForChat(
     ),
     embeddingsSvc.getEmbeddingConfig(userId),
   ]);
-  return mergeActivatedWorldInfoEntries(
-    wiResult.activatedEntries,
-    vectorActivated,
-    worldInfoSettings,
-    wiSources.bookSourceMap,
-    wiSources.bookNameMap,
-    undefined,
-    undefined,
-    { hybridWeightMode: embeddingConfig.hybrid_weight_mode },
-  );
+  let vectorInputs: ReturnType<typeof loadVectorInputs> | undefined;
+  return async () => {
+    // Keep chance/group selection and mutable activation state per message.
+    // Only the immutable database and vector inputs are shared by a batch.
+    const wiResult = activateWorldInfo({
+      entries: wiSources.entries,
+      messages,
+      chatTurn: messages.length,
+      wiState: structuredClone(wiState),
+      settings: worldInfoSettings,
+    });
+    const [vectorActivated, embeddingConfig] = await (vectorInputs ??= loadVectorInputs());
+    return mergeActivatedWorldInfoEntries(
+      wiResult.activatedEntries,
+      vectorActivated,
+      worldInfoSettings,
+      wiSources.bookSourceMap,
+      wiSources.bookNameMap,
+      undefined,
+      undefined,
+      { hybridWeightMode: embeddingConfig.hybrid_weight_mode },
+    );
+  };
+}
+
+/** Shares read inputs only within one request; never caches activation results. */
+export function createWorldInfoEntriesLoaderForChat(userId: string, chatId: string) {
+  let prepared: ReturnType<typeof prepareWorldInfoActivationForChat> | undefined;
+  return async () => {
+    prepared ??= prepareWorldInfoActivationForChat(userId, chatId);
+    return (await (await prepared)()).activatedEntries;
+  };
+}
+
+async function computeActivatedWorldInfoForChat(userId: string, chatId: string) {
+  return (await prepareWorldInfoActivationForChat(userId, chatId))();
 }
 
 /**
@@ -6179,6 +6310,16 @@ export async function getActivatedWorldInfoForChat(
   chatId: string,
 ): Promise<ActivatedWorldInfoEntry[]> {
   return (await computeActivatedWorldInfoForChat(userId, chatId)).activatedWorldInfo;
+}
+
+export async function getResolvedWorldInfoForChat(
+  userId: string, chatId: string, reserveTokens?: number,
+): Promise<{ content: string; role: "system" | "user" | "assistant" }[]> {
+  if (reserveTokens !== undefined && !Number.isFinite(reserveTokens)) {
+    throw new TypeError("World info reserve must be a finite number");
+  }
+  const result = await assemblePrompt({ userId, chatId, generationType: "normal", macroCommit: false, worldInfoQuery: { reserveTokens } });
+  return result.messages as { content: string; role: "system" | "user" | "assistant" }[];
 }
 
 /**
@@ -6311,8 +6452,150 @@ function formatMemoryOutput(
 }
 
 /**
+ * Populate combined memory and Cortex macros from the same cached retrieval
+ * context for prompt assembly and macro previews. This does not start Cortex
+ * warming, extraction, or rebuilds. Persisted graph context is available even
+ * with a cold vector cache, alongside available basic recall.
+ */
+export async function populateMemoryMacroContext({
+  userId,
+  chat,
+  character,
+  messages,
+  macroEnv,
+  chatMemorySettings: chatMemSettings,
+  perChatOverrides = (chat.metadata?.memory_settings as
+    import("./embeddings.service").PerChatMemoryOverrides | undefined) ?? null,
+  cortexConfig = memoryCortex.getCortexConfig(userId),
+  excludeMessageId,
+  cortexCache,
+  historyPlan,
+}: {
+  userId: string;
+  chat: Chat;
+  character: Character | null;
+  messages: Message[];
+  macroEnv: MacroEnv;
+  chatMemorySettings: import("./embeddings.service").ChatMemorySettings | null;
+  perChatOverrides?: import("./embeddings.service").PerChatMemoryOverrides | null;
+  cortexConfig?: memoryCortex.MemoryCortexConfig;
+  excludeMessageId?: string;
+  cortexCache?: import("./memory-cortex/types").CortexCacheSnapshot;
+  historyPlan?: CortexHistoryPlan | null;
+}) {
+  const cortexEnabledForChat = memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata);
+  const memorySettings = chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS;
+  const maxDistance = cortexEnabledForChat
+    ? await embeddingsSvc.getChatMemoryDistanceThreshold(userId, chatMemSettings) : 0;
+  if (historyPlan === undefined && cortexEnabledForChat &&
+      (cortexConfig.replaceConsolidatedMessagesInContext || cortexConfig.replaceArcSummariesInContext)) {
+    const anchorId = chat.metadata?.context_history_anchor_message_id;
+    const anchorIndex = messages.find((m) => m.id === anchorId && m.extra?.hidden !== true)?.index_in_chat;
+    historyPlan = buildCortexHistoryPlan(chat.id, selectCortexHistoryMessages(messages,
+      settingsSvc.getSetting(userId, "summarization")?.value, anchorIndex), cortexConfig, anchorIndex);
+  }
+  // Revalidate retrieved sources against this turn's tail; read saved graph
+  // context locally when no usable vector result is cached.
+  const cortexResult = cortexEnabledForChat
+    ? memoryCortex.readCortexPromptContext(
+        {
+          chatId: chat.id,
+          queryText: await buildQueryText(
+            messages, memorySettings, buildMacroEnvForChat(userId, chat.id), getReasoningStripOptions(userId),
+          ),
+        },
+        cortexConfig,
+        buildMemoryExcludeMessageIds(messages, memorySettings, perChatOverrides, excludeMessageId),
+        cortexCache,
+        maxDistance,
+      )
+    : null;
+  if (cortexResult && historyPlan?.replacedMessageIds.size) {
+    cortexResult.memories = filterCortexMemoriesForPrompt(chat.id, cortexResult.memories, [...historyPlan.replacedMessageIds]);
+  }
+  if (cortexResult && historyPlan?.suppressArcContext) cortexResult.arcContext = null;
+  let memoryResult: MemoryRetrievalResult | null = null;
+  if (cortexResult) {
+    const cortexMemoryResult = formatCortexForAssembly(
+      cortexResult,
+      cortexConfig,
+      character,
+      macroEnv,
+      chat.id,
+      chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS,
+    );
+    if (hasCortexContent(cortexResult, macroEnv)) memoryResult = cortexMemoryResult;
+  }
+
+  // Graph-only Cortex context can accompany ordinary cached chunk recall.
+  if (!memoryResult || cortexResult?.memories.length === 0) {
+    const basicRecall = await safeCollectChatVectorMemory(
+      userId, chat.id, messages, chatMemSettings, perChatOverrides, excludeMessageId, historyPlan?.replacedMessageIds,
+    );
+    memoryResult = memoryResult
+      ? {
+          ...basicRecall,
+          enabled: true,
+          formatted: [basicRecall.formatted, memoryResult.formatted].filter(Boolean).join("\n\n"),
+        }
+      : basicRecall;
+  }
+
+  // Merge linked cortex data (vaults + interlinks) if available
+  const cachedLinkedCortexResult = cortexEnabledForChat
+    ? memoryCortex.getCachedLinkedCortexResult(chat.id, cortexCache)
+    : null;
+  const linkedCortexResult = cachedLinkedCortexResult ? filterLinkedCortexByDistance(cachedLinkedCortexResult, maxDistance) : null;
+  let linkedMemoryText = "";
+  if (
+    linkedCortexResult &&
+    (linkedCortexResult.vaults.length > 0 ||
+      linkedCortexResult.interlinks.length > 0)
+  ) {
+    const linkedBudget = Math.floor(cortexConfig.contextTokenBudget * 0.3);
+    const linkedFormatted = memoryCortex.formatLinkedCortexSection(
+      linkedCortexResult.vaults,
+      linkedCortexResult.interlinks,
+      {
+        mode: cortexConfig.formatterMode,
+        tokenBudget: linkedBudget,
+        currentSpeakerName: character?.name,
+      },
+    );
+    linkedMemoryText = linkedFormatted.text;
+  }
+
+  // Store in macroEnv for {{memories}} macro access
+  const combinedFormatted = linkedMemoryText
+    ? memoryResult.formatted
+      ? memoryResult.formatted + "\n\n" + linkedMemoryText
+      : linkedMemoryText
+    : memoryResult.formatted;
+
+  const memoryInjectionStrategy =
+    chatMemSettings?.injectionStrategy ??
+    embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS.injectionStrategy;
+  const effectiveMemoryEnabled =
+    (memoryResult.enabled || !!linkedMemoryText) && memoryInjectionStrategy !== "disabled";
+  const memoryFallbackAllowed =
+    memoryInjectionStrategy === "fallback" ||
+    !!macroEnv.extra.cortex?.formatted ||
+    !!linkedMemoryText;
+
+  macroEnv.extra.memory = {
+    chunks: memoryResult.chunks,
+    formatted: combinedFormatted,
+    count: memoryResult.count,
+    enabled: effectiveMemoryEnabled,
+    settings: chatMemSettings ?? embeddingsSvc.DEFAULT_CHAT_MEMORY_SETTINGS,
+  };
+
+  return { memoryResult, combinedFormatted, effectiveMemoryEnabled, memoryFallbackAllowed };
+}
+
+/**
  * Format a CortexResult into a MemoryRetrievalResult and populate the macro
- * environment. Used by both the warm-cache and await-cortex branches.
+ * environment for the shared memory context setup.
  */
 function formatCortexForAssembly(
   cortexResult: memoryCortex.CortexResult,
@@ -6452,7 +6735,8 @@ export async function collectChatVectorMemory(
   perChatOverrides?:
     | import("./embeddings.service").PerChatMemoryOverrides
     | null,
-  _excludeMessageId?: string,
+  excludeMessageId?: string,
+  additionalExcludedMessageIds?: ReadonlySet<string>,
 ): Promise<MemoryRetrievalResult> {
   const result = await readCachedChatMemory(
     userId,
@@ -6460,22 +6744,23 @@ export async function collectChatVectorMemory(
     messages,
     chatMemorySettings ?? null,
     perChatOverrides ?? null,
+    excludeMessageId,
   );
 
-  if (_excludeMessageId && result.chunks.length > 0) {
+  if (result.chunks.length > 0) {
+    const cfg = await embeddingsSvc.getEmbeddingConfig(userId);
+    const settings = embeddingsSvc.resolveEffectiveChatMemorySettings(chatMemorySettings ?? null, cfg);
+    const excludedIds = new Set(buildMemoryExcludeMessageIds(messages, settings, perChatOverrides, excludeMessageId));
+    for (const id of additionalExcludedMessageIds ?? []) excludedIds.add(id);
     const filteredChunks = result.chunks.filter((chunk) => {
       const messageIds = Array.isArray(chunk.metadata?.messageIds)
         ? (chunk.metadata.messageIds as string[])
         : null;
-      return !(messageIds && messageIds.includes(_excludeMessageId));
+      return passesMemoryDistanceThreshold(chunk.score, settings.similarityThreshold) &&
+        !messageIds?.some((id) => excludedIds.has(id));
     });
 
     if (filteredChunks.length !== result.chunks.length) {
-      const cfg = await embeddingsSvc.getEmbeddingConfig(userId);
-      const settings = embeddingsSvc.resolveEffectiveChatMemorySettings(
-        chatMemorySettings ?? null,
-        cfg,
-      );
       return {
         chunks: filteredChunks,
         formatted: formatMemoryOutput(filteredChunks, settings),
@@ -6646,6 +6931,9 @@ function applyAppendGroup(
           result[i] = { ...result[i], content: parts };
         }
         markPreserveDisplayReasoningDelimiters(result[i]);
+        if (group.some((append) => append.opaque)) {
+          markAsOpaqueMacroOutput(result[i]);
+        }
         for (const append of group) {
           breakdown.push({
             type: "append",
@@ -6683,7 +6971,8 @@ function mergeConsecutiveUserMessages(
   let remaining = count;
   let i = startIdx;
   while (i < startIdx + remaining - 1) {
-    if (result[i].role === "user" && result[i + 1]?.role === "user") {
+    if (result[i].role === "user" && result[i + 1]?.role === "user" &&
+        !(result[i] as any)[CORTEX_HISTORY_SUMMARY_KEY] && !(result[i + 1] as any)[CORTEX_HISTORY_SUMMARY_KEY]) {
       const a = result[i].content;
       const b = result[i + 1].content;
 
@@ -6804,6 +7093,7 @@ function stripReasoningFromChatHistory(
   let reasoningBlocksSeen = 0;
 
   for (let i = endIdx - 1; i >= firstChatIdx; i--) {
+    if ((result[i] as any)[CORTEX_HISTORY_SUMMARY_KEY]) continue;
     if (result[i].role !== "assistant") continue;
     const content = result[i].content;
     const stripped =
@@ -6987,6 +7277,7 @@ function applyContextFilters(
   const endIdx = firstChatIdx + historyCount;
 
   for (let i = firstChatIdx; i < endIdx; i++) {
+    if ((result[i] as any)[CORTEX_HISTORY_SUMMARY_KEY]) continue;
     const content = result[i].content;
     if (typeof content !== "string") continue;
 
@@ -7052,7 +7343,7 @@ function applyCompletionSettings(
   settings: CompletionSettings,
   character: Character,
   persona: Persona | null,
-  generationType: GenerationType,
+  standaloneHistorySeparators: WeakSet<LlmMessage>,
 ): void {
   const squash = settings.squashSystemMessages;
   const noSystem = settings.useSystemPrompt === false;
@@ -7063,20 +7354,21 @@ function applyCompletionSettings(
   // when we emit a message. Consecutive system messages are merged into the
   // write-pointer's current position.
   let write = 0;
+  let previousWasMergeableSystem = false;
   for (let read = 0; read < result.length; read++) {
     let msg = result[read];
 
-    // Squash: merge consecutive system messages into the previous written message
-    // If noSystem is true, the previous system message was already converted to "user",
-    // so we must check if it was originally a system message. We can tag it to know.
+    // Track the original role so role conversion still permits system squashing.
     const isSystem = msg.role === "system";
+    const isMergeableSystem = isSystem && !standaloneHistorySeparators.has(msg);
 
     if (
       squash &&
-      isSystem &&
+      isMergeableSystem &&
       !isContinueNudge(msg) &&
-      write > 0 &&
-      (result[write - 1] as any)._fromSystem
+      previousWasMergeableSystem &&
+      isOpaqueMacroOutputMessage(msg) ===
+        isOpaqueMacroOutputMessage(result[write - 1])
     ) {
       const prev = result[write - 1];
       let newContent = "";
@@ -7101,11 +7393,6 @@ function applyCompletionSettings(
     // useSystemPrompt false: convert system → user
     if (noSystem && isSystem) {
       msg = { ...msg, role: "user" };
-    }
-
-    // Tag the message if it originated as a system message so squash can find it
-    if (isSystem) {
-      (msg as any)._fromSystem = true;
     }
 
     // namesBehavior: 1 = add name field, 2 = prepend "Name: " to content
@@ -7143,6 +7430,7 @@ function applyCompletionSettings(
 
     if (write !== read) result[write] = msg;
     else if (msg !== result[read]) result[write] = msg;
+    previousWasMergeableSystem = isMergeableSystem;
     write++;
   }
 
@@ -7162,7 +7450,7 @@ function applyCompletionSettings(
  *
  * Mutates the `result` array in place.
  */
-function collapseToSingleUserMessage(result: LlmMessage[]): void {
+export function collapseToSingleUserMessage(result: LlmMessage[]): void {
   if (result.length <= 1) return;
 
   const textChunks: string[] = [];
@@ -7744,7 +8032,7 @@ export function buildParameters(
     applyProviderReasoningOffSwitch(params, providerName, modelName);
   }
 
-  return params;
+  return omitDisabledPenalties(params);
 }
 
 /**
@@ -7758,7 +8046,9 @@ export function buildParameters(
  *                Anthropic-only: `thinkingDisplay` ('summarized' | 'omitted') maps to the
  *                `thinking.display` field. On Opus 4.7+ the API defaults to 'omitted' when
  *                unset, so users must opt in to 'summarized' to receive summary text.
- * - Google:      thinkingConfig.thinkingLevel (3.x) or thinkingBudget (2.5)
+ * - Google:      thinkingConfig.thinkingLevel (3.x/4.x) or thinkingBudget (2.5).
+ *                Gemini 4 Hydrogen and Neon additionally support "xhigh".
+ *                Gemini Helium supports "minimal" through "xhigh".
  * - DeepSeek:    thinking + reasoning_effort (OpenAI-format API). Effort is
  *                normalized to high/max per the official docs.
  * - OpenRouter:  reasoning: { effort } with values: none/minimal/low/medium/high/xhigh
@@ -7776,10 +8066,9 @@ export function buildParameters(
  *                use thinking: { type: "enabled" }.
  * - Z.AI:        thinking: { type: "enabled" } plus an optional user-selected
  *                `clear_thinking` value and reasoning_effort for GLM-5.x models.
- *                GLM-5.3 accepts low/high/max; older GLM-5 models retain their
- *                compatibility values. GLM-4.5+ supports
- *                the same user-selected clear-thinking behaviour without
- *                reasoning_effort.
+ *                GLM-5.3 and GLM-5.4 accept low/high/max. Older GLM-5 models
+ *                retain their compatibility values. GLM-4.5+ supports
+ *                user-selected clear-thinking behaviour.
  * - Others:      reasoning: { effort } (generic OpenAI-compatible passthrough)
  */
 export function injectReasoningParams(
@@ -7842,8 +8131,11 @@ export function injectReasoningParams(
     }
   } else if (providerName === "google" || providerName === "google_vertex") {
     // Google Gemini / Vertex AI: thinkingConfig with thinkingLevel
-    // Valid levels: minimal, low, medium, high
-    const validLevels = new Set(["minimal", "low", "medium", "high"]);
+    const validLevels = isGeminiHelium(model)
+      ? ["minimal", "low", "medium", "high", "xhigh"]
+      : supportsGeminiXhigh(model)
+        ? ["low", "medium", "high", "xhigh"]
+        : ["minimal", "low", "medium", "high"];
     const existing =
       params.thinkingConfig && typeof params.thinkingConfig === "object"
         ? params.thinkingConfig
@@ -7855,7 +8147,7 @@ export function injectReasoningParams(
     params.thinkingConfig = {
       ...existing,
       thinkingLevel:
-        existing.thinkingLevel ?? (validLevels.has(effort) ? effort : "medium"),
+        existing.thinkingLevel ?? (validLevels.includes(effort) ? effort : "medium"),
       includeThoughts: true,
     };
   } else if (providerName === "openrouter") {
@@ -7951,12 +8243,10 @@ export function injectReasoningParams(
 
     const isGlm5 = model ? /^glm-5/i.test(model) : false;
     if (isGlm5 && params.reasoning_effort === undefined) {
-      const isGlm53 = /^glm-5\.3(?:$|[\[.:@-])/i.test(model || "");
-      const validEfforts = isGlm53
+      const validEfforts = zaiRequiresThinking(model)
         ? new Set(["low", "high", "max"])
         : new Set(["max", "xhigh", "high", "medium", "low", "minimal", "none"]);
-      // "auto" maps to the documented default deep-reasoning level. Values
-      // outside GLM-5.3's low/high/max contract also fall back to max.
+      // "auto" and unsupported values map to Z.ai's default effort.
       params.reasoning_effort =
         effort === "auto" ? "max" : validEfforts.has(effort) ? effort : "max";
     }
@@ -8032,9 +8322,8 @@ export function applyProviderReasoningOffSwitch(
   }
 
   if (providerName === "zai") {
-    if (/^glm-5\.3(?:$|[\[.:@-])/i.test(modelName || "")) {
-      // GLM-5.3 and GLM-5.3-Flash use forced thinking. Keep the request valid
-      // and map the user's "off" preference to the lightest supported effort.
+    if (zaiRequiresThinking(modelName)) {
+      // Use the lightest supported effort when the model requires thinking.
       params.thinking = { type: "enabled" };
       params.reasoning_effort = "low";
       return;
@@ -8088,6 +8377,8 @@ async function onelinerImpersonation(
     reasoningEffort?: string;
     thinkingDisplay?: string;
   } | null,
+  presetOwner?: PresetPromptOwner | null,
+  assemblyId?: string,
 ): Promise<AssemblyResult> {
   const result: LlmMessage[] = [];
   const breakdown: AssemblyBreakdownEntry[] = [];
@@ -8102,6 +8393,9 @@ async function onelinerImpersonation(
       )?.index_in_chat
     : undefined;
 
+  const cortexConfig = memoryCortex.getCortexConfig(ctx.userId);
+  const historyPlan = memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata)
+    ? buildCortexHistoryPlan(chat.id, messages, cortexConfig, contextAnchorIndex) : null;
   // Chat history
   let messageCount = 0;
   let impHistYieldCounter = 0;
@@ -8112,7 +8406,15 @@ async function onelinerImpersonation(
     } else if (ctx.signal?.aborted) {
       throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
     }
-    const role: "user" | "assistant" = msg.is_user ? "user" : "assistant";
+    const role = getMessageRole(msg);
+    const replacement = historyPlan?.replacements.get(msg.id);
+    if (replacement) {
+      result.push(markAsChatHistory({ role, content: replacement.content,
+        [CORTEX_HISTORY_SUMMARY_KEY]: true } as LlmMessage, { id: msg.id, index_in_chat: msg.index_in_chat }));
+      messageCount++;
+      continue;
+    }
+    if (historyPlan?.replacedMessageIds.has(msg.id)) continue;
     const visibleResolvedContent = await withJsonBlocksProtected(shieldMessageLiterals(msg.content, msg), macroEnv, async (protectedContent) =>
       healFormattingArtifacts((await evaluate(protectedContent, macroEnv, registry)).text),
     );
@@ -8142,7 +8444,13 @@ async function onelinerImpersonation(
     typeof ctx.impersonateInput === "string" ? ctx.impersonateInput.trim() : "";
   let resolved = "";
   if (prompt) {
-    resolved = await evaluateHostPromptSource(prompt, macroEnv);
+    resolved = await evaluatePresetPromptSource(
+      prompt,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
   }
   if (userInput) {
     resolved = resolved ? `${resolved}\n\n${userInput}` : userInput;
@@ -8151,7 +8459,9 @@ async function onelinerImpersonation(
     const role = completionSettings.continuePrefill === true
       ? "system"
       : "user";
-    result.push({ role, content: resolved });
+    const msg: LlmMessage = { role, content: resolved };
+    if (presetOwner && prompt) markAsOpaqueMacroOutput(msg);
+    result.push(msg);
     breakdown.push({
       type: "utility",
       name: "Impersonation Prompt",
@@ -8169,10 +8479,18 @@ async function onelinerImpersonation(
     completionSettings.assistantImpersonation ||
     completionSettings.assistantPrefill;
   if (prefillEnabled && csPrefill) {
-    const resolvedPrefill = await evaluateHostPromptSource(csPrefill, macroEnv);
+    const resolvedPrefill = await evaluatePresetPromptSource(
+      csPrefill,
+      macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
+    );
     if (resolvedPrefill) {
       assistantPrefill = resolvedPrefill;
-      result.push({ role: "assistant", content: assistantPrefill, partial: true });
+      const prefillMsg: LlmMessage = { role: "assistant", content: assistantPrefill, partial: true };
+      if (presetOwner) markAsOpaqueMacroOutput(prefillMsg);
+      result.push(prefillMsg);
       breakdown.push({
         type: "utility",
         name: "Assistant Prefill",
@@ -8187,9 +8505,12 @@ async function onelinerImpersonation(
     (connection?.provider === "moonshot" || connection?.provider === "deepseek") &&
     completionSettings.reasoningPrefill
   ) {
-    const resolvedReasoningPrefill = await evaluateHostPromptSource(
+    const resolvedReasoningPrefill = await evaluatePresetPromptSource(
       completionSettings.reasoningPrefill,
       macroEnv,
+      "prompt_source:preset_setting",
+      presetOwner,
+      assemblyId,
     );
     if (resolvedReasoningPrefill) {
       assistantReasoningPrefill = resolvedReasoningPrefill;
@@ -8198,13 +8519,16 @@ async function onelinerImpersonation(
       );
       if (prefillMessage) {
         prefillMessage.reasoning_content = assistantReasoningPrefill;
+        if (presetOwner) markAsOpaqueMacroOutput(prefillMessage);
       } else {
-        result.push({
+        const prefillMsg: LlmMessage = {
           role: "assistant",
           content: "",
           partial: true,
           reasoning_content: assistantReasoningPrefill,
-        });
+        };
+        if (presetOwner) markAsOpaqueMacroOutput(prefillMsg);
+        result.push(prefillMsg);
       }
       breakdown.push({
         type: "utility",
@@ -8290,9 +8614,14 @@ async function legacyAssembly(
   userId?: string,
   userInput?: string,
   signal?: AbortSignal,
+  presetHistory?: PresetHistorySnapshot,
 ): Promise<AssemblyResult> {
   const llmMessages: LlmMessage[] = [];
   const breakdown: AssemblyBreakdownEntry[] = [];
+  const cortexConfig = userId ? memoryCortex.getCortexConfig(userId) : null;
+  const anchorIndex = messages.find((m) => m.id === chat?.metadata?.context_history_anchor_message_id && m.extra?.hidden !== true)?.index_in_chat;
+  const historyPlan = chat && cortexConfig && memoryCortex.isCortexEnabledForChat(cortexConfig, chat.metadata)
+    ? buildCortexHistoryPlan(chat.id, messages, cortexConfig, anchorIndex) : null;
 
   // Initialize macros for legacy path too
   initMacros();
@@ -8334,6 +8663,8 @@ async function legacyAssembly(
       : resolveCharacterWithAlternateFields(character as Character, chatObj);
 
     macroEnv = buildEnv({
+      userId,
+      presetHistory,
       character: legacyEffectiveChar,
       focusedCharacter: legacyFocusedChar,
       persona: persona ?? null,
@@ -8441,6 +8772,7 @@ async function legacyAssembly(
       userId,
       chat.id,
       messages,
+      undefined, undefined, undefined, historyPlan?.replacedMessageIds,
     );
     if (legacyMemoryResult.count > 0) {
       const memoryContent = legacyMemoryResult.formatted;
@@ -8464,6 +8796,7 @@ async function legacyAssembly(
   const legacyAttachmentSources = new Map<string, MessageAttachment>();
   for (const m of messages) {
     if (m.extra?.hidden === true) continue;
+    if (historyPlan?.replacedMessageIds.has(m.id)) continue;
     const atts = attachmentsForContext(m, legacyGeneratedImageContextPolicy);
     for (const att of atts) {
       if (att.image_id) legacyAttachmentSources.set(attachmentCacheKey(att), att);
@@ -8484,6 +8817,14 @@ async function legacyAssembly(
   let legacyHistYieldCounter = 0;
   for (const m of messages) {
     if (m.extra?.hidden === true) continue;
+    const replacement = historyPlan?.replacements.get(m.id);
+    if (replacement) {
+      llmMessages.push(markAsChatHistory({ role: getMessageRole(m), content: replacement.content,
+        [CORTEX_HISTORY_SUMMARY_KEY]: true } as LlmMessage, { id: m.id, index_in_chat: m.index_in_chat }));
+      legacyHistoryCount++;
+      continue;
+    }
+    if (historyPlan?.replacedMessageIds.has(m.id)) continue;
     if ((legacyHistYieldCounter++ & 15) === 0) {
       await yieldAndCheckAbort(signal);
     } else if (signal?.aborted) {
@@ -8521,9 +8862,9 @@ async function legacyAssembly(
       llmMessages.push(
         markAsChatHistory(
           {
-            role: (m.is_user ? "user" : "assistant") as LlmMessage["role"],
+            role: getMessageRole(m),
             content: parts.length > 0 ? parts : resolved,
-            ...getStoredReasoningCarrier(m),
+            ...getStoredReasoningCarrier(m, connection),
           },
           {
             id: m.id,
@@ -8536,9 +8877,9 @@ async function legacyAssembly(
       llmMessages.push(
         markAsChatHistory(
           {
-            role: (m.is_user ? "user" : "assistant") as LlmMessage["role"],
+            role: getMessageRole(m),
             content: resolved,
-            ...getStoredReasoningCarrier(m),
+            ...getStoredReasoningCarrier(m, connection),
           },
           {
             id: m.id,

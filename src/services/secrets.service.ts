@@ -145,17 +145,27 @@ function ensureSystemPrincipalRow(): void {
   ).run(now, now, SYSTEM_SECRET_PRINCIPAL);
 }
 
+const UPSERT_SECRET = `INSERT INTO secrets (key, encrypted_value, iv, tag, user_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+  ON CONFLICT(key, user_id) DO UPDATE SET encrypted_value = excluded.encrypted_value, iv = excluded.iv, tag = excluded.tag, updated_at = excluded.updated_at`;
+
 export async function putSecret(userId: string, key: string, value: string): Promise<void> {
   if (userId === SYSTEM_SECRET_PRINCIPAL) ensureSystemPrincipalRow();
   const { encrypted, iv, tag } = await encrypt(value);
-  const now = Math.floor(Date.now() / 1000);
+  getDb().query(UPSERT_SECRET).run(key, encrypted, iv, tag, userId, Math.floor(Date.now() / 1000));
+}
 
-  getDb()
-    .query(
-      `INSERT INTO secrets (key, encrypted_value, iv, tag, user_id, updated_at) VALUES (?, ?, ?, ?, ?, ?)
-       ON CONFLICT(key, user_id) DO UPDATE SET encrypted_value = excluded.encrypted_value, iv = excluded.iv, tag = excluded.tag, updated_at = excluded.updated_at`
-    )
-    .run(key, encrypted, iv, tag, userId, now);
+/** Encrypt first, then commit related secrets together. */
+export async function putSecrets(userId: string, values: Record<string, string>): Promise<void> {
+  const rows = await Promise.all(Object.entries(values).map(async ([key, value]) => ({
+    key, ...await encrypt(value),
+  })));
+  const db = getDb();
+  const upsert = db.query(UPSERT_SECRET);
+  const now = Math.floor(Date.now() / 1000);
+  db.transaction(() => {
+    if (userId === SYSTEM_SECRET_PRINCIPAL) ensureSystemPrincipalRow();
+    for (const row of rows) upsert.run(row.key, row.encrypted, row.iv, row.tag, userId, now);
+  }).immediate();
 }
 
 export async function getSecret(userId: string, key: string): Promise<string | null> {

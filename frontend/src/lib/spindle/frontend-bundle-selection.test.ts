@@ -39,4 +39,45 @@ describe('selectFrontendBundle', () => {
     const legacy = { ...manifest, entry_frontend_widget: undefined } as SpindleManifest
     expect(selectFrontendBundle(legacy, true).kind).toBe('application')
   })
+
+  test('attaches host-served asset metadata for application and widget entries', () => {
+    const withAssets = {
+      ...manifest,
+      frontend_assets_cache_key: 'asset-key',
+      frontend_assets_entry: 'frontend.js',
+      frontend_assets_widget_entry: 'widget.js',
+    } as WidgetFrontendManifest
+    expect(selectFrontendBundle(withAssets, false)).toEqual({
+      kind: 'application',
+      entry: 'dist/frontend.js',
+      endpoint: 'frontend',
+      cacheKey: 'full-key',
+      assetEntry: 'frontend.js',
+      assetVersion: 'asset-key',
+    })
+    expect(selectFrontendBundle(withAssets, true)).toEqual({
+      kind: 'widget',
+      entry: 'dist/widget.js',
+      endpoint: 'frontend/widget',
+      cacheKey: 'widget-key',
+      assetEntry: 'widget.js',
+      assetVersion: 'asset-key',
+    })
+  })
+
+  test('falls back to manifest version for host-provided asset entries without a directory key', () => {
+    const withoutKey = {
+      ...manifest,
+      frontend_assets_entry: 'frontend.js',
+      frontend_assets_cache_key: undefined,
+    } as WidgetFrontendManifest
+    expect(selectFrontendBundle(withoutKey, false)).toEqual({
+      kind: 'application',
+      entry: 'dist/frontend.js',
+      endpoint: 'frontend',
+      cacheKey: 'full-key',
+      assetEntry: 'frontend.js',
+      assetVersion: 'version-1.0.0',
+    })
+  })
 })

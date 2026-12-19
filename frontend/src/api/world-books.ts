@@ -1,4 +1,5 @@
-import { get, post, postBlob, put, patch, del, type RequestOptions } from './client'
+import { get, post, put, patch, del, type RequestOptions } from './client'
+import type { LorebookEntryToggle, LorebookSummary } from '../../../src/shared/lorebook-controls'
 import type {
   WorldBook, CreateWorldBookInput, UpdateWorldBookInput,
   WorldBookEntry, CreateWorldBookEntryInput, UpdateWorldBookEntryInput,
@@ -9,7 +10,7 @@ import type {
   RenameWorldBookFolderResponse, DeleteWorldBookFolderResponse,
   WorldBookEntryFolderActionInput, WorldBookEntryOrganizationSummary,
 } from '@/types/api'
-import { triggerBlobDownload } from '@/lib/downloads'
+import { triggerBlobDownload, triggerUrlDownload } from '@/lib/downloads'
 
 export type WorldBookExportFormat = 'lumiverse' | 'character_book' | 'sillytavern'
 
@@ -27,13 +28,21 @@ export const worldBooksApi = {
     return get<PaginatedResult<WorldBook>>('/world-books', params)
   },
 
-  async listAll() {
+  listCatalog(params: { search: string; limit: number; offset: number }, options?: RequestOptions) {
+    return get<PaginatedResult<LorebookSummary>>('/world-books/catalog', params, options)
+  },
+
+  listEntryToggles(bookId: string, params: { search: string; limit: number; offset: number }, options?: RequestOptions) {
+    return get<PaginatedResult<LorebookEntryToggle>>(`/world-books/${bookId}/entry-toggles`, params, options)
+  },
+
+  async listAll(options?: RequestOptions) {
     const pageSize = 200
     const data: WorldBook[] = []
     let offset = 0
     let total = Number.POSITIVE_INFINITY
     while (offset < total) {
-      const page = await get<PaginatedResult<WorldBook>>('/world-books', { limit: pageSize, offset })
+      const page = await get<PaginatedResult<WorldBook>>('/world-books', { limit: pageSize, offset }, options)
       data.push(...page.data)
       total = page.total
       if (page.data.length === 0) break
@@ -42,8 +51,8 @@ export const worldBooksApi = {
     return data
   },
 
-  get(id: string) {
-    return get<WorldBook>(`/world-books/${id}`)
+  get(id: string, options?: RequestOptions) {
+    return get<WorldBook>(`/world-books/${id}`, undefined, options)
   },
 
   create(input: CreateWorldBookInput) {
@@ -173,14 +182,17 @@ export const worldBooksApi = {
     return post<{ updated: number }>('/world-books/bulk-move-folder', { ids, folder })
   },
 
-  bulkExport(ids: string[], format: WorldBookExportFormat = 'lumiverse') {
-    return postBlob('/world-books/bulk-export', { ids, format })
+  async downloadWorldBookArchive(ids: string[], format: WorldBookExportFormat) {
+    const prepared = await post<{ archiveUrl: string; filename: string }>(
+      '/world-books/bulk-export/prepare', { ids, format },
+    )
+    await triggerUrlDownload(prepared.archiveUrl, prepared.filename)
   },
 
   async downloadWorldBook(bookId: string, bookName: string, format: WorldBookExportFormat = 'lumiverse') {
     const data = await worldBooksApi.export(bookId, format)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-    triggerBlobDownload(blob, `${sanitizeDownloadName(bookName)}.json`)
+    await triggerBlobDownload(blob, `${sanitizeDownloadName(bookName)}.json`)
   },
 
   importJson(payload: Record<string, any>) {

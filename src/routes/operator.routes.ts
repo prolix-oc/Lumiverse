@@ -48,6 +48,7 @@ import {
   SYSTEM_SECRET_PRINCIPAL,
 } from "../services/secrets.service";
 import { parsePagination } from "../services/pagination";
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 
 const app = new Hono();
 const CHECKPOINT_MODES = new Set(["PASSIVE", "FULL", "RESTART", "TRUNCATE"]);
@@ -61,6 +62,8 @@ app.get("/status", async (c) => {
   const status = await operatorService.getFullStatus();
   return c.json(status);
 });
+
+app.get("/subprocesses", (c) => c.json({ parentPid: process.pid, processes: subprocessSupervisor.status }));
 
 app.get("/database", async (c) => {
   const userId = c.get("userId");
@@ -77,10 +80,9 @@ app.get("/sharp", (c) => {
 });
 
 app.put("/sharp", async (c) => {
-  const userId = c.get("userId");
   const body = await c.req.json().catch(() => null);
   try {
-    return c.json(putSharpSettings(userId, body ?? {}));
+    return c.json(putSharpSettings(body ?? {}));
   } catch (err) {
     if (err instanceof InvalidSettingError) {
       return c.json({ error: err.message }, 400);
@@ -104,10 +106,9 @@ app.get("/dns", (c) => {
 });
 
 app.put("/dns", async (c) => {
-  const userId = c.get("userId");
   const body = await c.req.json().catch(() => null);
   try {
-    return c.json(putDnsSettings(userId, body ?? {}));
+    return c.json(putDnsSettings(body ?? {}));
   } catch (err) {
     if (err instanceof InvalidSettingError) {
       return c.json({ error: err.message }, 400);
@@ -121,10 +122,9 @@ app.get("/disk-warning", (c) => {
 });
 
 app.put("/disk-warning", async (c) => {
-  const userId = c.get("userId");
   const body = await c.req.json().catch(() => null);
   try {
-    return c.json(putDiskWarningSettings(userId, body ?? {}));
+    return c.json(putDiskWarningSettings(body ?? {}));
   } catch (err) {
     if (err instanceof InvalidSettingError) {
       return c.json({ error: err.message }, 400);

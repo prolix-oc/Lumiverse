@@ -1,8 +1,20 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
+import { Readable } from "node:stream";
+import { appendZipEntry, preparedZipDownloads, streamZip, zipDownloadResponse } from "../utils/zip-download";
+import { HistoryReadError, readChatHistory } from "../services/chat-history.service";
+import type { HistoryRequest } from "../db/chat-history-search";
+import type { ChatHistoryScope } from "../shared/chat-history-search";
+import { getDb } from "../db/connection";
+import { searchableMessageText } from "../db/searchable-message";
+import { remapSwipeVariableOwnerWithDb } from "../db/swipe-variable-state";
 import * as svc from "../services/chats.service";
 import * as personasSvc from "../services/personas.service";
 import * as charactersSvc from "../services/characters.service";
 import * as regexScriptsSvc from "../services/regex-scripts.service";
+import * as settingsSvc from "../services/settings.service";
+import { listLorebookSummariesById } from "../services/world-books.service";
+import { collectWorldInfoBookAttachments, resolveWorldInfoCharactersForChat } from "../services/world-info-sources.service";
+import { isTemporaryChatMetadata } from "../types/chat";
 import * as managerSvc from "../spindle/manager.service";
 import { pruneOrphanedWiState } from "../services/wi-state-prune.service";
 import { parsePagination } from "../services/pagination";
@@ -12,21 +24,19 @@ import {
   messageContentProcessorChain,
   type MessageContentProcessorCtx,
 } from "../spindle/message-content-processor";
-import { resolveRenderedMessageContent } from "../services/chat-macro-render.service";
-import { shieldMessageLiterals } from "../macros/message-literals";
-import { contentHasMacroHints } from "../services/vectorization-content.service";
+import { preprocessDisplayMessage } from "../services/display-message-preprocess.service";
+import { createDisplayRenderContext, type DisplayRenderContext } from "../services/chat-macro-render.service";
+import type { DisplayMessageSource, Message } from "../types/message";
 import { computeMessageTokenCount } from "../services/message-token-count";
-import {
-  getActivatedWorldInfoEntriesForChat,
-  resolveWorldInfoOutlets,
-} from "../services/prompt-assembly.service";
-import { resolveRegexActionEffects } from "../services/associative-regex-effects.service";
+import { resolveRegexActionEffects, getMessageDisplayScripts } from "../services/associative-regex-effects.service";
 import {
   personaHasAddon,
   withChatPersonaAddonState,
 } from "../services/persona-addon-states";
 import type { RegexActionEffect } from "../types/regex-script";
 import { dispatchEditAndSendRequest } from "../services/edit-and-send-dispatcher.service";
+import { getMessagePresetContext } from "../services/message-preset-context.service";
+import { isValidRegexActionSignature } from "../utils/regex-action-signature";
 
 async function runMessageContentProcessors(
   ctx: MessageContentProcessorCtx,
@@ -89,9 +99,6 @@ async function processChatGreeting(userId: string, chat: { id: string }) {
 
 const app = new Hono();
 
-/** Matches an outlet macro so display resolution can populate Lorebook
- * outlets when a directly or indirectly referenced persona outlet needs one. */
-const OUTLET_MACRO_RE = /\{\{(?:outlet|persona_outlet|personaoutlet)::/i;
 const DISPLAY_PREPROCESS_BATCH_MAX = 100;
 
 interface DisplayPreprocessItem {
@@ -99,6 +106,7 @@ interface DisplayPreprocessItem {
   messageIndex?: number;
   role?: string;
   rawContent: string;
+  swipeIndex?: number;
 }
 
 function parseDisplayPreprocessItem(input: unknown): DisplayPreprocessItem | null {
@@ -108,11 +116,13 @@ function parseDisplayPreprocessItem(input: unknown): DisplayPreprocessItem | nul
     messageIndex?: unknown;
     role?: unknown;
     rawContent?: unknown;
+    swipeIndex?: unknown;
   };
   if (typeof body.rawContent !== "string") return null;
 
   return {
     rawContent: body.rawContent,
+    ...(Number.isInteger(body.swipeIndex) ? { swipeIndex: body.swipeIndex as number } : {}),
     ...(typeof body.messageId === "string" ? { messageId: body.messageId } : {}),
     ...(typeof body.messageIndex === "number" ? { messageIndex: body.messageIndex } : {}),
     ...(typeof body.role === "string" ? { role: body.role } : {}),
@@ -124,50 +134,28 @@ async function runDisplayPreprocessItem(
   chatId: string,
   item: DisplayPreprocessItem,
   signal?: AbortSignal,
+  sources?: Map<string, DisplayMessageSource>,
+  context?: DisplayRenderContext,
 ) {
-  const hasContentProcessor = messageContentProcessorChain.hasForUser(userId);
-  const processed = hasContentProcessor
-    ? await messageContentProcessorChain.run({
-        chatId,
-        content: item.rawContent,
-        isUser: item.role === "user",
-        origin: "render",
-        userId,
-        ...(item.messageId ? { messageId: item.messageId } : {}),
-        extra: {
-          ...(typeof item.messageIndex === "number" ? { messageIndex: item.messageIndex } : {}),
-          ...(item.role ? { role: item.role, is_user: item.role === "user" } : {}),
-        },
-      }, userId, signal)
-    : { content: item.rawContent };
-
-  let content = processed.content ?? item.rawContent;
-  const savedMessage = item.messageId ? svc.getMessage(userId, item.messageId) : null;
-  if (savedMessage?.chat_id === chatId) content = shieldMessageLiterals(content, savedMessage);
-  if (contentHasMacroHints(content)) {
-    const env = svc.buildMacroEnvForChat(userId, chatId);
-    if (env) {
-      // {{outlet::name}} is only populated during prompt assembly; mirror it
-      // here so displayed messages match what the model actually receives.
-      if (OUTLET_MACRO_RE.test(content)) {
-        try {
-          const entries = await getActivatedWorldInfoEntriesForChat(userId, chatId);
-          await resolveWorldInfoOutlets(entries, env, signal);
-        } catch {
-          // Leave outlets unresolved — base macro resolution still runs.
-        }
-      }
-      content = await resolveRenderedMessageContent(content, env, true);
-    }
-  }
+  const savedMessage = item.messageId
+    ? (sources && !messageContentProcessorChain.hasForUser(userId)
+        ? sources.get(item.messageId) : svc.getMessage(userId, item.messageId))
+    : null;
+  const processed = await preprocessDisplayMessage({
+    userId, chatId, content: item.rawContent, message: savedMessage ?? undefined,
+    messageId: item.messageId, messageIndex: item.messageIndex, role: item.role,
+    swipeIndex: item.swipeIndex, signal, context,
+  });
 
   return {
     messageId: item.messageId,
-    content,
+    content: processed.content,
+    touchedVars: [...processed.touchedVars],
+    cacheable: processed.cacheable,
     // Lets the client paint an append-only plain-text suffix while its next
     // coalesced preprocess request is pending. Macro-looking suffixes remain
     // gated client-side, and any applicable processor disables the fast path.
-    incrementalRawAppendSafe: !hasContentProcessor,
+    incrementalRawAppendSafe: processed.incrementalRawAppendSafe,
   };
 }
 
@@ -228,6 +216,38 @@ app.get("/hidden-from-recent", (c) => {
   const userId = c.get("userId");
   return c.json(svc.listHiddenRecentChats(userId));
 });
+
+async function historyResponse(c: Context, request: HistoryRequest) {
+  try {
+    const page = await readChatHistory(request, c.req.raw.signal);
+    c.header("Cache-Control", "private, no-store");
+    return page ? c.json(page) : c.json({ error: "Message no longer available" }, 404);
+  } catch (error) {
+    if (error instanceof HistoryReadError) return c.json({ error: error.message }, error.status);
+    if (c.req.raw.signal.aborted) return c.body(null, 408);
+    throw error;
+  }
+}
+
+app.get("/history-search", async (c) => {
+  const { q, mode, character, members, all, cursor } = c.req.query();
+  const query = q?.trim();
+  if (!query || query.length > 500 || (mode !== "messages" && mode !== "chats") ||
+      [!!character, !!members, all === "true"].filter(Boolean).length !== 1 || (cursor && cursor.length > 4096)) {
+    return c.json({ error: "Invalid search query or scope" }, 400);
+  }
+  let scope: ChatHistoryScope;
+  if (members) {
+    const ids = [...new Set(members.split(",").map(id => id.trim()).filter(Boolean))].sort();
+    if (!ids.length || ids.length > 256) return c.json({ error: "Invalid group members" }, 400);
+    scope = { memberIds: ids };
+  } else scope = character ? { characterId: character } : { all: true };
+  return historyResponse(c, { kind: "search", userId: c.get("userId"), mode, query, scope, cursor });
+});
+
+app.get("/:chatId/history/:messageId", (c) => historyResponse(c, {
+  kind: "window", userId: c.get("userId"), chatId: c.req.param("chatId"), messageId: c.req.param("messageId"),
+}));
 
 app.get("/character-chats/:characterId", (c) => {
   const userId = c.get("userId");
@@ -429,17 +449,72 @@ app.put("/:id/persona-addons/:personaId/:addonId", async (c) => {
   return c.json(updated);
 });
 
+app.get("/:id/world-books", async (c) => {
+  const userId = c.get("userId");
+  const chat = await svc.getChatAsync(userId, c.req.param("id"));
+  if (!chat) return c.json({ error: "Not found" }, 404);
+
+  const [characters, persona, globalSetting] = await Promise.all([
+    resolveWorldInfoCharactersForChat(userId, chat, c.req.query("target_character_id")),
+    isTemporaryChatMetadata(chat.metadata) ? null : personasSvc.resolvePersonaOrDefaultAsync(userId, c.req.query("persona_id")),
+    settingsSvc.getSettingAsync(userId, "globalWorldBooks"),
+  ]);
+  const globalIds = Array.isArray(globalSetting?.value) ? globalSetting.value : [];
+  const chatIds = Array.isArray(chat.metadata?.chat_world_book_ids) ? chat.metadata.chat_world_book_ids : [];
+  const attachments = collectWorldInfoBookAttachments(characters, persona, globalIds, chatIds);
+  const books = await listLorebookSummariesById(userId, [...attachments.keys()]);
+  return c.json(books.map(book => ({ ...book, sources: attachments.get(book.id)! })));
+});
+
+app.put("/:id/world-books/:bookId", async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (typeof body?.attached !== "boolean") return c.json({ error: "attached must be a boolean" }, 400);
+  const userId = c.get("userId");
+  const result = await svc.setWorldBookAttachmentAsync(userId, c.req.param("id"), c.req.param("bookId"), body.attached);
+  if (!result) return c.json({ error: "Chat or world book not found" }, 404);
+  return c.json(!body.attached && result.changed ? pruneOrphanedWiState(userId, result.chat) : result.chat);
+});
+
 app.get("/:id", async (c) => {
   const userId = c.get("userId");
   const chat = await svc.getChatAsync(userId, c.req.param("id"));
   if (!chat) return c.json({ error: "Not found" }, 404);
-  const ownerCandidates = managerSvc.getEnabledExtensionIdentifiers();
+  const ownerCandidates = managerSvc.getEnabledExtensionIdentifiersForUser(userId);
   const character_display_owner = chat.character_id
     ? charactersSvc.getCharacterDisplayOwner(userId, chat.character_id, ownerCandidates)
     : null;
   if (c.req.query("messages") === "false") return c.json({ ...chat, character_display_owner });
   const messages = svc.getMessages(userId, chat.id);
   return c.json({ ...chat, character_display_owner, messages });
+});
+
+/** Bounded first-page data; legacy metadata and message routes remain available. */
+app.get("/:id/open", async (c) => {
+  const userId = c.get("userId");
+  const chat = await svc.getChatAsync(userId, c.req.param("id"), { priority: "interactive" });
+  if (!chat) return c.json({ error: "Not found" }, 404);
+  const limit = Math.min(parsePagination(c.req.query("limit"), undefined).limit, 1000);
+  const memberIds = chat.metadata?.group === true && Array.isArray(chat.metadata.character_ids)
+    ? chat.metadata.character_ids.filter((id): id is string => typeof id === "string")
+    : [];
+  const ids = [...new Set([...(chat.character_id ? [chat.character_id] : []), ...memberIds])];
+  // Member lists originate in metadata. Bound both the response and SQL bindings.
+  const characterMap = await charactersSvc.getCharactersByIdsAsync(userId, ids.slice(0, 100), {
+    priority: "interactive",
+  }).catch((error) => {
+    console.warn("[chats] Open character snapshot unavailable:", error);
+    return new Map();
+  });
+  const characters = [...characterMap.values()];
+  const ownerCandidates = managerSvc.getEnabledExtensionIdentifiersForUser(userId);
+  const character_display_owner = chat.character_id
+    ? charactersSvc.getCharacterDisplayOwner(userId, chat.character_id, ownerCandidates)
+    : null;
+  return c.json({
+    chat: { ...chat, character_display_owner },
+    messages: await svc.withChatImageDimensions(userId, svc.listMessagesTail(userId, chat.id, limit, { light: true })),
+    characters,
+  });
 });
 
 app.put("/:id", async (c) => {
@@ -516,6 +591,57 @@ app.delete("/:id", async (c) => {
   return c.json({ success: true });
 });
 
+const chatExports = preparedZipDownloads<Array<{ id: string; name: string }>>("/api/v1/chats/bulk-export");
+
+function chatArchiveName(value: string, fallback: string): string {
+  return value.trim().replace(/[<>:"/\\|?*\x00-\x1f\x7f]/g, "_").slice(0, 96).replace(/[. ]+$/g, "").toWellFormed() || fallback;
+}
+
+app.post("/bulk-export/prepare", async (c) => {
+  const userId = c.get("userId");
+  const body = await c.req.json<{ name?: unknown; chats?: unknown }>().catch(() => null);
+  if (!Array.isArray(body?.chats) || body.chats.length === 0 || !body.chats.every(chat =>
+    chat && typeof chat.id === "string" && typeof chat.name === "string"
+  )) return c.json({ error: "Select at least one chat to export" }, 400);
+
+  const selection = new Map<string, { id: string; name: string }>();
+  const usedNames = new Set<string>();
+  const nextSuffix = new Map<string, number>();
+  for (const chat of body.chats as Array<{ id: string; name: string }>) {
+    if (selection.has(chat.id) || !svc.getChat(userId, chat.id)) continue;
+    const base = chatArchiveName(chat.name, "chat");
+    let name = `${base}.json`;
+    let suffix = nextSuffix.get(base) ?? 2;
+    while (usedNames.has(name)) name = `${base}-${suffix++}.json`;
+    nextSuffix.set(base, suffix);
+    usedNames.add(name);
+    selection.set(chat.id, { id: chat.id, name });
+  }
+  const filename = `${chatArchiveName(typeof body.name === "string" ? body.name : "", "chats")}-chats.zip`;
+  if (!selection.size) return c.json({ error: "No selected chats could be exported" }, 404);
+  return c.json({
+    ...chatExports.prepare(userId, filename, [...selection.values()]),
+    count: selection.size,
+  });
+});
+
+app.get("/bulk-export/:downloadId", (c) => {
+  const userId = c.get("userId");
+  const head = c.req.raw.method === "HEAD";
+  const prepared = chatExports.get(userId, c.req.param("downloadId"), !head);
+  if (!prepared) return c.json({ error: "Export session not found. Prepare the export again." }, 404);
+  const stream = head ? null : streamZip(async (archive, signal) => {
+    for (const { id, name } of prepared.input) {
+      signal.throwIfAborted();
+      const chat = svc.getChat(userId, id);
+      if (!chat) continue;
+      const source = Readable.from(svc.streamChatJson(userId, chat, signal), { objectMode: false });
+      await appendZipEntry(archive, source, { name }, signal);
+    }
+  }, { signal: c.req.raw.signal });
+  return zipDownloadResponse(stream, prepared.filename);
+});
+
 app.get("/:id/export", (c) => {
   const userId = c.get("userId");
   const data = svc.exportChat(userId, c.req.param("id"));
@@ -549,6 +675,7 @@ app.post("/import", async (c) => {
     }));
 
     const msgCount = svc.bulkInsertMessages(chat.id, bulkMessages, userId);
+    remapSwipeVariableOwnerWithDb(getDb(), userId, chat.id);
 
     return c.json({ chat_id: chat.id, name: chat.name, message_count: msgCount }, 201);
   } catch (err: any) {
@@ -792,15 +919,34 @@ app.get("/:chatId/messages", async (c) => {
   // by swipe actions, which re-fetch the full message. ?full=true opts out.
   const light = c.req.query("full") !== "true";
 
+  if (c.req.query("beforeIndex") !== undefined) {
+    const index = Number(c.req.query("beforeIndex"));
+    const id = c.req.query("beforeId");
+    if (!Number.isSafeInteger(index) || index < 0 || !id) {
+      return c.json({ error: "beforeIndex and beforeId must identify a message boundary" }, 400);
+    }
+    const limit = Math.min(parsePagination(c.req.query("limit"), undefined).limit, 1000);
+    const page = await svc.listMessagesBefore(userId, chatId, { index, id }, limit, { light });
+    return c.json(await svc.withChatImageDimensions(userId, page));
+  }
+
   // tail=true fetches the last N messages efficiently (single index scan from end)
   if (c.req.query("tail") === "true") {
     const requestedLimit = parsePagination(c.req.query("limit"), undefined).limit;
     const limit = Math.min(requestedLimit, 1000);
-    return c.json(svc.listMessagesTail(userId, chatId, limit, { light }));
+    return c.json(await svc.withChatImageDimensions(userId, svc.listMessagesTail(userId, chatId, limit, { light })));
   }
 
   const pagination = parsePagination(c.req.query("limit"), c.req.query("offset"));
-  return c.json(svc.listMessages(userId, chatId, pagination, { light }));
+  return c.json(await svc.withChatImageDimensions(userId, svc.listMessages(userId, chatId, pagination, { light })));
+});
+
+app.get("/:chatId/messages/:id/position", (c) => {
+  const row = getDb().query(`SELECT m.index_in_chat FROM messages m JOIN chats c ON c.id=m.chat_id
+    WHERE m.id=? AND c.id=? AND c.user_id=? AND (${searchableMessageText}) IS NOT NULL`)
+    .get(c.req.param("id"), c.req.param("chatId"), c.get("userId"));
+  c.header("Cache-Control", "private, no-store");
+  return row ? c.json(row) : c.json({ error: "Message no longer available" }, 404);
 });
 
 app.get("/:chatId/messages/search", async (c) => {
@@ -814,6 +960,16 @@ app.get("/:chatId/messages/search", async (c) => {
   if (query.length > 500) return c.json({ error: "Search query is too long" }, 400);
 
   return c.json(svc.searchMessages(userId, chatId, query));
+});
+
+app.get("/:chatId/messages/:id", async (c) => {
+  const userId = c.get("userId");
+  const message = svc.getMessage(userId, c.req.param("id"));
+  if (!message || message.chat_id !== c.req.param("chatId")) {
+    return c.json({ error: "Message not found" }, 404);
+  }
+  await svc.withChatImageDimensions(userId, { data: [message] });
+  return c.json(message);
 });
 
 app.post("/:chatId/messages/bulk-hide", async (c) => {
@@ -912,6 +1068,7 @@ app.post("/:chatId/messages/regex-actions/claim", async (c) => {
     const scriptId = typeof raw?.script_id === "string" ? raw.script_id : "";
     const actionId = typeof raw?.action_id === "string" ? raw.action_id : "";
     const instanceId = typeof raw?.instance_id === "string" ? raw.instance_id : "";
+    if (!isValidRegexActionSignature(raw?.action_signature)) return c.json({ error: "invalid regex action signature" }, 400);
     if (!messageId || !scriptId || !actionId || !instanceId ||
       !instanceId.startsWith(`${scriptId}:`) ||
       !/^\d+:\d+$/.test(instanceId.slice(scriptId.length + 1))) {
@@ -919,15 +1076,20 @@ app.post("/:chatId/messages/regex-actions/claim", async (c) => {
     }
     const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
     const action = script?.actions.find((candidate) => candidate.id === actionId);
-    if (!script || script.disabled || !script.target.includes("display") || !action) {
+    const presetContext = getMessagePresetContext(userId, chatId, messageId);
+    if (!script || !action || (presetContext
+      ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
+      : script.disabled || !script.target.includes("display"))) {
       return c.json({ error: "regex action is no longer available" }, 404);
     }
     if (!action.multi_select && action.type !== "send") {
       return c.json({ error: "only Send actions can trigger a mixed batch claim" }, 400);
     }
     let stateEffects: Array<{ key: string; value: string }> | undefined;
-    if (action.effects?.length) {
-      const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId);
+    let instanceAliases: string[] | undefined;
+    let usageInstanceId: string | undefined;
+    if (action.effects?.length || raw.action_signature !== undefined) {
+      const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId, raw.action_signature);
       if (resolved.status === "user_source") {
         return c.json({ error: "composable effects require an assistant source message" }, 403);
       }
@@ -937,12 +1099,16 @@ app.post("/:chatId/messages/regex-actions/claim", async (c) => {
       stateEffects = resolved.effects
         .filter((effect) => effect.type === "set_state")
         .map(({ key, value }) => ({ key, value }));
+      instanceAliases = resolved.instanceAliases;
+      usageInstanceId = resolved.usageInstanceId;
     }
     selections.push({
       messageId,
       scriptId,
       actionId,
       instanceId,
+      ...(instanceAliases ? { instanceAliases } : {}),
+      ...(usageInstanceId ? { usageInstanceId } : {}),
       multiSelect: action.multi_select,
       ...(stateEffects ? { stateEffects } : {}),
     });
@@ -965,6 +1131,7 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
   const scriptId = typeof body?.script_id === "string" ? body.script_id : "";
   const actionId = typeof body?.action_id === "string" ? body.action_id : "";
   const instanceId = typeof body?.instance_id === "string" ? body.instance_id : "";
+  if (!isValidRegexActionSignature(body?.action_signature)) return c.json({ error: "invalid regex action signature" }, 400);
   if (!scriptId || !actionId || !instanceId) {
     return c.json({ error: "script_id, action_id, and instance_id are required" }, 400);
   }
@@ -974,7 +1141,10 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
 
   const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
   const action = script?.actions.find((candidate) => candidate.id === actionId);
-  if (!script || script.disabled || !script.target.includes("display") || !action) {
+  const presetContext = getMessagePresetContext(userId, chatId, messageId);
+  if (!script || !action || (presetContext
+    ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
+    : script.disabled || !script.target.includes("display"))) {
     return c.json({ error: "regex action is no longer available" }, 404);
   }
   if (action.multi_select) {
@@ -983,8 +1153,10 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
 
   let resolvedEffects: RegexActionEffect[] = [];
   let stateEffects: Array<{ key: string; value: string }> | undefined;
-  if (action.effects?.length) {
-    const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId);
+  let instanceAliases: string[] | undefined;
+  let usageInstanceId: string | undefined;
+  if (action.effects?.length || body.action_signature !== undefined) {
+    const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId, body.action_signature);
     if (resolved.status === "user_source") {
       return c.json({ error: "composable effects require an assistant source message" }, 403);
     }
@@ -992,6 +1164,8 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
       return c.json({ error: "regex action could not be verified from its source message" }, 404);
     }
     resolvedEffects = resolved.effects;
+    instanceAliases = resolved.instanceAliases;
+    usageInstanceId = resolved.usageInstanceId;
     stateEffects = resolvedEffects
       .filter((effect) => effect.type === "set_state")
       .map(({ key, value }) => ({ key, value }));
@@ -999,6 +1173,8 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
 
   const result = svc.claimAssociativeRegexAction(userId, chatId, messageId, {
     instanceId,
+    ...(instanceAliases ? { instanceAliases } : {}),
+    ...(usageInstanceId ? { usageInstanceId } : {}),
     scriptId,
     actionId,
     multiSelect: false,
@@ -1080,7 +1256,8 @@ app.put("/:chatId/messages/:id", async (c) => {
     }
   }
 
-  const msg = svc.updateMessage(userId, messageId, body);
+  const { is_user: _isUser, ...update } = body;
+  const msg = svc.updateMessage(userId, messageId, update);
   if (!msg) return c.json({ error: "Not found" }, 404);
   return c.json(msg);
 });
@@ -1209,9 +1386,15 @@ app.post("/:chatId/display-preprocess", async (c) => {
       return c.json({ error: "each item requires rawContent (string)" }, 400);
     }
 
+    // A processor can synchronously edit a later source before its turn starts.
+    // Preserve those per-item reads for extension-controlled batches.
+    const sources = messageContentProcessorChain.hasForUser(userId) ? undefined
+      : await svc.getDisplayMessageSourcesByIds(userId, chatId,
+        (items as DisplayPreprocessItem[]).flatMap((item) => item.messageId ? [item.messageId] : []));
+    const context = createDisplayRenderContext(userId, chatId);
     const processed = await Promise.all(
       (items as DisplayPreprocessItem[]).map((item) =>
-        runDisplayPreprocessItem(userId, chatId, item, c.req.raw.signal)
+        runDisplayPreprocessItem(userId, chatId, item, c.req.raw.signal, sources, context)
       )
     );
 
@@ -1224,7 +1407,7 @@ app.post("/:chatId/display-preprocess", async (c) => {
   }
 
   const processed = await runDisplayPreprocessItem(userId, chatId, item, c.req.raw.signal);
-  return c.json({ content: processed.content });
+  return c.json({ content: processed.content, touchedVars: processed.touchedVars, cacheable: processed.cacheable });
 });
 
 export { app as chatsRoutes };

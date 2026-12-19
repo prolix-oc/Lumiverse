@@ -5,6 +5,8 @@ import {
   type ServerOutputWriter,
 } from "./server-process-output.js";
 import { spawnSocketControlledProcess } from "./socket-controlled-process.js";
+import { OWNED_BUN_ENV } from "../../src/utils/subprocess-supervisor";
+import { ownSubprocessTree } from "../../src/utils/subprocess-tree";
 
 export type ServerLaunchTransport = "socket" | "ipc";
 export type ServerControl = Pick<RunnerControlHost, "close" | "send">;
@@ -56,7 +58,8 @@ export function launchServerProcess(options: {
       cwd: options.cwd,
       stdout: "pipe",
       stderr: "pipe",
-      env: options.env,
+      env: { ...options.env, ...OWNED_BUN_ENV },
+      detached: process.platform !== "win32",
       ipc: options.onMessage,
     });
     proc = launched;
@@ -79,6 +82,7 @@ export function launchServerProcess(options: {
   }
 
   const outputAbort = new AbortController();
+  proc = ownSubprocessTree(proc);
   return {
     proc,
     control,

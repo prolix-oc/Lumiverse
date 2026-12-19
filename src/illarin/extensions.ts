@@ -3,6 +3,7 @@ import type { ExtensionInfo } from "lumiverse-spindle-types";
 import * as managerSvc from "../spindle/manager.service";
 import * as lifecycle from "../spindle/lifecycle";
 import * as svc from "../services/illarin-instance.service";
+import type { IllarinInstance } from "../services/illarin-instance.service";
 import * as presetsSvc from "../services/presets.service";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
@@ -19,12 +20,30 @@ const NOTICE_DURATION_MS = 30_000;
 
 interface IllarinSource {
   workId: string;
+  sourceUrl?: string;
   versionNumber?: number;
   takenDownAt?: string;
   permissionsApproved?: boolean;
 }
 
+export type ExtensionDeliverySource = Pick<IllarinInstance, "illarinUrl" | "instanceId">;
+
 const refusedDeliveries = new Set<string>();
+const extensionInstalls = new Map<string, Promise<void>>();
+
+function normalizedSourceUrl(url: string): string {
+  return new URL(url).href.replace(/\/+$/, "");
+}
+
+export async function assertExtensionDeliveryAuthorized(userId: string, source: ExtensionDeliverySource): Promise<void> {
+  const linked = await svc.getIllarinInstance(userId);
+  if (!svc.canInstallExtensions(userId)) throw new Error("Spindle extension deliveries require a local owner or administrator");
+  if (!linked || linked.instanceId !== source.instanceId ||
+      normalizedSourceUrl(linked.illarinUrl) !== normalizedSourceUrl(source.illarinUrl) ||
+      !linked.scopes.includes("work:receive")) {
+    throw new Error("The authorized Illarin receive link changed before the extension could be installed");
+  }
+}
 
 function isMacJunk(name: string): boolean {
   return name.startsWith("__MACOSX/") || name.split("/").pop() === ".DS_Store";
@@ -81,6 +100,7 @@ function illarinSource(ext: ExtensionInfo): IllarinSource | null {
   if (typeof workId !== "string") return null;
   return {
     workId,
+    ...(typeof source.sourceUrl === "string" ? { sourceUrl: source.sourceUrl } : {}),
     ...(source.versionNumber === undefined ? {} : { versionNumber: source.versionNumber }),
     ...(source.takenDownAt || source.withheldAt ? { takenDownAt: source.takenDownAt ?? source.withheldAt } : {}),
     permissionsApproved: source.permissionsApproved ?? true,
@@ -106,20 +126,36 @@ export async function installExtensionDelivery(
   userId: string,
   delivery: IllarinDelivery,
   archive: Uint8Array,
+  origin: ExtensionDeliverySource,
 ): Promise<void> {
+  await assertExtensionDeliveryAuthorized(userId, origin);
   const files = readExtensionArchive(archive);
-  const source: IllarinSource = { workId: delivery.workId, versionNumber: delivery.versionNumber };
-  const installed = await managerSvc.getExtensionByIdentifier(manifestIdentifier(files));
-  if (!installed) {
-    const extension = await managerSvc.installFromFiles(files, { illarin: { ...source, permissionsApproved: false } });
-    emitStatus(extension, "installed");
-    notify(userId, extension, "warning", `Installed ${extension.name} disabled. Review and approve its permissions under Extensions before its first run.`);
-  } else if (illarinSource(installed)?.workId === delivery.workId) {
-    await updateExtension(userId, installed, files, source);
-  } else {
-    await refuseReplacement(userId, delivery, installed);
+  const identifier = manifestIdentifier(files);
+  const sourceUrl = normalizedSourceUrl(origin.illarinUrl);
+  const source: IllarinSource = { workId: delivery.workId, versionNumber: delivery.versionNumber, sourceUrl };
+  const task = (extensionInstalls.get(identifier) ?? Promise.resolve()).catch(() => {}).then(async () => {
+    const installed = await managerSvc.getExtensionByIdentifier(identifier);
+    await assertExtensionDeliveryAuthorized(userId, origin);
+    if (!installed) {
+      const extension = await managerSvc.installFromFiles(files, { illarin: { ...source, permissionsApproved: false } });
+      emitStatus(extension, "installed");
+      notify(userId, extension, "warning", `Installed ${extension.name} disabled. Review and approve its permissions under Extensions before its first run.`);
+    } else {
+      const approved = illarinSource(installed);
+      if (!approved?.sourceUrl || approved.sourceUrl !== source.sourceUrl || approved.workId !== source.workId) {
+        await refuseReplacement(userId, delivery, installed, sourceUrl);
+      }
+      if (approved?.versionNumber !== undefined && delivery.versionNumber <= approved.versionNumber) return;
+      await updateExtension(userId, installed, files, source);
+    }
+    void reportLibraryChangeToAll(delivery.workId, delivery.versionNumber);
+  });
+  extensionInstalls.set(identifier, task);
+  try {
+    await task;
+  } finally {
+    if (extensionInstalls.get(identifier) === task) extensionInstalls.delete(identifier);
   }
-  void reportLibraryChangeToAll(delivery.workId, delivery.versionNumber);
 }
 
 async function updateExtension(
@@ -133,8 +169,16 @@ async function updateExtension(
     await lifecycle.stopExtension(ext.id);
     await lifecycle.settleRuntimeBoundary();
   }
-  const updated = await managerSvc.replaceFromFiles(ext.identifier, files);
-  managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, permissionsApproved: illarinSource(ext)?.permissionsApproved ?? false });
+  let updated: ExtensionInfo;
+  try {
+    updated = await managerSvc.replaceFromFiles(ext.identifier, files, {
+      ...source, permissionsApproved: illarinSource(ext)?.permissionsApproved ?? false,
+    });
+  } catch (error) {
+    if (ext.enabled) await lifecycle.startExtension(ext.id);
+    emitStatus(ext, "failed");
+    throw error;
+  }
   if (ext.enabled) {
     await lifecycle.settleRuntimeBoundary();
     await lifecycle.startExtension(ext.id);
@@ -147,12 +191,12 @@ async function updateExtension(
   }
 }
 
-async function refuseReplacement(userId: string, delivery: IllarinDelivery, installed: ExtensionInfo): Promise<never> {
+async function refuseReplacement(userId: string, delivery: IllarinDelivery, installed: ExtensionInfo, illarinUrl: string): Promise<never> {
   if (!refusedDeliveries.has(delivery.id)) {
     refusedDeliveries.add(delivery.id);
-    const illarinUrl = (await svc.getIllarinInstance(userId))?.illarinUrl ?? "";
     const other = illarinSource(installed);
-    const origin = other ? `Illarin work ${other.workId} on ${illarinUrl}` : installed.github || "another source";
+    const origin = other?.sourceUrl ? `Illarin work ${other.workId} on ${other.sourceUrl}`
+      : other ? "an older Illarin install without a recorded source" : installed.github || "another source";
     notify(
       userId,
       installed,
@@ -165,11 +209,14 @@ async function refuseReplacement(userId: string, delivery: IllarinDelivery, inst
 
 export async function recordWithheld(userId: string, notices: readonly TakedownNotice[]): Promise<void> {
   if (notices.length === 0) return;
+  const linked = await svc.getIllarinInstance(userId);
+  if (!linked || !svc.canInstallExtensions(userId)) return;
+  const sourceUrl = normalizedSourceUrl(linked.illarinUrl);
   const extensions = await managerSvc.list();
   for (const notice of notices) {
     for (const ext of extensions) {
       const source = illarinSource(ext);
-      if (source?.workId !== notice.workId) continue;
+      if (source?.workId !== notice.workId || source.sourceUrl !== sourceUrl) continue;
       managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, takenDownAt: notice.takenDownAt });
       notify(userId, ext, "warning", `Illarin has taken down ${notice.name}. It stays installed as it is. Switch it off or remove it under Extensions if you no longer want it.`);
     }

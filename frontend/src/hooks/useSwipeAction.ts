@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { messagesApi } from '@/api/chats'
 import { generateApi, type GenerateRequest } from '@/api/generate'
 import { useStore } from '@/store'
+import { followChatTailAfter } from '@/lib/chatScroll'
 import i18n from '@/i18n'
 import type { Message } from '@/types/api'
 
@@ -18,6 +19,17 @@ export interface SwipeActionResult {
   isStreamTarget: boolean
   /** Index of the swipe being streamed into (only when this message is the target). */
   liveSwipeId: number | null
+}
+
+async function swipeSavedReply(message: Message, chatId: string, direction: 'left' | 'right', followTail: boolean) {
+  const cancelFollow = followTail ? followChatTailAfter(chatId, 'swipe', message.id) : undefined
+  try {
+    const next = await messagesApi.swipe(chatId, message.id, direction)
+    if (next?.swipe_id === message.swipe_id) cancelFollow?.()
+  } catch (err) {
+    cancelFollow?.()
+    console.error('[SwipeAction] Failed to swipe:', err)
+  }
 }
 
 /**
@@ -62,6 +74,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
   const doRegenerate = useCallback(async (feedback?: string | null) => {
     if (isStreaming) return
     const nonce = ++regenerateNonceRef.current
+    const cancelFollow = isLastAssistantMessage ? followChatTailAfter(chatId, 'regeneration', message.id) : undefined
     beginStreaming(message.id, 'swipe')
     try {
       const presetId = getActivePresetForGeneration() || undefined
@@ -82,6 +95,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
       if (regenerateNonceRef.current !== nonce) return
       startStreaming(res.generationId, message.id, 'swipe')
     } catch (err: any) {
+      cancelFollow?.()
       if (regenerateNonceRef.current !== nonce) return
       const msg = err?.body?.error || err?.message || te('failedToRegenerate')
       setStreamingError(msg)
@@ -89,6 +103,7 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
   }, [
     te,
     isStreaming,
+    isLastAssistantMessage,
     chatId,
     message.id,
     activeProfileId,
@@ -126,13 +141,9 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
         return
       }
 
-      try {
-        await messagesApi.swipe(chatId, message.id, direction)
-      } catch (err) {
-        console.error('[useSwipeAction] Failed to swipe:', err)
-      }
+      await swipeSavedReply(message, chatId, direction, isLastAssistantMessage)
     },
-    [chatId, message.id, atFirst, atLast, isLastAssistantMessage, isStreaming, handleRegenerate]
+    [chatId, message, atFirst, atLast, isLastAssistantMessage, isStreaming, handleRegenerate]
   )
 
   return { handleSwipe, handleRegenerate, atFirst, atLast, isLastAssistantMessage, disableLeft, disableRight, isStreamTarget, liveSwipeId }
@@ -142,29 +153,40 @@ export default function useSwipeAction(message: Message, chatId: string): SwipeA
  * Standalone swipe execution for use outside React component tree (e.g. keyboard hook).
  * Reads store state directly via getState().
  */
-export async function executeSwipe(message: Message, chatId: string, direction: 'left' | 'right'): Promise<void> {
+export async function executeSwipe(message: Message, chatId: string, direction: 'left' | 'right', options?: { background?: boolean }): Promise<void> {
   const state = useStore.getState()
 
   const atFirst = message.swipe_id <= 0
   const atLast = message.swipe_id >= message.swipes.length - 1
   const isLastAssistant = !message.is_user && state.messages.length > 0 && state.messages[state.messages.length - 1].id === message.id
 
+  const background = options?.background === true
+  if (background && (state.isStreaming || !isLastAssistant || state.activeChatId !== chatId)) return
   if (direction === 'left' && atFirst) return
   if (direction === 'right' && atLast && !isLastAssistant) return
 
-  if (direction === 'right' && atLast && isLastAssistant) {
+  if (direction === 'right' && isLastAssistant && (atLast || background)) {
     // Spawning a new swipe is the only swipe action blocked mid-generation.
     if (state.isStreaming) return
     const { regenFeedback, openModal, beginStreaming, startStreaming, setStreamingError, activeProfileId, activePersonaId, getActivePresetForGeneration } = state
 
     const doRegen = async (feedback?: string | null) => {
-      beginStreaming(message.id, 'swipe')
+      // Revalidate after the optional feedback dialog: navigation or another
+      // generation may have superseded the action while it was open.
+      const latest = useStore.getState()
+      if (background && (latest.activeChatId !== chatId || latest.isStreaming || latest.messages.at(-1)?.id !== message.id)) return
+      const target = background ? latest.messages.at(-1)! : message
+      const cancelFollow = background ? undefined : followChatTailAfter(chatId, 'regeneration', message.id)
+      beginStreaming(message.id, 'swipe', background ? target.swipes.length : undefined)
+      const epoch = useStore.getState().getGenerationEpoch()
+      const superseded = () => background && (useStore.getState().activeChatId !== chatId || useStore.getState().getGenerationEpoch() !== epoch)
       try {
         const presetId = getActivePresetForGeneration() || undefined
         const genOpts: GenerateRequest = {
           chat_id: chatId,
           message_id: message.id,
           generation_type: 'swipe',
+          background_swipe: background || undefined,
           connection_id: activeProfileId || undefined,
           persona_id: activePersonaId || undefined,
           preset_id: presetId,
@@ -175,8 +197,10 @@ export async function executeSwipe(message: Message, chatId: string, direction: 
           genOpts.regen_feedback_format = regenFeedback.format
         }
         const res = await generateApi.start(genOpts)
-        startStreaming(res.generationId, message.id, 'swipe')
+        if (!superseded()) startStreaming(res.generationId, message.id, 'swipe')
       } catch (err: any) {
+        cancelFollow?.()
+        if (superseded()) return
         const msg = err?.body?.error || err?.message || i18n.t('errors.failedToRegenerate')
         setStreamingError(msg)
       }
@@ -194,9 +218,5 @@ export async function executeSwipe(message: Message, chatId: string, direction: 
     return
   }
 
-  try {
-    await messagesApi.swipe(chatId, message.id, direction)
-  } catch (err) {
-    console.error('[executeSwipe] Failed to swipe:', err)
-  }
+  await swipeSavedReply(message, chatId, direction, isLastAssistant)
 }

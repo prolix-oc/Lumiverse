@@ -4,6 +4,16 @@ import { describe, expect, test } from 'bun:test'
 import { shouldAdjustMessageListScrollOnResize } from './messageListScrollAdjust'
 
 describe('shouldAdjustMessageListScrollOnResize', () => {
+  test.each([-46, 46])('preserves finished visible text below a cold row resolving inside the viewport (delta %s)', delta => {
+    const input = {
+      delta, itemStart: 1400, itemEnd: 1700, scrollOffset: 1350,
+      scrollDirection: 'backward' as const, hasMeasuredSize: true,
+      isPinned: false, isStreamingTail: false,
+    }
+    expect(shouldAdjustMessageListScrollOnResize(input)).toBe(false)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, isAboveVisibleAnchor: true })).toBe(true)
+  })
+
   test('does not adjust when an unpinned streaming tail grows across the viewport top', () => {
     expect(shouldAdjustMessageListScrollOnResize({
       delta: 48,
@@ -58,17 +68,20 @@ describe('shouldAdjustMessageListScrollOnResize', () => {
     })).toBe(true)
   })
 
-  test('keeps the default adjustment for non-streaming rows above the viewport', () => {
-    expect(shouldAdjustMessageListScrollOnResize({
+  test('only compensates the full height of a measured row wholly above the viewport', () => {
+    const input = {
       delta: 48,
       itemStart: 1200,
-      itemEnd: 1700,
+      itemEnd: 1300,
       scrollOffset: 1350,
-      scrollDirection: 'forward',
+      scrollDirection: 'forward' as const,
       hasMeasuredSize: true,
       isPinned: false,
       isStreamingTail: false,
-    })).toBe(true)
+    }
+    expect(shouldAdjustMessageListScrollOnResize(input)).toBe(true)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, itemEnd: 1700 })).toBe(false)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, hasReadingAnchor: true })).toBe(false)
   })
 
   test('preserves first-measurement compensation while scrolling backward', () => {
@@ -137,6 +150,30 @@ describe('shouldAdjustMessageListScrollOnResize', () => {
       isStreamingTail: true,
       isProgrammaticContentReflow: true,
     })).toBe(false)
+  })
+
+  test.each([-4569, 4569])('does not move an unpinned reader inside a warm reflow (delta %s)', delta => {
+    const input = {
+      delta, itemStart: 18500, itemEnd: 28964, scrollOffset: 26361,
+      scrollDirection: 'forward' as const, hasMeasuredSize: true,
+      isPinned: false, isStreamingTail: false, isProgrammaticContentReflow: true,
+      isWarmDisplayReflow: true,
+    }
+    expect(shouldAdjustMessageListScrollOnResize(input)).toBe(false)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, isAboveVisibleAnchor: true })).toBe(false)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, isWarmDisplayReflow: false })).toBe(true)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, isPinned: true })).toBe(true)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, hasMeasuredSize: false })).toBe(true)
+  })
+
+  test.each(['forward', 'backward'] as const)('warm reflow wholly above or below the reader (%s)', scrollDirection => {
+    const input = {
+      delta: -600, itemStart: 1000, itemEnd: 2000, scrollOffset: 3000,
+      scrollDirection, hasMeasuredSize: true, isPinned: false,
+      isStreamingTail: false, isProgrammaticContentReflow: true, isWarmDisplayReflow: true,
+    }
+    expect(shouldAdjustMessageListScrollOnResize(input)).toBe(true)
+    expect(shouldAdjustMessageListScrollOnResize({ ...input, itemStart: 4000, itemEnd: 5000 })).toBe(false)
   })
 
   test('does not compensate remeasurement of the focused editable row', () => {

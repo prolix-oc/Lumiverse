@@ -71,8 +71,14 @@ export class GoogleGeminiImageProvider implements ImageProvider {
     };
 
     const aspectRatio = request.parameters.aspectRatio;
-    if (aspectRatio) {
-      body.generationConfig.imageConfig = { aspectRatio };
+    // Gemini 2.5 Flash Image accepts the aspect ratio but has a fixed output size.
+    const imageSize = request.model.startsWith("gemini-2.5-flash-image")
+      ? undefined : request.parameters.imageSize;
+    if (aspectRatio || imageSize) {
+      body.generationConfig.imageConfig = {
+        ...(aspectRatio ? { aspectRatio } : {}),
+        ...(imageSize ? { imageSize } : {}),
+      };
     }
 
     // Apply raw request override (power-user escape hatch)

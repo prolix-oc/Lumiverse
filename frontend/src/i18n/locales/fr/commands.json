@@ -3,16 +3,28 @@
     "actions": "Actes",
     "panels": "Panneaux",
     "settings": "Paramètres",
-    "extensions": "Rallonges"
+    "extensions": "Extensions"
   },
   "items": {
     "action-regenerate": {
       "label": "Régénérer la réponse",
-      "description": "Supprimer la dernière réponse de l'IA et en générer une nouvelle"
+      "description": "Générer un nouveau swipe pour la dernière réponse de l'IA"
     },
     "action-continue": {
       "label": "Continuer Génération",
       "description": "Demander à l'IA de poursuivre sa dernière réponse"
+    },
+    "action-stop-generation": {
+      "label": "Arrêter la génération",
+      "description": "Arrêter la réponse en cours de génération dans ce chat"
+    },
+    "action-swipe-left": {
+      "label": "Swipe précédent",
+      "description": "Afficher le swipe précédent de la dernière réponse de l'IA"
+    },
+    "action-swipe-right": {
+      "label": "Swipe suivant",
+      "description": "Afficher le swipe suivant de la dernière réponse de l'IA, ou en générer un nouveau après le dernier swipe"
     },
     "action-new-chat": {
       "label": "Nouveau chat",
@@ -32,7 +44,7 @@
     },
     "action-fork-chat": {
       "label": "Bavarder",
-      "description": "Diversez le chat en cours au dernier message"
+      "description": "Créer une branche de la discussion en cours au dernier message"
     },
     "action-manage-chats": {
       "label": "Gérer les discussions",
@@ -47,7 +59,7 @@
       "description": "Supprimer le message le plus récent de ce chat"
     },
     "action-toggle-hidden-last": {
-      "label": "Toggle Masquer le dernier message",
+      "label": "Afficher/masquer le dernier message",
       "description": "Afficher ou masquer le dernier message du contexte IA"
     },
     "action-dry-run": {
@@ -83,7 +95,7 @@
       "description": "Configurer la structure narrative et les rythmes de l'histoire"
     },
     "panel-dream-weaver": {
-      "label": "Tisserand de rêves",
+      "label": "Weaver",
       "description": "Créer des personnages à partir de votre imagination"
     },
     "panel-connections": {
@@ -103,12 +115,12 @@
       "description": "Gérez vos personnages d'utilisateur"
     },
     "panel-lorebook": {
-      "label": "Livre d'histoire",
-      "description": "Modifiez les entrées du livre mondial et du livre d'histoire"
+      "label": "Livre de lore",
+      "description": "Modifiez les entrées du livre de monde et du livre de lore"
     },
     "panel-cortex": {
-      "label": "Cortex mémoire",
-      "description": "Affichez et gérez les entrées du cortex mémoire"
+      "label": "Memory Cortex",
+      "description": "Affichez et gérez les entrées de Memory Cortex"
     },
     "panel-databank": {
       "label": "Banque de données",
@@ -163,7 +175,7 @@
       "description": "Personnalisez les couleurs, l'accent et le style visuel"
     },
     "panel-spindle": {
-      "label": "Rallonges",
+      "label": "Extensions",
       "description": "Gérez les extensions de broche"
     },
     "settings-account": {
@@ -203,8 +215,8 @@
       "description": "Configurer les modèles d'intégration et le stockage vectoriel"
     },
     "settings-memoryCortex": {
-      "label": "Paramètres du cortex mémoire",
-      "description": "Configurer l'extraction et la saillance du cortex mémoire"
+      "label": "Paramètres de Memory Cortex",
+      "description": "Configurer l'extraction et la saillance de Memory Cortex"
     },
     "settings-notifications": {
       "label": "Notifications",

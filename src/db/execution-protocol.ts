@@ -22,6 +22,7 @@ export interface SqlStatementOperation {
 }
 
 export type DatabaseOperation =
+  | { kind: 'connection-organization-edit'; userId: string; edits: import('../shared/connection-organization-edits').OrganizationEdit[] }
   | { kind: "gallery-remove"; userId: string; characterId: string; itemId: string }
   | { kind: "character-delete-start"; userId: string; id: string; operationId: string }
   | { kind: "deletion-status"; userId: string; operationId: string }
@@ -38,7 +39,7 @@ export type DatabaseOperation =
   | { kind: "transaction"; statements: SqlStatementOperation[] }
   | { kind: "read"; statement: SqlStatementOperation }
   | { kind: "character-tags"; userId: string; input: { ids: string[]; operation: "add" | "remove" | "replace"; tags: string[] } }
-  | { kind: "character-update"; userId: string; id: string; input: import("../types/character").UpdateCharacterInput; preserveUpdatedAt?: boolean }
+  | { kind: "character-update"; userId: string; id: string; input: import("../types/character").UpdateCharacterInput; preserveUpdatedAt?: boolean; preserveGalleryReferences?: boolean }
   | { kind: "checkpoint" }
   | { kind: "snapshot"; userId: string }
   | { kind: "maintenance"; options: {

@@ -50,6 +50,8 @@
 .dropZone {
   border: 2px dashed var(--lumiverse-border);
   border-radius: 8px;
+  background: transparent;
+  font-family: inherit;
   padding: 32px;
   text-align: center;
   cursor: pointer;
@@ -58,13 +60,18 @@
   font-size: calc(12px * var(--lumiverse-font-scale, 1));
 }
 
-.dropZone:hover,
+.dropZone:hover:not([aria-disabled='true']),
 .dropZoneActive {
   border-color: var(--lumiverse-primary);
   background: rgba(var(--lumiverse-primary-rgb, 139, 92, 246), 0.05);
 }
 
+.dropZone[aria-disabled='true'] {
+  cursor: default;
+}
+
 .dropZoneText {
+  display: block;
   font-size: calc(13px * var(--lumiverse-font-scale, 1));
   color: var(--lumiverse-text-dim);
   margin-bottom: 8px;
@@ -112,6 +119,15 @@
   border: 1px solid var(--lumiverse-danger-020);
   color: var(--lumiverse-error, #ef4444);
   font-size: calc(12px * var(--lumiverse-font-scale, 1));
+}
+
+.fileErrors {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
 }
 
 .status {

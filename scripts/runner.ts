@@ -12,36 +12,34 @@
  */
 
 import { resolve } from "path";
-import {
+import type { ServerLogSession, ServerState } from "./runner/server-manager.js";
+import type { HeadlessBridge } from "./runner/headless-bridge.js";
+import { bootstrapBunRuntime } from "../src/runtime/bun-runtime.js";
+import { PROJECT_ROOT, UPDATE_CHECK_INTERVAL_MS } from "./runner/lib/constants.js";
+
+// A launcher may still point at the previous Bun. Load the runner's updated
+// modules once the process is on the runtime required by the checkout.
+await bootstrapBunRuntime(PROJECT_ROOT);
+
+const {
   startServer,
   stopServer,
-  killServerSync,
   setIPCHandler,
   setLogSessionStartHandler,
   setStateChangeHandler,
-  type ServerLogSession,
-  type ServerState,
-} from "./runner/server-manager.js";
-import { handleIPCMessage, setDevMode, setLastUpdateState, getLastUpdateState } from "./runner/ipc-handler.js";
-import { checkForUpdates } from "./runner/git-ops.js";
-import { readEnvConfig } from "./runner/env-config.js";
-import { getCurrentBranch } from "./runner/lib/git.js";
-import { UPDATE_CHECK_INTERVAL_MS } from "./runner/lib/constants.js";
-import { goodbyeLines } from "./runner/goodbye-lines.js";
-import { attachHeadlessBridge, type HeadlessBridge } from "./runner/headless-bridge.js";
-import { bootstrapBunRuntime } from "../src/runtime/bun-runtime.js";
-import { PROJECT_ROOT } from "./runner/lib/constants.js";
+} = await import("./runner/server-manager.js");
+const { handleIPCMessage, setDevMode, setLastUpdateState } = await import("./runner/ipc-handler.js");
+const { checkForUpdates } = await import("./runner/git-ops.js");
+const { readEnvConfig } = await import("./runner/env-config.js");
+const { getCurrentBranch } = await import("./runner/lib/git.js");
+const { goodbyeLines } = await import("./runner/goodbye-lines.js");
+const { attachHeadlessBridge } = await import("./runner/headless-bridge.js");
 
 function pickRandomGoodbyeLine(lines: readonly string[]): string {
   if (lines.length === 0) return "Goodbye.";
   const index = Math.floor(Math.random() * lines.length);
   return lines[index] ?? "Goodbye.";
 }
-
-// ─── Bun version gate ───────────────────────────────────────────────────────
-// Keep the old process as a stdio proxy when Windows has locked its executable;
-// this preserves both terminal and desktop-supervisor ownership across re-exec.
-await bootstrapBunRuntime(PROJECT_ROOT);
 
 // ─── Parse arguments ────────────────────────────────────────────────────────
 

@@ -1,5 +1,7 @@
 import type { ReasoningBindings, ReasoningEffort, ReasoningSettings } from '@/types/store'
 import { supportsClaudeOpusXhigh } from './claude-model'
+import { isGeminiHelium, supportsGeminiXhigh } from '../../../src/shared/gemini-model'
+import { zaiRequiresThinking } from '../../../src/shared/zai-model'
 
 const REASONING_PRESETS: Array<{ label: string; prefix: string; suffix: string }> = [
   { label: 'DeepSeek', prefix: '<think>\n', suffix: '\n</think>' },
@@ -12,24 +14,20 @@ export interface EffortOption {
   label: string
 }
 
-/** GLM-5.3 exposes the three native effort levels documented by Z.AI. */
-const ZAI_GLM_53_EFFORTS: EffortOption[] = [
+/** GLM-5.3 and GLM-5.4 expose three native effort levels. */
+const ZAI_EFFORTS: EffortOption[] = [
   { value: 'auto', label: 'Auto' },
   { value: 'low', label: 'Low' },
   { value: 'high', label: 'High' },
   { value: 'max', label: 'Max' },
 ]
 
-function isZaiGlm53(model: string | null | undefined): boolean {
-  return !!model && /^glm-5\.3(?:$|[\[.:@-])/i.test(model)
-}
-
 /** Whether the active model has no selectable native reasoning effort. */
 export function isToggleOnlyProvider(
   provider: string | null | undefined,
   model: string | null | undefined,
 ): boolean {
-  return provider === 'moonshot' || (provider === 'zai' && !isZaiGlm53(model))
+  return provider === 'moonshot' || (provider === 'zai' && !zaiRequiresThinking(model))
 }
 
 const OPENROUTER_EFFORTS: EffortOption[] = [
@@ -48,6 +46,23 @@ const GOOGLE_EFFORTS: EffortOption[] = [
   { value: 'low', label: 'Low' },
   { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' },
+]
+
+const GOOGLE_XHIGH_EFFORTS: EffortOption[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra High' },
+]
+
+const GOOGLE_HELIUM_EFFORTS: EffortOption[] = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'minimal', label: 'Minimal' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'Extra High' },
 ]
 
 const ANTHROPIC_EFFORTS: EffortOption[] = [
@@ -128,7 +143,11 @@ export function getEffortOptions(provider: string | null | undefined, model: str
       return OPENROUTER_EFFORTS
     case 'google':
     case 'google_vertex':
-      return GOOGLE_EFFORTS
+      return isGeminiHelium(model)
+        ? GOOGLE_HELIUM_EFFORTS
+        : supportsGeminiXhigh(model)
+          ? GOOGLE_XHIGH_EFFORTS
+          : GOOGLE_EFFORTS
     case 'anthropic':
       return supportsClaudeOpusXhigh(model) ? ANTHROPIC_OPUS_XHIGH_EFFORTS : ANTHROPIC_EFFORTS
     case 'nanogpt':
@@ -138,7 +157,7 @@ export function getEffortOptions(provider: string | null | undefined, model: str
     case 'moonshot':
       return TOGGLE_ONLY_EFFORTS
     case 'zai':
-      return isZaiGlm53(model) ? ZAI_GLM_53_EFFORTS : TOGGLE_ONLY_EFFORTS
+      return zaiRequiresThinking(model) ? ZAI_EFFORTS : TOGGLE_ONLY_EFFORTS
     default:
       return GENERIC_EFFORTS
   }
@@ -179,6 +198,9 @@ export function normalizeReasoningSettingsForProvider(
   const normalizedSettings = { ...settings }
   if (typeof normalizedSettings.clearThinking !== 'boolean') {
     delete normalizedSettings.clearThinking
+  }
+  if (typeof normalizedSettings.streamToolCalls !== 'boolean') {
+    delete normalizedSettings.streamToolCalls
   }
   if (typeof normalizedSettings.replayThoughtSignatures !== 'boolean') {
     delete normalizedSettings.replayThoughtSignatures
@@ -265,6 +287,7 @@ export function getReasoningBindingSummary(settings: ReasoningSettings, promptBi
   if (typeof settings.clearThinking === 'boolean') {
     parts.push(`clear thinking ${settings.clearThinking ? 'on' : 'off'}`)
   }
+  if (settings.streamToolCalls === true) parts.push('tool streaming on')
   if (settings.replayThoughtSignatures) parts.push('replay thought signatures')
   if (settings.customBody?.enabled) parts.push('custom body on')
 
@@ -300,6 +323,7 @@ export function areReasoningSettingsEqual(a: ReasoningSettings, b: ReasoningSett
     // binding as changed.
     && (typeof a.clearThinking === 'boolean' ? a.clearThinking : undefined)
       === (typeof b.clearThinking === 'boolean' ? b.clearThinking : undefined)
+    && (a.streamToolCalls === true) === (b.streamToolCalls === true)
     && (typeof a.replayThoughtSignatures === 'boolean' ? a.replayThoughtSignatures : undefined)
       === (typeof b.replayThoughtSignatures === 'boolean' ? b.replayThoughtSignatures : undefined)
     && (a.customBody?.enabled ?? false) === (b.customBody?.enabled ?? false)

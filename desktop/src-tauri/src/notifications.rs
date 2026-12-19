@@ -6,7 +6,7 @@
 
 use std::{
     io::Cursor,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -29,6 +29,7 @@ const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(30);
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(75);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_RECONNECT_DELAY: Duration = Duration::from_secs(30);
+const MAX_TICKET_ERROR_BYTES: usize = 4 * 1024;
 const MAX_NOTIFICATION_FRAME_BYTES: usize = 64 * 1024;
 const NOTIFICATION_MEDIA_CACHE_DIR: &str = "desktop-notification-media";
 const NOTIFICATION_MEDIA_FETCH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -89,6 +90,9 @@ pub struct DesktopNotificationPayload {
     tag: Option<String>,
     icon: Option<String>,
     image: Option<String>,
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[serde(default)]
+    silent: bool,
 }
 
 #[derive(Deserialize)]
@@ -100,6 +104,12 @@ struct DesktopTransportInfo {
 #[derive(Deserialize)]
 struct DesktopTicketResponse {
     ticket: String,
+}
+
+#[derive(Deserialize)]
+struct DesktopTicketError {
+    code: Option<String>,
+    error: String,
 }
 
 #[derive(Deserialize)]
@@ -156,6 +166,7 @@ pub struct DesktopNotificationTransportStatus {
 enum ConnectionError {
     Transient(String),
     Permanent(String),
+    RejectedEnrollment,
 }
 
 fn unix_time_ms() -> u64 {
@@ -261,6 +272,19 @@ fn load_enrollment(app: &AppHandle) -> Result<Option<DesktopNotificationEnrollme
     Ok(load_json(&path))
 }
 
+fn remove_enrollment(path: &Path) -> Result<(), String> {
+    // A Windows backup is also a loadable enrollment. Remove it first so a
+    // failed removal can never make the next startup fall back to it.
+    for file in [path.with_extension("json.bak"), path.to_path_buf()] {
+        match std::fs::remove_file(file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(())
+}
+
 fn valid_device_id(value: &str) -> bool {
     (16..=128).contains(&value.len())
         && value
@@ -310,6 +334,8 @@ fn normalized_base_url(value: &str) -> Result<tauri::Url, String> {
 pub fn desktop_notification_device(
     app: AppHandle,
 ) -> Result<DesktopNotificationDeviceState, String> {
+    let state = app.state::<DesktopNotificationTransportState>();
+    let _inner = state.inner.lock().unwrap();
     let identity = device_identity(&app)?;
     let enrollment = load_enrollment(&app)?.map(|value| DesktopNotificationEnrollmentSummary {
         destination_id: value.destination_id,
@@ -366,6 +392,8 @@ pub fn save_desktop_notification_enrollment(
     app: AppHandle,
     enrollment: SaveDesktopNotificationEnrollment,
 ) -> Result<(), String> {
+    let state = app.state::<DesktopNotificationTransportState>();
+    let mut inner = state.inner.lock().unwrap();
     let identity = device_identity(&app)?;
     if enrollment.device_id != identity.device_id || !valid_device_id(&enrollment.device_id) {
         return Err("Desktop notification device identity does not match this install".into());
@@ -390,7 +418,8 @@ pub fn save_desktop_notification_enrollment(
     };
     let path = app_config_file(&app, ENROLLMENT_FILE)?;
     write_private_json(&path, &stored)?;
-    restart_desktop_notification_transport(&app)
+    replace_notification_transport(&app, &mut inner, Some(stored));
+    Ok(())
 }
 
 #[tauri::command]
@@ -398,6 +427,8 @@ pub fn clear_desktop_notification_enrollment(
     app: AppHandle,
     destination_id: Option<String>,
 ) -> Result<bool, String> {
+    let state = app.state::<DesktopNotificationTransportState>();
+    let mut inner = state.inner.lock().unwrap();
     let Some(enrollment) = load_enrollment(&app)? else {
         return Ok(false);
     };
@@ -408,20 +439,30 @@ pub fn clear_desktop_notification_enrollment(
         return Ok(false);
     }
     let path = app_config_file(&app, ENROLLMENT_FILE)?;
-    if path.exists() {
-        std::fs::remove_file(path).map_err(|error| error.to_string())?;
-    }
-    stop_desktop_notification_transport(&app);
-    let state = app.state::<DesktopNotificationTransportState>();
-    let mut inner = state.inner.lock().unwrap();
-    inner.phase = DesktopNotificationTransportPhase::NotEnrolled;
-    inner.destination_id = None;
-    inner.server_origin = None;
-    inner.last_error = None;
-    inner.connected_at = None;
-    inner.last_received_at = None;
-    inner.last_notification_at = None;
+    remove_enrollment(&path)?;
+    replace_notification_transport(&app, &mut inner, None);
     Ok(true)
+}
+
+async fn ticket_credential_was_rejected(response: reqwest::Response) -> bool {
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let Ok(chunk) = chunk else { return false };
+        if body.len().saturating_add(chunk.len()) > MAX_TICKET_ERROR_BYTES {
+            return false;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let Ok(error) = serde_json::from_slice::<DesktopTicketError>(&body) else {
+        return false;
+    };
+    match error.code.as_deref() {
+        Some("INVALID_DESKTOP_NOTIFICATION_CREDENTIAL") => true,
+        // Older Lumiverse servers only return the error text.
+        None => error.error == "Invalid desktop notification credential",
+        _ => false,
+    }
 }
 
 /// Exchange the private on-disk credential for a short-lived, notification-only
@@ -470,19 +511,20 @@ async fn notification_websocket_url(
         .map_err(|error| {
             ConnectionError::Transient(format!("Could not request notification ticket: {error}"))
         })?;
-    if !ticket_response.status().is_success() {
-        return Err(
-            if ticket_response.status() == reqwest::StatusCode::UNAUTHORIZED {
-                ConnectionError::Permanent(
-                    "Desktop notification enrollment is no longer valid".into(),
-                )
-            } else {
-                ConnectionError::Transient(format!(
-                    "Notification ticket request failed ({})",
-                    ticket_response.status()
-                ))
-            },
-        );
+    let status = ticket_response.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        return Err(if ticket_credential_was_rejected(ticket_response).await {
+            ConnectionError::RejectedEnrollment
+        } else {
+            ConnectionError::Permanent(
+                "Notification ticket authorization was rejected (401)".into(),
+            )
+        });
+    }
+    if !status.is_success() {
+        return Err(ConnectionError::Transient(format!(
+            "Notification ticket request failed ({status})"
+        )));
     }
     let ticket: DesktopTicketResponse = ticket_response.json().await.map_err(|error| {
         ConnectionError::Transient(format!("Invalid notification ticket response: {error}"))
@@ -821,6 +863,12 @@ fn show_desktop_notification(
 
     let mut notification = notify_rust::Notification::new();
     notification.summary(title).body(body).auto_icon();
+    // macOS and Windows already send without an explicit sound. Linux
+    // notification servers can play a default sound unless asked to suppress it.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if payload.silent {
+        notification.hint(notify_rust::Hint::SuppressSound(true));
+    }
     if let Some(path) = media_path.as_ref() {
         notification.image_path(path.to_string_lossy().as_ref());
     }
@@ -1051,6 +1099,33 @@ async fn run_notification_supervisor(
     while transport_is_current(&app, generation) {
         let websocket_url = match notification_websocket_url(&enrollment).await {
             Ok(url) => url,
+            Err(ConnectionError::RejectedEnrollment) => {
+                // A newer enrollment may have replaced this one while the
+                // HTTP request was in flight. The generation check shares
+                // the same lock as all enrollment writes.
+                update_transport_state(&app, generation, |inner| {
+                    match app_config_file(&app, ENROLLMENT_FILE)
+                        .and_then(|path| remove_enrollment(&path))
+                    {
+                        Ok(()) => {
+                            eprintln!("[desktop-notification] enrollment revoked or replaced; enable notifications again in Settings");
+                            *inner = DesktopNotificationTransportInner {
+                                generation: generation.wrapping_add(1),
+                                ..Default::default()
+                            };
+                        }
+                        Err(error) => {
+                            let error = format!(
+                                "Could not remove rejected notification enrollment: {error}"
+                            );
+                            eprintln!("[desktop-notification] {error}");
+                            inner.phase = DesktopNotificationTransportPhase::Blocked;
+                            inner.last_error = Some(error);
+                        }
+                    }
+                });
+                break;
+            }
             Err(ConnectionError::Permanent(error)) => {
                 eprintln!("[desktop-notification] transport stopped: {error}");
                 update_transport_state(&app, generation, |inner| {
@@ -1111,25 +1186,31 @@ async fn run_notification_supervisor(
 /// Restart delivery from the durable enrollment. The task is owned by Tauri's
 /// Tokio runtime and therefore remains active when every WebView is hidden.
 pub fn restart_desktop_notification_transport(app: &AppHandle) -> Result<(), String> {
-    let enrollment = load_enrollment(app)?;
     let state = app.state::<DesktopNotificationTransportState>();
     let mut inner = state.inner.lock().unwrap();
+    let enrollment = load_enrollment(app)?;
+    replace_notification_transport(app, &mut inner, enrollment);
+    Ok(())
+}
+
+fn replace_notification_transport(
+    app: &AppHandle,
+    inner: &mut DesktopNotificationTransportInner,
+    enrollment: Option<DesktopNotificationEnrollment>,
+) {
     inner.generation = inner.generation.wrapping_add(1);
     if let Some(task) = inner.task.take() {
         task.abort();
     }
+    let generation = inner.generation;
     let Some(enrollment) = enrollment else {
-        inner.phase = DesktopNotificationTransportPhase::NotEnrolled;
-        inner.destination_id = None;
-        inner.server_origin = None;
-        inner.last_error = None;
-        inner.connected_at = None;
-        inner.last_received_at = None;
-        inner.last_notification_at = None;
-        return Ok(());
+        *inner = DesktopNotificationTransportInner {
+            generation,
+            ..Default::default()
+        };
+        return;
     };
 
-    let generation = inner.generation;
     inner.phase = DesktopNotificationTransportPhase::Connecting;
     inner.destination_id = Some(enrollment.destination_id.clone());
     inner.server_origin = Some(enrollment.server_origin.clone());
@@ -1140,7 +1221,6 @@ pub fn restart_desktop_notification_transport(app: &AppHandle) -> Result<(), Str
     inner.task = Some(tauri::async_runtime::spawn(async move {
         run_notification_supervisor(transport_app, enrollment, generation).await;
     }));
-    Ok(())
 }
 
 pub fn stop_desktop_notification_transport(app: &AppHandle) {
@@ -1156,6 +1236,37 @@ pub fn stop_desktop_notification_transport(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_lumiverse_credential_rejection_retires_the_saved_enrollment() {
+        let cases = [
+            (
+                r#"{"error":"Invalid desktop notification credential","code":"INVALID_DESKTOP_NOTIFICATION_CREDENTIAL"}"#,
+                true,
+            ),
+            (
+                r#"{"error":"Invalid desktop notification credential"}"#,
+                true,
+            ),
+            (
+                r#"{"error":"Invalid desktop notification credential","code":"DESKTOP_NOTIFICATION_CREDENTIAL_REQUIRED"}"#,
+                false,
+            ),
+            ("Unauthorized by reverse proxy", false),
+        ];
+        tauri::async_runtime::block_on(async {
+            for (body, rejected) in cases {
+                let response = tauri::http::Response::builder()
+                    .status(401)
+                    .body(body)
+                    .unwrap();
+                assert_eq!(
+                    ticket_credential_was_rejected(response.into()).await,
+                    rejected
+                );
+            }
+        });
+    }
 
     #[test]
     fn reconnect_backoff_is_bounded() {
@@ -1188,6 +1299,8 @@ mod tests {
         assert_eq!(payload.title, "Ready");
         assert_eq!(payload.body, "Generation complete");
         assert_eq!(payload.tag.as_deref(), Some("generation-chat"));
+        #[cfg(all(unix, not(target_os = "macos")))]
+        assert!(!payload.silent);
         assert_eq!(
             payload.icon.as_deref(),
             Some("/api/v1/characters/char-1/avatar?size=sm")
@@ -1200,6 +1313,18 @@ mod tests {
             notification_media_reference(&payload),
             Some("/api/v1/image-gen/results/image-1?size=lg")
         );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn native_notification_can_request_silence() {
+        let payload: DesktopNotificationPayload = serde_json::from_value(serde_json::json!({
+            "title": "Ready",
+            "body": "Generation complete",
+            "silent": true,
+        }))
+        .unwrap();
+        assert!(payload.silent);
     }
 
     #[test]

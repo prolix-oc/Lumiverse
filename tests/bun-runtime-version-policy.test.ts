@@ -12,13 +12,18 @@ import {
 } from "../src/runtime/bun-runtime";
 
 const root = join(import.meta.dir, "..");
+const powershell = process.env.LUMIVERSE_TEST_POWERSHELL
+  ?? (process.platform === "win32" ? "powershell.exe" : Bun.which("pwsh"));
+// The first Git Bash launch on Windows runners can exceed Bun's default 5s.
+// Keep a process deadline as well as the test deadline so hangs still fail.
+const shellTestTimeoutMs = process.platform === "win32" ? 30_000 : 5_000;
 
 async function read(path: string): Promise<string> {
   return (await Bun.file(join(root, path)).text()).replace(/\r\n/g, "\n");
 }
 
 describe("Bun runtime version policy", () => {
-  test("pins builds to Bun 1.5.0 and checks the supported runtime minimum", async () => {
+  test("keeps runtime, types, Docker, desktop CI, and launchers on 1.5.0", async () => {
     const [rootPackage, frontendPackage, dockerfile, desktopBuild, desktopRelease, unixLauncher, windowsLauncher, backendRuntime, desktopRunner] =
       await Promise.all([
         Bun.file(join(root, "package.json")).json(),
@@ -33,13 +38,13 @@ describe("Bun runtime version policy", () => {
       ]);
 
     expect(rootPackage.packageManager).toBe("bun@1.5.0");
-    expect(rootPackage.engines?.bun).toBe(">=1.4.4");
+    expect(rootPackage.engines?.bun).toBe(">=1.5.0");
     const desktopPackage = await Bun.file(join(root, "desktop/package.json")).json();
     expect(desktopPackage.packageManager).toBe(rootPackage.packageManager);
     expect(desktopPackage.engines?.bun).toBe(rootPackage.engines.bun);
     expect(rootPackage.devDependencies?.["bun-types"]).toBe("^1.5.0");
     expect(frontendPackage.devDependencies?.["bun-types"]).toBe("^1.5.0");
-    expect(MIN_BUN_VERSION).toBe("1.4.4");
+    expect(MIN_BUN_VERSION).toBe("1.5.0");
 
     const pinnedImage =
       "oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d";
@@ -48,25 +53,26 @@ describe("Bun runtime version policy", () => {
     expect(desktopRelease).toContain("bun-version: 1.5.0");
     for (const workflow of [
       "server-bundle", "desktop-nightly", "desktop-linux-complete",
-      "intel-lancedb", "intel-lancedb-complete", "sqlite-execution", "websocket",
+      "intel-lancedb", "intel-lancedb-complete", "mobile-contracts",
+      "sqlite-execution", "websocket", "frontend-dependencies",
     ]) {
       const content = await read(`.github/workflows/${workflow}.yml`);
       const pins = [...content.matchAll(/bun-version: (\d+\.\d+\.\d+)/g)].map(match => match[1]);
       expect(pins.length).toBeGreaterThan(0);
       expect(pins.every(version => version === "1.5.0")).toBe(true);
     }
-    expect(unixLauncher).toContain('MINIMUM_BUN_VERSION="1.4.4"');
-    expect(windowsLauncher).toContain('$MinimumBunVersion = [version]"1.4.4"');
-    expect(MINIMUM_BUN_VERSION).toBe("1.4.4");
-    expect(requiredBunVersion(root)).toBe("1.4.4");
+    expect(unixLauncher).toContain('MINIMUM_BUN_VERSION="1.5.0"');
+    expect(windowsLauncher).toContain('$MinimumBunVersion = [version]"1.5.0"');
+    expect(MINIMUM_BUN_VERSION).toBe("1.5.0");
+    expect(requiredBunVersion(root)).toBe("1.5.0");
     expect(backendRuntime).toContain("await bootstrapBunRuntime");
     expect(desktopRunner).toContain("await bootstrapBunRuntime");
     expect(await read("scripts/runner/server-manager.ts")).toContain("await ensureBunRuntime(PROJECT_ROOT)");
   });
 
-  test("rejects 1.4.3 and keeps the PowerShell upgrade gate before mode dispatch", async () => {
-    expect(meetsVersion("1.4.3", MIN_BUN_VERSION)).toBe(false);
-    expect(meetsVersion("1.4.4", MIN_BUN_VERSION)).toBe(true);
+  test("rejects 1.4.5 and keeps the PowerShell upgrade gate before mode dispatch", async () => {
+    expect(meetsVersion("1.4.5", MIN_BUN_VERSION)).toBe(false);
+    expect(meetsVersion("1.5.0", MIN_BUN_VERSION)).toBe(true);
 
     const launcher = await read("start.ps1");
     const gateStart = launcher.indexOf("function Ensure-MinimumBunVersion {");
@@ -82,32 +88,67 @@ describe("Bun runtime version policy", () => {
     expect(launcher).toContain("Ensure-Bun\nUpdate-BunChannel\nEnsure-MinimumBunVersion\n");
   });
 
+  test.skipIf(!powershell)("Windows Bun upgrades clear and restore PSModulePath on success and failure", async () => {
+    const launcher = await read("start.ps1");
+    const upgrade = launcher.match(/function Invoke-BunUpgrade \{[\s\S]*?\n\}/)?.[0];
+    expect(upgrade).toBeDefined();
+
+    const script = `
+$ErrorActionPreference = 'Stop'
+${upgrade}
+$env:PSModulePath = 'incompatible-archive-module-path'
+function bun {
+    if ($null -ne $env:PSModulePath) { throw 'Bun inherited PSModulePath' }
+    switch ($args -join ' ') {
+        'upgrade --stable' { $global:LASTEXITCODE = 0 }
+        'upgrade --canary' { $global:LASTEXITCODE = 23 }
+        default { throw "Unexpected Bun arguments $args" }
+    }
+}
+Invoke-BunUpgrade 'stable'
+if ($env:PSModulePath -ne 'incompatible-archive-module-path') { throw 'PSModulePath was lost after success' }
+$failure = $null
+try { Invoke-BunUpgrade 'canary' } catch { $failure = $_.Exception.Message }
+if ($failure -ne 'bun upgrade exited with code 23') { throw "Unexpected upgrade failure: $failure" }
+if ($env:PSModulePath -ne 'incompatible-archive-module-path') { throw 'PSModulePath was lost after failure' }
+`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const directory = mkdtempSync(join(tmpdir(), "lumiverse-bun-upgrade-"));
+    try {
+      const result = Bun.spawnSync([powershell!, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+        cwd: directory,
+        timeout: shellTestTimeoutMs - 1_000,
+      });
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, shellTestTimeoutMs);
+
   test("a checkout can raise the required Bun version but cannot lower the safety floor", () => {
     const directory = mkdtempSync(join(tmpdir(), "lumiverse-bun-floor-"));
     try {
       for (const manifest of [
-        { engines: { bun: ">=1.4.3" } },
-        { packageManager: "bun@1.4.3" },
+        { engines: { bun: ">=1.4.5" } },
+        { packageManager: "bun@1.4.5" },
         {},
       ]) {
         writeFileSync(join(directory, "package.json"), JSON.stringify(manifest));
-        expect(requiredBunVersion(directory)).toBe("1.4.4");
+        expect(requiredBunVersion(directory)).toBe("1.5.0");
       }
-      writeFileSync(join(directory, "package.json"), JSON.stringify({ engines: { bun: ">=1.5.0" } }));
-      expect(requiredBunVersion(directory)).toBe("1.5.0");
-      writeFileSync(join(directory, "package.json"), JSON.stringify({ packageManager: "bun@1.5.1" }));
-      expect(requiredBunVersion(directory)).toBe("1.5.1");
+      writeFileSync(join(directory, "package.json"), JSON.stringify({ engines: { bun: ">=1.6.0" } }));
+      expect(requiredBunVersion(directory)).toBe("1.6.0");
+      writeFileSync(join(directory, "package.json"), JSON.stringify({ packageManager: "bun@1.6.1" }));
+      expect(requiredBunVersion(directory)).toBe("1.6.1");
     } finally { rmSync(directory, { recursive: true, force: true }); }
   });
 
   test.each([
-    { platform: "termux", before: "1.4.3", after: "1.4.4", success: true, components: ["bun", "wrapper"] },
-    { platform: "termux", before: "1.4.4", after: "1.4.4", success: true, components: [] },
-    { platform: "termux", before: "1.4.3", after: "unavailable", success: false, components: ["bun"] },
-    { platform: "termux", before: "1.4.3", after: "1.4.3", success: false, components: ["bun"] },
-    { platform: "termux", before: "1.4.3", after: "1.4.4", success: false, components: ["bun", "wrapper"], probeWorks: false },
-    { platform: "linux", before: "1.4.3", after: "1.4.4", success: true, components: [] },
-    { platform: "linux", before: "1.4.3", after: "unavailable", success: false, components: [] },
+    { platform: "termux", before: "1.4.5", after: "1.5.0", success: true, components: ["bun", "wrapper"] },
+    { platform: "termux", before: "1.5.0", after: "1.5.0", success: true, components: [] },
+    { platform: "termux", before: "1.4.5", after: "unavailable", success: false, components: ["bun"] },
+    { platform: "termux", before: "1.4.5", after: "1.4.5", success: false, components: ["bun"] },
+    { platform: "termux", before: "1.4.5", after: "1.5.0", success: false, components: ["bun", "wrapper"], probeWorks: false },
+    { platform: "linux", before: "1.4.5", after: "1.5.0", success: true, components: [] },
+    { platform: "linux", before: "1.4.5", after: "unavailable", success: false, components: [] },
   ])("launcher enforces the Bun floor on $platform ($before -> $after)", async ({ platform, before, after, success, components, probeWorks = true }) => {
     const launcher = await read("start.sh");
     const section = (start: string, end: string) => {
@@ -126,9 +167,10 @@ describe("Bun runtime version policy", () => {
       // Android execution probe are replaced; no personal runtime is modified.
       const shell = [
         "set -euo pipefail",
-        `IS_TERMUX=${platform === "termux"}; MINIMUM_BUN_VERSION=1.4.4`,
+        `IS_TERMUX=${platform === "termux"}; MINIMUM_BUN_VERSION=1.5.0`,
         "info() { :; }; ok() { :; }; warn() { :; }; err() { echo \"$*\" >&2; }",
         "_resolve_bun() { return 0; }",
+        "use_managed_bun() { return 1; }",
         "verify_termux_bun_install_path() { if [[ \"$LUMIVERSE_TEST_PROBE_WORKS\" == false ]]; then echo 'Termux install probe failed' >&2; return 1; fi; }",
         "mock_install() { [[ \"$LUMIVERSE_TEST_NEXT_VERSION\" != unavailable ]] || return 1; printf '%s' \"$LUMIVERSE_TEST_NEXT_VERSION\" > \"$LUMIVERSE_TEST_VERSION_FILE\"; }",
         "_bun() { if [[ \"$1\" == --version ]]; then cat \"$LUMIVERSE_TEST_VERSION_FILE\"; else [[ \"$*\" == 'upgrade --stable' ]] || return 99; mock_install; fi; }",
@@ -140,6 +182,7 @@ describe("Bun runtime version policy", () => {
       ].join("\n");
       const result = Bun.spawnSync(["bash", "-c", shell], {
         cwd: directory,
+        timeout: shellTestTimeoutMs - 1_000,
         env: {
           ...process.env,
           LUMIVERSE_TEST_NEXT_VERSION: after,
@@ -152,25 +195,25 @@ describe("Bun runtime version policy", () => {
       expect(result.stdout.toString().includes("continued")).toBe(success);
       expect(readFileSync(callsFile, "utf8").trim().split("\n").filter(Boolean)).toEqual(components);
       if (success) expect(result.stderr.toString()).toBe("");
-      else expect(result.stderr.toString()).toContain(probeWorks ? "still below the required 1.4.4" : "Termux install probe failed");
+      else expect(result.stderr.toString()).toContain(probeWorks ? "still below the required 1.5.0" : "Termux install probe failed");
     } finally { rmSync(directory, { recursive: true, force: true }); }
-  });
+  }, shellTestTimeoutMs);
 
   test("selects a versioned Windows runtime and compares prerelease versions numerically", () => {
-    expect(meetsBunVersion("1.4.3", "1.4.4")).toBe(false);
-    expect(meetsBunVersion("1.4.4-canary.1", "1.4.4")).toBe(true);
-    expect(meetsBunVersion("1.5.0", "1.4.4")).toBe(true);
-    expect(windowsRuntimeRoot("1.4.4", {
+    expect(meetsBunVersion("1.4.5", "1.5.0")).toBe(false);
+    expect(meetsBunVersion("1.5.0-canary.1", "1.5.0")).toBe(true);
+    expect(meetsBunVersion("1.6.0", "1.5.0")).toBe(true);
+    expect(windowsRuntimeRoot("1.5.0", {
       LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local",
-    }, root)).toBe("C:\\Users\\Alice\\AppData\\Local\\Lumiverse\\runtimes\\bun-1.4.4");
+    }, root)).toBe("C:\\Users\\Alice\\AppData\\Local\\Lumiverse\\runtimes\\bun-1.5.0");
   });
 
   test("trusts an already-running non-Windows Bun without probing its raw executable", () => {
-    expect(canTrustCurrentBunRuntime("1.4.4", "1.4.4", "linux")).toBe(true);
-    expect(canTrustCurrentBunRuntime("1.5.0", "1.4.4", "darwin")).toBe(true);
-    expect(canTrustCurrentBunRuntime("1.4.3", "1.4.4", "linux")).toBe(false);
+    expect(canTrustCurrentBunRuntime("1.5.0", "1.5.0", "linux")).toBe(true);
+    expect(canTrustCurrentBunRuntime("1.6.0", "1.5.0", "darwin")).toBe(true);
+    expect(canTrustCurrentBunRuntime("1.4.5", "1.5.0", "linux")).toBe(false);
     // Keep Windows on the side-by-side runtime selection/probe path.
-    expect(canTrustCurrentBunRuntime("1.4.4", "1.4.4", "win32")).toBe(false);
+    expect(canTrustCurrentBunRuntime("1.5.0", "1.5.0", "win32")).toBe(false);
   });
 
   test("keeps launcher utility scripts behind the Termux-aware Bun wrapper", async () => {
@@ -226,7 +269,7 @@ describe("Bun runtime version policy", () => {
       "run_migrate_st",
       section("  install-desktop)", "\n    ;;").replace("  install-desktop)", ""),
     ].join("\n");
-    const result = Bun.spawnSync(["bash", "-c", shell], { cwd: root });
+    const result = Bun.spawnSync(["bash", "-c", shell], { cwd: root, timeout: shellTestTimeoutMs - 1_000 });
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString().trim().split(/\r?\n/)).toEqual([
@@ -234,7 +277,7 @@ describe("Bun runtime version policy", () => {
       "/mock/raw-bun run scripts/migrate-sillytavern.ts",
       "/mock/raw-bun run scripts/install-desktop.ts",
     ]);
-  });
+  }, shellTestTimeoutMs);
 
   test("updates native Termux Bun and rebuilds its wrapper only when the version changes", async () => {
     const launcher = await read("start.sh");

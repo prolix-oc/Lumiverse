@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import {
   basename,
   join,
@@ -12,6 +13,7 @@ import {
   writeSync,
 } from "node:fs";
 import { env } from "../env";
+import { MAX_PORTABLE_ARCHIVE_BYTES } from "./archive-upload.service";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import {
@@ -20,7 +22,7 @@ import {
 } from "./character-import.service";
 
 export const MAX_CHARACTER_IMPORT_JOB_FILES = 500;
-export const MAX_CHARACTER_IMPORT_FILE_BYTES = 1000 * 1024 * 1024;
+export const MAX_CHARACTER_IMPORT_FILE_BYTES = MAX_PORTABLE_ARCHIVE_BYTES;
 export const MAX_CHARACTER_IMPORT_JOB_BYTES = 5 * 1024 * 1024 * 1024;
 
 export type CharacterImportJobStatus =
@@ -139,7 +141,7 @@ export class CharacterImportJobManager {
       throw new CharacterImportJobError(409, "job_in_progress", "A character import is already in progress");
     }
 
-    const id = crypto.randomUUID();
+    const id = uuidv4();
     // The staging path contains only a server-generated UUID. User ids remain
     // authorization metadata and never participate in filesystem resolution.
     const directory = join(this.options.rootDir, id);
@@ -404,6 +406,7 @@ export const characterImportJobs = new CharacterImportJobManager({
     const source = Bun.file(staged.path);
     const file = new File([source], staged.filename, { type: staged.mimeType });
     return importCharacterFile(userId, file, {
+      sourcePath: staged.path,
       skipDuplicates,
       emitEvent: false,
     });

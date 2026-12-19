@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import { safeFetch, type SafeFetchOptions } from "../utils/safe-fetch";
 import { SYSTEM_SECRET_PRINCIPAL } from "../services/secrets.service";
 import type { ProviderRequestSnapshot, ProviderResponseObserver } from "../llm/request-observer";
@@ -564,10 +565,15 @@ export class ProviderRegistry {
         installedByUserId: this.subjectFromScope(key.effectiveScope),
         installationId: key.installationId,
       });
-      return this.completeBroker(prepared);
+      const assertRegistered = () => {
+        if (this.get(key) !== record) throw new Error("provider is not registered");
+      };
+      const result = await this.completeBroker(prepared, assertRegistered);
+      assertRegistered();
+      return result;
     }
 
-    const correlationId = opts.correlationId || crypto.randomUUID();
+    const correlationId = opts.correlationId || uuidv4();
     const round = opts.round ?? 1;
     const redacted = redactForWorker(request);
     assertByteLimit(
@@ -734,7 +740,7 @@ export class ProviderRegistry {
     return prepared;
   }
 
-  async completeBroker(prepared: PreparedBroker): Promise<BrokerResponse> {
+  async completeBroker(prepared: PreparedBroker, assertRegistered?: () => void): Promise<BrokerResponse> {
     this.assertSecretAuthorized(prepared.secretKey, prepared.installationId);
     const headers: Record<string, string> = { ...prepared.headers };
     if (prepared.secretKey) {
@@ -747,6 +753,7 @@ export class ProviderRegistry {
       }
       headers.Authorization = `Bearer ${secret}`;
     }
+    assertRegistered?.();
 
     const init: SafeFetchOptions = {
       method: prepared.method,
@@ -909,7 +916,7 @@ export class ProviderRegistry {
       body: "body" in payload ? payload.body : payload,
       secretKey: broker.secretKey,
       binary: payload.binary === true,
-      correlationId: opts.correlationId || crypto.randomUUID(),
+      correlationId: opts.correlationId || uuidv4(),
       round: opts.round ?? 1,
     };
   }

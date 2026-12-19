@@ -1,3 +1,4 @@
+import { uuidv4 } from "../../utils/uuid";
 import { createWebSocketReceiveBackpressure, openWebSocket } from "./ws-helpers"
 import { parseProviderErrorBody, readBoundedText } from "../../utils/provider-errors"
 
@@ -90,7 +91,7 @@ export async function uploadComfyImage(
   const bytes = Buffer.from(image.data, "base64")
   const mime = image.mimeType || "image/png"
   const ext = mime.includes("jpeg") || mime.includes("jpg") ? "jpg" : mime.includes("webp") ? "webp" : "png"
-  const filename = image.filename || `lumiverse-init-${crypto.randomUUID()}.${ext}`
+  const filename = image.filename || `lumiverse-init-${uuidv4()}.${ext}`
 
   const form = new FormData()
   form.append("image", new Blob([bytes], { type: mime }), filename)
@@ -165,7 +166,7 @@ export async function* executeComfyWorkflowStream(
   // The WS handshake then returns a normal HTTP response and Bun reports
   // "Expected 101 status code". Strip once at the boundary.
   baseUrl = baseUrl.replace(/\/+$/, "")
-  const clientId = crypto.randomUUID()
+  const clientId = uuidv4()
 
   const wsUrl = baseUrl.replace(/^http/, "ws") + `/ws?clientId=${clientId}`
   console.debug("[%s] Opening WS to %s (clientId=%s)", label, wsUrl, clientId)
@@ -176,33 +177,36 @@ export async function* executeComfyWorkflowStream(
   })
   console.debug("[%s] WS connected (clientId=%s)", label, clientId)
 
-  const queueRes = await fetch(`${baseUrl}/prompt`, {
-    method: "POST",
-    headers: buildHeaders(cookie, { "Content-Type": "application/json" }),
-    body: JSON.stringify({ prompt: workflow, client_id: clientId }),
-    signal,
-  })
-
-  if (!queueRes.ok) {
-    ws.close()
-    const rawBody = await readBoundedText(queueRes)
-    const parsed = parseProviderErrorBody(rawBody)
-    const detail = parsed.detail || parsed.code || String(queueRes.status)
-    throw new Error(`${label} rejected workflow: ${detail}`)
-  }
-
-  const queueData = (await queueRes.json()) as { prompt_id: string }
-  const promptId = queueData.prompt_id
-  console.debug("[%s] Prompt queued (promptId=%s, clientId=%s)", label, promptId, clientId)
-
+  // ComfyUI can finish on the socket before the queue response returns its ID.
+  const events = subscribeToComfyEvents(ws, signal)
+  let promptId: string | undefined
   const abortHandler = () => {
-    void cancelComfyPrompt(baseUrl, promptId, cookie).catch(() => {})
+    if (promptId) void cancelComfyPrompt(baseUrl, promptId, cookie).catch(() => {})
   }
-  signal?.addEventListener("abort", abortHandler, { once: true })
-  if (signal?.aborted) abortHandler()
 
   try {
-    for await (const event of wsEventStream(ws, promptId, signal)) {
+    const queueRes = await fetch(`${baseUrl}/prompt`, {
+      method: "POST",
+      headers: buildHeaders(cookie, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ prompt: workflow, client_id: clientId }),
+      signal,
+    })
+    if (!queueRes.ok) {
+      const rawBody = await readBoundedText(queueRes)
+      const parsed = parseProviderErrorBody(rawBody)
+      const detail = parsed.detail || parsed.code || String(queueRes.status)
+      throw new Error(`${label} rejected workflow: ${detail}`)
+    }
+    const queueData = (await queueRes.json()) as { prompt_id?: unknown }
+    if (typeof queueData?.prompt_id !== "string" || !queueData.prompt_id) {
+      throw new Error(`${label} returned no prompt ID`)
+    }
+    promptId = queueData.prompt_id
+    console.debug("[%s] Prompt queued (promptId=%s, clientId=%s)", label, promptId, clientId)
+    signal?.addEventListener("abort", abortHandler, { once: true })
+    if (signal?.aborted) abortHandler()
+
+    for await (const event of events.forPrompt(promptId)) {
       if (event.type === "complete") {
         break
       } else if (event.type === "error") {
@@ -217,6 +221,7 @@ export async function* executeComfyWorkflowStream(
     }
   } finally {
     signal?.removeEventListener("abort", abortHandler)
+    events.dispose()
     ws.close()
   }
 
@@ -277,88 +282,83 @@ type WsEvent =
   | { type: "complete" }
   | { type: "error"; message: string }
 
-async function* wsEventStream(
-  ws: WebSocket,
-  promptId: string,
-  signal?: AbortSignal,
-): AsyncGenerator<WsEvent, void, unknown> {
-  const queue: WsEvent[] = []
+function subscribeToComfyEvents(ws: WebSocket, signal?: AbortSignal) {
+  const queue: Array<{ event: WsEvent; promptId?: string }> = []
   const receiveBackpressure = createWebSocketReceiveBackpressure(ws)
-  let resolve: (() => void) | null = null
-  let done = false
+  let resolve: (() => void) | undefined
+  let done = ws.readyState !== WebSocket.OPEN || signal?.aborted === true
+  let selectedPromptId: string | undefined
 
-  const enqueue = (event: WsEvent) => {
-    if (done) return
-    queue.push(event)
-    receiveBackpressure.enqueued(queue.length)
-    if (resolve) {
-      resolve()
-      resolve = null
-    }
+  function wake() {
+    resolve?.()
+    resolve = undefined
   }
 
-  ws.addEventListener("message", (evt) => {
+  function stop() {
+    done = true
+    wake()
+  }
+
+  function enqueue(event: WsEvent, promptId?: string) {
+    if (done || (promptId !== undefined && selectedPromptId !== undefined && promptId !== selectedPromptId)) return
+    queue.push({ event, promptId })
+    receiveBackpressure.enqueued(queue.length)
+    wake()
+  }
+
+  function onMessage(evt: MessageEvent) {
     if (typeof evt.data === "string") {
       try {
         const msg = JSON.parse(evt.data)
-        if (msg.type === "execution_cached" && msg.data?.prompt_id === promptId) {
-          // tracking only, no event surfaced
-        } else if (msg.type === "progress" && msg.data?.prompt_id === promptId) {
-          enqueue({ type: "progress", value: msg.data.value, max: msg.data.max })
-        } else if (msg.type === "executing" && msg.data?.prompt_id === promptId) {
+        const promptId = msg.data?.prompt_id
+        if (typeof promptId !== "string") return
+        if (msg.type === "progress") {
+          enqueue({ type: "progress", value: msg.data.value, max: msg.data.max }, promptId)
+        } else if (msg.type === "executing") {
           if (msg.data.node === null) {
-            enqueue({ type: "complete" })
+            enqueue({ type: "complete" }, promptId)
           } else {
-            enqueue({ type: "executing", nodeId: String(msg.data.node) })
+            enqueue({ type: "executing", nodeId: String(msg.data.node) }, promptId)
           }
-        } else if (msg.type === "execution_error" && msg.data?.prompt_id === promptId) {
-          enqueue({ type: "error", message: msg.data.exception_message || "Execution error" })
+        } else if (msg.type === "execution_error") {
+          enqueue({ type: "error", message: msg.data.exception_message || "Execution error" }, promptId)
         }
       } catch {
-        // malformed JSON — ignore
+        // Malformed JSON.
       }
     } else {
-      // Binary preview frame. ComfyUI prefixes with an 8-byte header
-      // describing the image format/encoding; we strip it and surface PNG.
+      // ComfyUI prefixes binary previews with an 8-byte format header.
       const buffer = Buffer.from(evt.data as ArrayBuffer)
-      const imageData = buffer.subarray(8)
-      const base64 = imageData.toString("base64")
+      const base64 = buffer.subarray(8).toString("base64")
       enqueue({ type: "preview", imageBase64: `data:image/png;base64,${base64}` })
     }
-  })
+  }
 
-  ws.addEventListener("close", () => {
-    done = true
-    if (resolve) {
-      resolve()
-      resolve = null
-    }
-  })
+  ws.addEventListener("message", onMessage)
+  ws.addEventListener("close", stop)
+  signal?.addEventListener("abort", stop, { once: true })
 
-  signal?.addEventListener("abort", () => {
-    done = true
-    if (resolve) {
-      resolve()
-      resolve = null
-    }
-  })
-
-  try {
-    while (!done) {
-      if (queue.length === 0) {
-        await new Promise<void>((r) => { resolve = r })
-      }
-      while (queue.length > 0) {
-        const event = queue.shift()!
+  return {
+    async *forPrompt(promptId: string): AsyncGenerator<WsEvent> {
+      selectedPromptId = promptId
+      while (!done || queue.length > 0) {
+        signal?.throwIfAborted()
+        if (queue.length === 0) await new Promise<void>((r) => { resolve = r })
+        const next = queue.shift()
+        if (!next) continue
         receiveBackpressure.dequeued(queue.length)
-        yield event
-        if (event.type === "complete" || event.type === "error") {
-          return
-        }
+        if (next.promptId !== undefined && next.promptId !== promptId) continue
+        yield next.event
+        if (next.event.type === "complete" || next.event.type === "error") return
       }
-    }
-  } finally {
-    done = true
-    receiveBackpressure.release()
+      signal?.throwIfAborted()
+    },
+    dispose() {
+      stop()
+      ws.removeEventListener("message", onMessage)
+      ws.removeEventListener("close", stop)
+      signal?.removeEventListener("abort", stop)
+      receiveBackpressure.release()
+    },
   }
 }

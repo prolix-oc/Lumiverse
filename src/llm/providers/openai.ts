@@ -1,4 +1,6 @@
+import { uuidv4 } from "../../utils/uuid";
 import { describeGenerationStop } from "../generation-stop";
+import { omitDisabledPenalties } from "../generation-parameters";
 import { incompleteStream, readProviderSse, throwIfProviderError } from "../provider-sse";
 import { OpenAICompatibleProvider } from "./openai-compatible";
 import { COMMON_PARAMS, type ProviderCapabilities } from "../param-schema";
@@ -131,7 +133,7 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
    * - Multipart content uses `input_text` / `input_image` / `input_audio` types
    */
   private buildResponsesBody(request: GenerationRequest): Record<string, any> {
-    const params = request.parameters || {};
+    const params = omitDisabledPenalties(request.parameters);
 
     // Only the leading system prefix belongs in top-level instructions.
     // Later system messages may be depth-positioned inside/after history, and
@@ -225,11 +227,12 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "responses generate", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "responses generate", res, request.signal);
 
     const data = (await readJsonWithAbort<any>(res, request.signal)) as any;
 
@@ -272,7 +275,7 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
           fnCalls.push({
             name: item.name || "",
             args: typeof item.arguments === "string" ? JSON.parse(item.arguments) : (item.arguments ?? {}),
-            call_id: item.call_id || item.id || crypto.randomUUID(),
+            call_id: item.call_id || item.id || uuidv4(),
           });
         }
       }
@@ -314,11 +317,12 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, "responses stream", res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, "responses stream", res, request.signal);
 
     const fnCallBuffer = new Map<string, { name: string; argsJson: string; callId: string }>();
     let refusal = "";
@@ -344,6 +348,7 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
           break;
         case "response.function_call_arguments.delta":
         case "response.function_call_arguments.done": {
+          request.onResponseActivity?.();
           const itemId = parsed.item_id || parsed.output_index?.toString() || "0";
           const existing = fnCallBuffer.get(itemId);
           if (existing) {
@@ -356,7 +361,7 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
           const item = parsed.item;
           if (item?.type === "function_call") fnCallBuffer.set(item.id || parsed.output_index?.toString() || String(fnCallBuffer.size), {
             name: item.name || "", argsJson: item.arguments || "",
-            callId: item.call_id || item.id || crypto.randomUUID(),
+            callId: item.call_id || item.id || uuidv4(),
           });
           break;
         }
@@ -375,7 +380,7 @@ export class OpenAIProvider extends OpenAICompatibleProvider {
           const failed = describeGenerationStop(outcome.finish_reason, outcome.stop_details);
           const calls = fnCallBuffer.size ? [...fnCallBuffer.values()]
             : (resp.output || []).filter((item: any) => item.type === "function_call").map((item: any) => ({
-                name: item.name, argsJson: item.arguments, callId: item.call_id || item.id || crypto.randomUUID(),
+                name: item.name, argsJson: item.arguments, callId: item.call_id || item.id || uuidv4(),
               }));
           const toolCalls: ToolCallResult[] | undefined = !failed && calls.length
             ? calls.map((tc: { name: string; argsJson: string; callId: string }) => ({

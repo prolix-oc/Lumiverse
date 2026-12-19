@@ -6,6 +6,8 @@ This is the backend-to-backend counterpart to [Frontend Process Lifecycle](front
 
 No permission is required. This is a free-tier API.
 
+For extension-supplied native executables such as a browser and its driver, see [Native Runners](native-runners.md).
+
 ## When To Use This
 
 Use `spindle.backendProcesses` when one slice of backend logic should run outside the main extension runtime because it is:

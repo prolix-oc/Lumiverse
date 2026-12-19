@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import os from "node:os";
 import type { AssemblyContext, AssemblyResult } from "../llm/types";
 import { registry } from "../macros";
@@ -7,6 +8,8 @@ import { resolveConnection } from "./connections.service";
 import { getTokenizerIdForModel, onTokenizerInvalidation } from "./tokenizer.service";
 import { releaseTokenizerResourceLocks } from "./tokenizer-resource-cache";
 import type { AssemblyWorkerRequest, AssemblyWorkerResponse } from "./prompt-assembly-worker-protocol";
+import { getCortexCacheSnapshot } from "./memory-cortex";
+import { scheduleCortexPromptWarm } from "./cortex-prompt-warm.service";
 
 function workerDisabledByEnv(): boolean {
   return process.env.LUMIVERSE_PROMPT_ASSEMBLY_WORKER === "false";
@@ -108,7 +111,7 @@ function spawnWorker(): PoolWorker {
   const worker = new Worker(new URL("./prompt-assembly-worker.ts", import.meta.url), {
     type: "module",
   });
-  const pw: PoolWorker = { worker, job: null, lastChatId: null, idleTimer: null, tokenizerIds: [], warming: null, resourceOwner: crypto.randomUUID() };
+  const pw: PoolWorker = { worker, job: null, lastChatId: null, idleTimer: null, tokenizerIds: [], warming: null, resourceOwner: uuidv4() };
   worker.onmessage = (event: MessageEvent<AssemblyWorkerResponse>) => onMessage(pw, event.data);
   worker.onerror = (event) => onError(pw, event.message || "Prompt assembly worker crashed");
   pool.push(pw);
@@ -164,7 +167,13 @@ function onMessage(pw: PoolWorker, msg: AssemblyWorkerResponse | undefined): voi
   if (!job || !msg || msg.requestId !== job.requestId) return;
   pw.job = null;
   if (msg.type === "result") {
-    settleJob(job, () => job.resolve(msg.result));
+    settleJob(job, () => {
+      const { deferredCortexWarmJob, ...result } = msg.result;
+      if (deferredCortexWarmJob && !job.signal?.aborted) {
+        scheduleCortexPromptWarm(job.ctx.userId, job.ctx.chatId, deferredCortexWarmJob, job.signal);
+      }
+      job.resolve(result);
+    });
   } else {
     const err = new Error(msg.error);
     err.name = msg.name || "PromptAssemblyWorkerError";
@@ -213,7 +222,7 @@ function assign(pw: PoolWorker, job: Job): void {
   pw.worker.postMessage({
     type: "assemble",
     requestId: job.requestId,
-    ctx: job.ctx,
+    ctx: { ...job.ctx, cortexCache: getCortexCacheSnapshot(job.ctx.chatId) },
     tokenizerRevision,
     resourceOwner: pw.resourceOwner,
   } satisfies AssemblyWorkerRequest);
@@ -252,7 +261,7 @@ export function assemblePromptInWorker(ctx: AssemblyContext): Promise<AssemblyRe
     }
 
     const job: Job = {
-      requestId: crypto.randomUUID(),
+      requestId: uuidv4(),
       ctx: workerCtx,
       chatId: workerCtx.chatId ?? null,
       tokenizerId: getTokenizerIdForModel(resolveConnection(ctx.userId, ctx.connectionId)?.model ?? ""),
@@ -281,7 +290,7 @@ export function warmPromptAssemblyTokenizer(modelId: string, chatId: string | nu
   const pw = pickIdleWorker(chatId, tokenizerId) ?? (pool.length === 0 ? spawnWorker() : null);
   if (!pw || pw.warming) return;
   if (pw.idleTimer) { clearTimeout(pw.idleTimer); pw.idleTimer = null; }
-  const requestId = crypto.randomUUID();
+  const requestId = uuidv4();
   pw.warming = { requestId, tokenizerId };
   pw.worker.postMessage({ type: "warm-tokenizer", requestId, modelId, tokenizerRevision, resourceOwner: pw.resourceOwner } satisfies AssemblyWorkerRequest);
 }

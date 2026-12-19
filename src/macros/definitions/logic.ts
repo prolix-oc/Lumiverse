@@ -1,7 +1,7 @@
 import { registry } from "../MacroRegistry";
 import { registerDataMacro } from "../data-input";
 import type { AstNode, ScopedMacroNode } from "../types";
-import { isConditionTruthy } from "../conditions";
+import { isConditionTruthy, parseComparisonNumber } from "../conditions";
 
 export function registerLogicMacros(): void {
   registry.registerMacro({
@@ -237,9 +237,9 @@ export function registerLogicMacros(): void {
     handler: (ctx) => {
       const a = (ctx.args[0] ?? "").trim();
       const b = (ctx.args[1] ?? "").trim();
-      const na = parseFloat(a);
-      const nb = parseFloat(b);
-      if (!isNaN(na) && !isNaN(nb)) return na === nb ? "true" : "";
+      const na = parseComparisonNumber(a);
+      const nb = parseComparisonNumber(b);
+      if (na !== undefined && nb !== undefined) return na === nb ? "true" : "";
       return a === b ? "true" : "";
     },
   });
@@ -258,9 +258,9 @@ export function registerLogicMacros(): void {
     handler: (ctx) => {
       const a = (ctx.args[0] ?? "").trim();
       const b = (ctx.args[1] ?? "").trim();
-      const na = parseFloat(a);
-      const nb = parseFloat(b);
-      if (!isNaN(na) && !isNaN(nb)) return na !== nb ? "true" : "";
+      const na = parseComparisonNumber(a);
+      const nb = parseComparisonNumber(b);
+      if (na !== undefined && nb !== undefined) return na !== nb ? "true" : "";
       return a !== b ? "true" : "";
     },
   });
@@ -277,9 +277,9 @@ export function registerLogicMacros(): void {
       { name: "b", description: "Right value" },
     ],
     handler: (ctx) => {
-      const a = parseFloat(ctx.args[0]);
-      const b = parseFloat(ctx.args[1]);
-      return !isNaN(a) && !isNaN(b) && a > b ? "true" : "";
+      const a = parseComparisonNumber(ctx.args[0]);
+      const b = parseComparisonNumber(ctx.args[1]);
+      return a !== undefined && b !== undefined && a > b ? "true" : "";
     },
   });
 
@@ -295,9 +295,9 @@ export function registerLogicMacros(): void {
       { name: "b", description: "Right value" },
     ],
     handler: (ctx) => {
-      const a = parseFloat(ctx.args[0]);
-      const b = parseFloat(ctx.args[1]);
-      return !isNaN(a) && !isNaN(b) && a < b ? "true" : "";
+      const a = parseComparisonNumber(ctx.args[0]);
+      const b = parseComparisonNumber(ctx.args[1]);
+      return a !== undefined && b !== undefined && a < b ? "true" : "";
     },
   });
 
@@ -313,9 +313,9 @@ export function registerLogicMacros(): void {
       { name: "b", description: "Right value" },
     ],
     handler: (ctx) => {
-      const a = parseFloat(ctx.args[0]);
-      const b = parseFloat(ctx.args[1]);
-      return !isNaN(a) && !isNaN(b) && a >= b ? "true" : "";
+      const a = parseComparisonNumber(ctx.args[0]);
+      const b = parseComparisonNumber(ctx.args[1]);
+      return a !== undefined && b !== undefined && a >= b ? "true" : "";
     },
   });
 
@@ -331,9 +331,9 @@ export function registerLogicMacros(): void {
       { name: "b", description: "Right value" },
     ],
     handler: (ctx) => {
-      const a = parseFloat(ctx.args[0]);
-      const b = parseFloat(ctx.args[1]);
-      return !isNaN(a) && !isNaN(b) && a <= b ? "true" : "";
+      const a = parseComparisonNumber(ctx.args[0]);
+      const b = parseComparisonNumber(ctx.args[1]);
+      return a !== undefined && b !== undefined && a <= b ? "true" : "";
     },
   });
 }

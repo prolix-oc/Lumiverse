@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { resolve } from 'node:path'
+import ts from 'typescript'
 import { effectiveQuickToolbarDockRequest } from '@/lib/chatSurfaceLayout'
 
 const chatDir = import.meta.dir
@@ -7,6 +8,25 @@ const sourceDir = resolve(chatDir, '../..')
 
 const readSource = (file: string) => Bun.file(resolve(chatDir, file)).text()
 const countMatches = (source: string, pattern: RegExp) => source.match(pattern)?.length ?? 0
+
+function layoutEffectsWithGuard(source: string, guard: string): string[] {
+  const file = ts.createSourceFile('InputArea.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const effects: string[] = []
+  function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(file) === 'useLayoutEffect') {
+      const callback = node.arguments[0]
+      if (callback && ts.isArrowFunction(callback) && ts.isBlock(callback.body)) {
+        const first = callback.body.statements[0]
+        if (first && ts.isIfStatement(first) && first.expression.getText(file) === guard) {
+          effects.push(callback.body.getText(file))
+        }
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return effects
+}
 
 function mountTags(source: string, mount: string): string[] {
   const escapedMount = mount.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -95,21 +115,28 @@ describe('P12 chat dock preservation contracts', () => {
     expect(source).toMatch(
       /import\s+\{[^}]*composeChatSafeZones[^}]*\}\s+from\s+["']@\/lib\/chatSurfaceLayout["']/s,
     )
-    expect(countMatches(source, /new\s+ResizeObserver\s*\(/g)).toBe(1)
-    expect(source).toContain('composeChatSafeZones')
-    expect(source).toMatch(/setProperty\(\s*["']--lcs-composer-safe-zone["']/)
-    expect(source).toMatch(/setProperty\(\s*["']--lcs-input-safe-zone["']/)
-    expect(source).toMatch(/composeChatSafeZones\(\s*composerHeight\s*,\s*loreHeight\s*,\s*bottomOffset\s*\)/)
+    // The textarea also observes width changes to rewrap drafts. Only the
+    // safe-zone publisher must share one observer for the composer and lore.
+    // Select the effect body independently of its reactive dependencies.
+    const safeZonePaths = layoutEffectsWithGuard(source, 'hideForMobileEdit')
+    expect(safeZonePaths).toHaveLength(1)
+    const safeZonePath = safeZonePaths[0]!
+    expect(countMatches(safeZonePath, /new\s+ResizeObserver\s*\(/g)).toBe(1)
+    expect(safeZonePath).toContain("publish('--lcs-composer-safe-zone', zones.composerSafeZone)")
+    expect(safeZonePath).toContain("publish('--lcs-input-safe-zone', zones.inputSafeZone)")
+    expect(safeZonePath).toMatch(/composeChatSafeZones\(\s*composerHeight\s*,\s*loreHeight\s*,\s*bottomOffset\s*\)/)
 
-    expect(source).toContain('ro.observe(el)')
-    expect(source).toContain('ro.observe(loreMount)')
-    expect(source).toContain('ro.disconnect()')
+    expect(safeZonePath).toContain('ro.observe(el)')
+    expect(safeZonePath).toContain('ro.observe(loreMount)')
+    expect(safeZonePath).toContain('ro.disconnect()')
     expect(source).toMatch(/data-spindle-mount=["']chat_composer_above["']/)
     expect(source).toContain('--app-keyboard-inset-bottom')
     expect(source).toContain('renderedPxToLayoutPx(child.getBoundingClientRect().height)')
     expect(source).toMatch(/rootObserver\.observe\(root,[\s\S]{0,100}attributeFilter:\s*\['style'\]/)
 
-    const hiddenEditPath = source.match(/if \(!hideForMobileEdit\) return[\s\S]*?\}, \[hideForMobileEdit\]\)/s)?.[0] ?? ''
+    const hiddenEditPaths = layoutEffectsWithGuard(source, '!hideForMobileEdit')
+    expect(hiddenEditPaths).toHaveLength(1)
+    const hiddenEditPath = hiddenEditPaths[0]!
     expect(hiddenEditPath).toContain('composeChatSafeZones')
     expect(hiddenEditPath).toContain('--lcs-composer-safe-zone')
     expect(hiddenEditPath).toContain('--lcs-input-safe-zone')
@@ -194,6 +221,37 @@ describe('P12 chat dock preservation contracts', () => {
     expect(stripChain).toContain('flex: 1 1 auto;')
     expect(stripChain).toContain('min-width: 0;')
     expect(stripChain).toContain('max-width: 100%;')
+  })
+
+  test('sizes every extension strip wrapper to its content; only a host-surface wrapper fills', async () => {
+    // Source contract only: it pins the mechanism, not rendered geometry.
+    const css = await readSource('ChatView.module.css')
+    const ruleBody = (selectorTail: string) => {
+      const selector = `.chatColumnInner > :global([data-spindle-mount='chat_top_dock'][data-spindle-occupied]) > :global(${selectorTail}) {`
+      const start = css.indexOf(selector)
+      expect(start).toBeGreaterThan(-1)
+      return css.slice(start + selector.length, css.indexOf('}', start))
+    }
+
+    const defaultStrip = ruleBody("[data-dock-request='strip']")
+    expect(defaultStrip).toMatch(/flex:\s*0 0 auto;/)
+    expect(defaultStrip).toMatch(/align-items:\s*center;/)
+    expect(defaultStrip).not.toMatch(/(^|[^-])width:\s*100%/)
+
+    const fillStrip = ruleBody("[data-dock-request='strip']:has(> [data-spindle-host-surface])")
+    expect(fillStrip).toMatch(/flex:\s*1 1 auto;/)
+    expect(fillStrip).toMatch(/width:\s*100%;/)
+
+    // Any extension root, with or without a dock request, keeps its full width.
+    const anyExtension = ruleBody(":is([data-spindle-ext-id], [data-spindle-ext], [data-spindle-extension-root]):not(:has([data-spindle-host-surface], [data-component='QuickToolbar']))")
+    expect(anyExtension).toMatch(/flex-shrink:\s*0;/)
+
+    // A core button placed directly in the rail follows the native group's side.
+    expect(css).toMatch(/\.chatToolbar\[data-native-action-side='right'\] > \.toolbarBtn\s*\{\s*order:\s*2;/)
+    expect(css).toMatch(/\.chatToolbar\[data-native-action-side='left'\] > \.toolbarBtn\s*\{\s*order:\s*1;/)
+
+    // No owner-specific escape hatch in core.
+    expect(css).not.toMatch(/data-spindle-ext-id=['"]?(prism|luminyx)/)
   })
 
   test('keeps the sparse strip rail centered while Select Messages stays at the right edge', async () => {

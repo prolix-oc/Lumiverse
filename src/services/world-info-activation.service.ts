@@ -877,6 +877,7 @@ function handleNoMatch(state: WiEntryState, entry: WorldBookEntry): void {
   if (state.active && state.stickyLeft <= 0) {
     state.active = false;
     state.delayCount = 0;
+    if (entry.cooldown > 0) state.cooldownLeft = entry.cooldown;
   }
   // Reset delay count on non-match (must be consecutive)
   if (entry.delay > 0) {

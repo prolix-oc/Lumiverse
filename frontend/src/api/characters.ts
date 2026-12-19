@@ -1,10 +1,15 @@
 import { get, post, put, del, upload, uploadRaw, uploadWithProgress, getBlob, BASE_URL, type RequestOptions } from './client'
-import { triggerBlobDownload } from '@/lib/downloads'
+import { triggerBlobDownload, triggerUrlDownload } from '@/lib/downloads'
+import { uuidv4 } from '@/lib/uuid'
 import { completeDeletion } from '@/lib/deletion-completion'
 import type { DeletionOperation } from '@/lib/deletion-events'
+import type { CharacterIndexItem } from '@/types/api'
+import { shareRead } from '@/lib/shared-read'
+import type { CharxExportProgress } from '../../../src/shared/charx-export'
 
 /** Ceiling for calls that may download a full expression pack (~20 MB). */
 const EXPRESSION_FETCH_TIMEOUT_MS = 5 * 60 * 1000
+const CARD_IMPORT_OPTIONS = { timeout: 61 * 60_000 }
 import type {
   Character,
   CharacterLibraryScope,
@@ -28,6 +33,7 @@ export interface SummaryParams {
   limit?: number
   offset?: number
   search?: string
+  search_in?: 'metadata' | 'all'
   tags?: string
   exclude_tags?: string
   sort?: string
@@ -41,8 +47,30 @@ export interface SummaryParams {
 
 export type CharacterPerspectiveLayerKind = 'background' | 'framing' | 'subject'
 export type CharacterPerspectiveLayerInput = Pick<CharacterPerspectiveLayer, 'id' | 'image_id' | 'intensity'> & { label?: string }
+export type CharxImageMode = 'original' | 'webp'
+
+function downloadCharx(id: string, characterName?: string, exportId?: string, images?: CharxImageMode) {
+  const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
+  const params = new URLSearchParams({ format: 'charx' })
+  if (exportId) params.set('export_id', exportId)
+  if (images) params.set('images', images)
+  return triggerUrlDownload(`${BASE_URL}/characters/${encodeURIComponent(id)}/export?${params}`, `${safeName}.charx`)
+}
 
 export const charactersApi = {
+  getBatch(ids: string[], options?: RequestOptions) {
+    return get<Character[]>('/characters/details', { ids: ids.join(',') }, options)
+  },
+  listIndex(generation = 0) {
+    return shareRead(`character-index:${generation}`, async () => {
+      const data: CharacterIndexItem[] = []
+      for (;;) {
+        const page = await get<PaginatedResult<CharacterIndexItem>>('/characters/index', { limit: 1000, offset: data.length })
+        data.push(...page.data)
+        if (data.length >= page.total || page.data.length === 0) return data
+      }
+    })
+  },
   list(params?: { limit?: number; offset?: number; search?: string; sort?: string; seed?: number }) {
     return get<PaginatedResult<Character>>('/characters', params)
   },
@@ -61,8 +89,8 @@ export const charactersApi = {
     return get<TagCount[]>('/characters/tags')
   },
 
-  get(id: string) {
-    return get<Character>(`/characters/${id}`)
+  get(id: string, options?: RequestOptions) {
+    return get<Character>(`/characters/${id}`, undefined, options)
   },
 
   create(input: CreateCharacterInput) {
@@ -74,7 +102,7 @@ export const charactersApi = {
   },
 
   delete(id: string) {
-    const operationId = crypto.randomUUID()
+    const operationId = uuidv4()
     return completeDeletion({
       operationId, entityId: id,
       request: (signal) => del<DeletionOperation>(`/characters/${encodeURIComponent(id)}?operation_id=${operationId}`, { signal }),
@@ -149,7 +177,7 @@ export const charactersApi = {
     if (onProgress) {
       return uploadWithProgress<ImportResult>('/characters/import', form, onProgress)
     }
-    return upload<ImportResult>('/characters/import', form)
+    return upload<ImportResult>('/characters/import', form, CARD_IMPORT_OPTIONS)
   },
 
   replaceCard(id: string, file: File, onProgress?: (percent: number) => void) {
@@ -159,10 +187,41 @@ export const charactersApi = {
     return upload<Character>(`/characters/${id}/replace-card`, form)
   },
 
+  previewCardImport(file: File, onProgress?: (percent: number) => void) {
+    const form = new FormData()
+    form.append('file', file)
+    if (onProgress) {
+      return uploadWithProgress<import('@/types/api').CardUpdatePreview>('/characters/preview-card-import', form, onProgress)
+    }
+    return upload<import('@/types/api').CardUpdatePreview>('/characters/preview-card-import', form, CARD_IMPORT_OPTIONS)
+  },
+
+  previewCardUpdate(id: string, file: File, onProgress?: (percent: number) => void) {
+    const form = new FormData()
+    form.append('file', file)
+    if (onProgress) {
+      return uploadWithProgress<import('@/types/api').CardUpdatePreview>(`/characters/${id}/preview-card-update`, form, onProgress)
+    }
+    return upload<import('@/types/api').CardUpdatePreview>(`/characters/${id}/preview-card-update`, form, CARD_IMPORT_OPTIONS)
+  },
+
+  applyCardUpdate(
+    id: string,
+    file: File,
+    selection: import('@/types/api').CardUpdateSelection,
+    onProgress?: (percent: number) => void,
+  ) {
+    const form = new FormData()
+    form.append('file', file)
+    form.append('selection', JSON.stringify(selection))
+    if (onProgress) {
+      return uploadWithProgress<import('@/types/api').CardUpdateApplyResult>(`/characters/${id}/apply-card-update`, form, onProgress)
+    }
+    return upload<import('@/types/api').CardUpdateApplyResult>(`/characters/${id}/apply-card-update`, form, CARD_IMPORT_OPTIONS)
+  },
+
   importUrl(url: string) {
-    // Importing may also pull a gallery and an expression pack, so this shares
-    // the longer ceiling rather than the default 30s.
-    return post<ImportResult>('/characters/import-url', { url }, { timeout: EXPRESSION_FETCH_TIMEOUT_MS })
+    return post<ImportResult>('/characters/import-url', { url }, CARD_IMPORT_OPTIONS)
   },
 
   /**
@@ -255,11 +314,11 @@ export const charactersApi = {
     return post<CharacterFolderMutationResponse>('/characters/bulk-update', { ids, folder })
   },
 
-  async exportCharacter(id: string, format: 'json' | 'png' | 'charx', characterName?: string) {
+  async exportCharacter(id: string, format: 'json' | 'png' | 'charx', characterName?: string, images?: CharxImageMode) {
+    if (format === 'charx') return downloadCharx(id, characterName, undefined, images)
     const blob = await getBlob(`/characters/${id}/export`, { format })
-    const ext = format === 'charx' ? 'charx' : format
     const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
-    triggerBlobDownload(blob, `${safeName}.${ext}`)
+    await triggerBlobDownload(blob, `${safeName}.${format}`)
   },
 
   /**
@@ -267,16 +326,12 @@ export const charactersApi = {
    * Blob into JavaScript, this lets the browser show its own transfer progress
    * and avoids keeping a second copy of a potentially large archive in memory.
    */
-  downloadCharxExport(id: string, exportId: string, characterName?: string) {
-    const safeName = (characterName || 'character').replace(/[^a-zA-Z0-9_\-. ]/g, '_')
-    const params = new URLSearchParams({ format: 'charx', export_id: exportId })
-    const anchor = document.createElement('a')
-    anchor.href = `${BASE_URL}/characters/${encodeURIComponent(id)}/export?${params.toString()}`
-    anchor.download = `${safeName}.charx`
-    anchor.style.display = 'none'
-    document.body.appendChild(anchor)
-    anchor.click()
-    document.body.removeChild(anchor)
+  downloadCharxExport(id: string, exportId: string, characterName?: string, images?: CharxImageMode) {
+    return downloadCharx(id, characterName, exportId, images)
+  },
+
+  getCharxExportStatus(id: string, exportId: string, signal: AbortSignal) {
+    return get<CharxExportProgress | null>(`/characters/${encodeURIComponent(id)}/export-status/${encodeURIComponent(exportId)}`, undefined, { signal, timeout: 5000 })
   },
 
   getResolvedFields(id: string, chatId?: string) {

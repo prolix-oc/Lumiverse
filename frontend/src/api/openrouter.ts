@@ -62,6 +62,9 @@ export interface OpenRouterPlugin {
 export interface OpenRouterConnectionSettings {
   provider_routing?: OpenRouterProviderRouting
   plugins?: OpenRouterPlugin[]
+  replay_encrypted_reasoning?: boolean
+  auto_continue?: boolean
+  continuation_max_tokens?: number
 }
 
 export interface OpenRouterProviderEntry {

@@ -11,6 +11,9 @@ export interface MessageListScrollAdjustmentInput {
   isFocusedEditableRow?: boolean
   isUserToggledCollapsibleRow?: boolean
   isProgrammaticContentReflow?: boolean
+  isWarmDisplayReflow?: boolean
+  isAboveVisibleAnchor?: boolean
+  hasReadingAnchor?: boolean
 }
 
 export function shouldAdjustMessageListScrollOnResize({
@@ -25,8 +28,15 @@ export function shouldAdjustMessageListScrollOnResize({
   isFocusedEditableRow,
   isUserToggledCollapsibleRow,
   isProgrammaticContentReflow,
+  isWarmDisplayReflow,
+  isAboveVisibleAnchor,
+  hasReadingAnchor,
 }: MessageListScrollAdjustmentInput) {
   const overlapsViewportTop = itemStart < scrollOffset && itemEnd > scrollOffset
+
+  // The block observer has already applied the within-row part of the
+  // change. Large insertions can put the new offset past the OLD item end.
+  if (!isPinned && hasReadingAnchor) return false
 
   // Regeneration first replaces the existing body with a much shorter stream,
   // then grows it again as tokens arrive. Once the user has manually unpinned,
@@ -62,6 +72,18 @@ export function shouldAdjustMessageListScrollOnResize({
     return false
   }
 
+  // A completed row that straddles the viewport is not wholly above it.
+  // Its total height delta may be caused by media below the reader. Never
+  // translate the entire delta into scroll movement for a warm replacement.
+  // Cold completions still use their explicit visible-row anchor below.
+  if (!isPinned && hasMeasuredSize && isWarmDisplayReflow && overlapsViewportTop) {
+    return false
+  }
+
+  // Cold rows can finish inside the viewport after a fast scroll. Preserve
+  // already visible, finished text below them while replacing placeholders.
+  if (isAboveVisibleAnchor) return true
+
   // A regex result, message-tag interceptor, or extension widget may replace
   // an already measured row asynchronously. The virtualizer's scrollDirection
   // can still say "backward" long after the gesture that set it, which would
@@ -72,5 +94,8 @@ export function shouldAdjustMessageListScrollOnResize({
     return true
   }
 
+  // A late media load isn't necessarily accompanied by a layout event. Its
+  // total delta says nothing about which side of the reader changed.
+  if (!isPinned && hasMeasuredSize && overlapsViewportTop) return false
   return itemStart < scrollOffset && (!hasMeasuredSize || scrollDirection !== 'backward')
 }

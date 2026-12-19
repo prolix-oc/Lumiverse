@@ -1,5 +1,15 @@
-import { describe, expect, test } from "bun:test";
-import { __test__ } from "./vectorization-queue.service";
+import { describe, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { closeDatabase, initDatabase } from "../db/connection";
+import {
+  __test__,
+  startVectorizationQueueMaintenance,
+  stopQueryCacheCleanup,
+  stopWorldBookVectorizationSweep,
+} from "./vectorization-queue.service";
 
 function job(overrides: Record<string, unknown> = {}) {
   return {
@@ -61,4 +71,52 @@ describe("world-book vectorization settle window", () => {
     expect(__test__.worldBookJobsHaveSettled(burst, now)).toBe(true);
     expect(__test__.nextProcessDelayMs(burst, now)).toBe(100);
   });
+});
+
+test("query cache cleanup retries on the next tick after SQLITE_BUSY", async () => {
+  const baseline = await Bun.file(new URL("../db/baseline.sql", import.meta.url)).text();
+  const directory = mkdtempSync(join(tmpdir(), "lumiverse-query-cache-"));
+  const path = join(directory, "cache.db");
+  const interval = spyOn(globalThis, "setInterval");
+  const error = spyOn(console, "error").mockImplementation(() => {});
+  let writer: Database | undefined;
+
+  try {
+    const db = initDatabase(path, { busyTimeoutMs: 0 });
+    db.exec(baseline);
+    db.exec(`
+      INSERT INTO query_vector_cache (
+        id, chat_id, query_hash, query_text, vector_json, created_at, last_used_at, expires_at
+      ) VALUES
+        ('expired', 'chat', 'old', 'old', '[]', 0, 0, 0),
+        ('fresh', 'chat', 'new', 'new', '[]', 0, 0, unixepoch() + 3600)
+    `);
+
+    startVectorizationQueueMaintenance();
+    const tick = interval.mock.calls.find(([, delay]) => delay === 3600_000)?.[0];
+    if (typeof tick !== "function") throw new Error("Query cache cleanup timer was not registered");
+
+    writer = new Database(path);
+    writer.exec("BEGIN IMMEDIATE");
+    tick();
+    expect(error).toHaveBeenCalledWith(
+      "[vectorization] query cache cleanup failed:",
+      expect.objectContaining({ code: "SQLITE_BUSY" }),
+    );
+    const rows = db.query("SELECT id FROM query_vector_cache ORDER BY id");
+    expect(rows.all()).toEqual([{ id: "expired" }, { id: "fresh" }]);
+
+    writer.exec("ROLLBACK");
+    tick();
+    expect(rows.all()).toEqual([{ id: "fresh" }]);
+    expect(error).toHaveBeenCalledTimes(1);
+  } finally {
+    stopQueryCacheCleanup();
+    stopWorldBookVectorizationSweep();
+    writer?.close(true);
+    closeDatabase();
+    error.mockRestore();
+    interval.mockRestore();
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

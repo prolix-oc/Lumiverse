@@ -40,7 +40,7 @@ export async function synthesize(userId: string, input: SynthesizeInput): Promis
     model: input.model || profile.model,
     voice: input.voice || profile.voice,
     parameters: { ...profile.default_parameters, ...input.parameters },
-    outputFormat: input.outputFormat || profile.default_parameters.output_format,
+    outputFormat: input.outputFormat || input.parameters?.output_format || profile.default_parameters.output_format,
     signal: input.signal,
   };
 
@@ -71,7 +71,7 @@ export async function* synthesizeStream(
     model: input.model || profile.model,
     voice: input.voice || profile.voice,
     parameters: { ...profile.default_parameters, ...input.parameters },
-    outputFormat: input.outputFormat || profile.default_parameters.output_format,
+    outputFormat: input.outputFormat || input.parameters?.output_format || profile.default_parameters.output_format,
     signal: input.signal,
   };
 

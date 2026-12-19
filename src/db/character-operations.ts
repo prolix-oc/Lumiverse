@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { CharacterLibraryScope, UpdateCharacterInput } from "../types/character";
+import { parseGalleryImageReference } from "../utils/gallery-image-reference";
 
 export class InvalidCharacterLibraryScopeError extends Error {
   readonly code = "INVALID_CHARACTER_LIBRARY_SCOPE" as const;
@@ -99,9 +100,20 @@ export function updateCharacterTagsWithDb(db: Database, userId: string, input: C
   }).immediate();
 }
 
+function preserveGalleryReferences(current: Record<string, any>, next: Record<string, any>): void {
+  for (const key of ["gallery_reference_names", "gallery_reference_sequence"]) {
+    if (Object.hasOwn(current, key)) next[key] = current[key];
+    else delete next[key];
+  }
+  const aliases = Object.entries(current.risu_asset_map ?? {}).filter(([key]) => parseGalleryImageReference(key));
+  const incoming = Object.entries(next.risu_asset_map ?? {});
+  const other = incoming.filter(([key]) => !parseGalleryImageReference(key));
+  if (aliases.length || other.length !== incoming.length) next.risu_asset_map = Object.fromEntries([...aliases, ...other]);
+}
+
 export function updateCharacterRowWithDb(
   db: Database, userId: string, id: string, input: UpdateCharacterInput,
-  options: { preserveUpdatedAt?: boolean } = {},
+  options: { preserveUpdatedAt?: boolean; preserveGalleryReferences?: boolean } = {},
 ): { before: any; after: any; changed: boolean } | null {
   return db.transaction(() => {
     const row = db.query("SELECT * FROM characters WHERE id = ? AND user_id = ?").get(id, userId) as any;
@@ -139,7 +151,9 @@ export function updateCharacterRowWithDb(
     }
     if (input.extensions !== undefined || explicitScope !== undefined) {
       const scope = explicitScope ?? existing.library_scope ?? "mine";
-      fields.push("extensions = ?"); values.push(JSON.stringify(canonicalCharacterExtensions(input.extensions ?? existing.extensions, scope)));
+      const extensions = canonicalCharacterExtensions(input.extensions ?? existing.extensions, scope);
+      if (options.preserveGalleryReferences && input.extensions !== undefined) preserveGalleryReferences(existing.extensions, extensions);
+      fields.push("extensions = ?"); values.push(JSON.stringify(extensions));
     }
 
     if (fields.length === 0) return { before: row, after: row, changed: false };

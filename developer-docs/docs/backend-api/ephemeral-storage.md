@@ -2,9 +2,9 @@
 
 !!! warning "Permission required: `ephemeral_storage`"
 
-Temporary storage with TTL (time-to-live), automatic expiration, and per-extension memory pooling. Use this for caches, intermediate computation results, or any data that doesn't need to survive restarts.
+Temporary file storage with optional TTL (time-to-live) and per-extension quotas. Use this for caches and intermediate results.
 
-Ephemeral storage lives in memory and on disk under `{DATA_DIR}/ephemeral/{identifier}/`. Unlike regular storage, files can auto-expire and are subject to quota limits.
+Ephemeral files live in the reserved `.ephemeral` directory under the extension's storage root. Once a file's TTL elapses, reads and `stat()` report it as missing and `list()` omits it. Pool maintenance or `clearExpired()` removes expired files from disk.
 
 ## Basic Usage
 

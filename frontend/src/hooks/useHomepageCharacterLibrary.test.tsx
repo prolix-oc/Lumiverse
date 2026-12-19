@@ -117,12 +117,12 @@ function summary(index: number) {
 const firstPage = Array.from({ length: 80 }, (_, index) => summary(index))
 const secondPage = Array.from({ length: 80 }, (_, index) => summary(index + 80))
 
-/* eslint-disable react-compiler/react-compiler */
+/* eslint-disable react-hooks/globals */
 function HookHarness() {
   hookSurface = useHomepageCharacterLibrary()
   return null
 }
-/* eslint-enable react-compiler/react-compiler */
+/* eslint-enable react-hooks/globals */
 
 async function flush(): Promise<void> {
   for (let index = 0; index < 5; index += 1) await Promise.resolve()
@@ -225,6 +225,54 @@ describe('useHomepageCharacterLibrary websocket invalidation', () => {
 
     expect(unsubscribeEvents.sort()).toEqual(activityEvents.map(String).sort())
     expect([...handlers.values()].every((listeners) => listeners.size === 0)).toBe(true)
+  })
+})
+
+describe('useHomepageCharacterLibrary content search', () => {
+  test('resets paging on scope changes and suppresses invalid content searches', async () => {
+    listSummaries.mockImplementation(async (params: { offset?: number; search_in?: string }) => ({
+      data: params.search_in === 'all' ? [summary(999)] : firstPage,
+      total: params.search_in === 'all' ? 1 : 160,
+      limit: 60, offset: params.offset ?? 0,
+    }))
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountedRoot = createRoot(host)
+    await act(async () => { mountedRoot?.render(createElement(HookHarness)); await flush() })
+    await act(async () => { hookSurface.loadMore(); await flush() })
+    expect(listSummaries.mock.calls.at(-1)?.[0].offset).toBe(80)
+
+    await act(async () => { hookSurface.setSearchScope('all'); await flush() })
+    expect(listSummaries.mock.calls.at(-1)?.[0]).toMatchObject({ search_in: 'all', offset: 0 })
+    expect(hookSurface.characters.map(row => row.id)).toEqual(['character-999'])
+    await act(async () => { hookSurface.setSearch('a friend'); await flush() })
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 280)); await flush() })
+    const calls = listSummaries.mock.calls.length
+    expect(hookSurface.characters).toEqual([])
+    expect(hookSurface.loading).toBe(false)
+    await act(async () => { hookSurface.loadMore(); await flush() })
+    expect(listSummaries).toHaveBeenCalledTimes(calls)
+
+    await act(async () => { hookSurface.setSearchScope('metadata'); await flush() })
+    expect(listSummaries.mock.calls.at(-1)?.[0]).toMatchObject({ search: 'a friend', search_in: undefined, offset: 0 })
+    expect(hookSurface.characters).toHaveLength(80)
+  })
+
+  test('ignores a late metadata response after switching to all fields', async () => {
+    let resolveOld!: (value: unknown) => void
+    listSummaries.mockImplementation((params: { search_in?: string }) => params.search_in === 'all'
+      ? Promise.resolve({ data: [summary(999)], total: 1, limit: 60, offset: 0 })
+      : new Promise(resolve => { resolveOld = resolve }))
+    const host = document.createElement('div')
+    document.body.append(host)
+    mountedRoot = createRoot(host)
+    await act(async () => { mountedRoot?.render(createElement(HookHarness)); await flush() })
+    await act(async () => { hookSurface.setSearchScope('all'); await flush() })
+    await act(async () => {
+      resolveOld({ data: firstPage, total: 160, limit: 60, offset: 0 })
+      await flush()
+    })
+    expect(hookSurface.characters.map(row => row.id)).toEqual(['character-999'])
   })
 })
 

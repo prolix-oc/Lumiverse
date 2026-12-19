@@ -116,21 +116,6 @@ export function registerVariableMacros(): void {
   registry.registerMacro({
     builtIn: true,
     terminal: true,
-    name: "hasvar",
-    category: "Variables",
-    description: "Check if a local variable exists (returns 'true' or 'false')",
-    returnType: "boolean",
-    args: [{ name: "key", description: "Variable name" }],
-    aliases: ["varexists"],
-    handler: (ctx) => {
-      const key = (ctx.args[0] || "").trim();
-      return ctx.env.variables.local.has(key) ? "true" : "false";
-    },
-  });
-
-  registry.registerMacro({
-    builtIn: true,
-    terminal: true,
     name: "deletevar",
     category: "Variables",
     description: "Delete a local variable",

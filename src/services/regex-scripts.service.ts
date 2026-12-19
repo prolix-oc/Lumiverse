@@ -77,6 +77,7 @@ interface ApplyRegexScriptOptions {
   source?: RegexPerformanceSource;
   onPerformanceIssue?: (issue: RegexPerformanceIssue) => void;
   outFingerprint?: { touchedVars: Set<string>; cacheable: boolean };
+  outMutationInfo?: { modified: boolean; modifiedByUnowned: boolean };
   previousContent?: string;
 }
 
@@ -1369,6 +1370,29 @@ export function getActiveScripts(
   return getScopedScripts(userId, opts, [`instr(target, '"' || ? || '"') > 0`], [opts.target]);
 }
 
+/** Resolve a message's preset without changing the user's active preset or its saved enabled list. */
+export function getActiveScriptsForPreset(userId: string, opts: { presetId: string; characterId?: string; chatId?: string; target: RegexTarget }): RegexScript[] {
+  const saved = readStoredPresetRegexIdsRecord(userId, opts.presetId);
+  const params: any[] = [userId, opts.target, opts.presetId];
+  const enabled = saved.exists
+    ? saved.ids.length ? `id IN (${saved.ids.map(() => "?").join(",")})` : "0"
+    : "disabled = 0";
+  if (saved.exists) params.push(...saved.ids);
+  const scopes = ["scope = 'global'"];
+  if (opts.characterId) { scopes.push("(scope = 'character' AND scope_id = ?)"); params.push(opts.characterId); }
+  if (opts.chatId) { scopes.push("(scope = 'chat' AND scope_id = ?)"); params.push(opts.chatId); }
+  // Filter before parsing definitions; inactive versions and other presets never enter the chain.
+  const rows = getDb().query(`SELECT * FROM regex_scripts
+    WHERE user_id = ? AND instr(target, '"' || ? || '"') > 0
+      AND ((disabled = 0 AND (preset_id IS NULL OR owner_extension_identifier IS NOT NULL))
+        OR (preset_id = ? AND owner_extension_identifier IS NULL AND ${enabled}))
+      AND (${scopes.join(" OR ")})
+    ORDER BY CASE scope WHEN 'global' THEN 0 WHEN 'character' THEN 1 WHEN 'chat' THEN 2 END,
+      sort_order, created_at`).all(...params) as any[];
+  return rows.map(row => ({ ...rowToRegexScript(row), disabled: false }))
+    .filter(script => opts.target !== "display" || script.metadata?.regex_evidence?.quarantined !== true);
+}
+
 /**
  * Active scripts carrying the "memory" placement, for stripping content at
  * ingestion. Filters by placement, not target — a memory script applies
@@ -1565,6 +1589,15 @@ export async function applyRegexScripts(
     }
 
     const startedAt = Date.now();
+    const beforeScript = result;
+    const recordMutation = (afterScript: string) => {
+      if (afterScript !== beforeScript && options?.outMutationInfo) {
+        options.outMutationInfo.modified = true;
+        if (!script.owner_extension_identifier) {
+          options.outMutationInfo.modifiedByUnowned = true;
+        }
+      }
+    };
     try {
       const macroOptions = macroOptionsForRegexScript(script);
       let findRegex = script.find_regex;
@@ -1622,6 +1655,7 @@ export async function applyRegexScripts(
         );
         if (applied.handled) {
           result = applyRegexTrimStrings(applied.content, script.trim_strings);
+          recordMutation(result);
           continue;
         }
       }
@@ -1739,6 +1773,7 @@ export async function applyRegexScripts(
       }
 
       result = applyRegexTrimStrings(result, script.trim_strings);
+      recordMutation(result);
 
       const elapsedMs = Date.now() - startedAt;
       if (elapsedMs >= REGEX_SLOW_WARNING_MS) {
@@ -2542,7 +2577,15 @@ export function switchPresetBoundRegexScripts(
           "SELECT id FROM regex_scripts WHERE user_id = ? AND preset_id = ? AND disabled = 0 AND owner_extension_identifier IS NULL ORDER BY sort_order ASC, created_at ASC",
         )
         .all(userId, previousPresetId) as Array<{ id: string }>;
-      writeStoredPresetRegexIdsWithDb(db, userId, previousPresetId, enabledRows.map((row) => row.id));
+      // A client whose view is stale (another tab or device already switched
+      // away) sends the same switch again. By then every row of the previous
+      // preset is disabled, so snapshotting them would wipe its restore list.
+      // Toggles keep an existing list current, so it is safe to keep it.
+      const keepStoredList = enabledRows.length === 0
+        && readStoredPresetRegexIdsRecord(userId, previousPresetId).exists;
+      if (!keepStoredList) {
+        writeStoredPresetRegexIdsWithDb(db, userId, previousPresetId, enabledRows.map((row) => row.id));
+      }
     }
 
     return applyPresetBoundActivationWithDb(db, userId, targetPresetId);

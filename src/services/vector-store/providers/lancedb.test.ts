@@ -1,3 +1,4 @@
+import { uuidv4 } from "../../../utils/uuid";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
@@ -85,12 +86,27 @@ describe("lancedb empty index directory cleanup", () => {
   });
 
   test("treats a missing index root as already clean", () => {
-    const root = join(tmpdir(), `lumiverse-lancedb-missing-index-sweep-${crypto.randomUUID()}`);
+    const root = join(tmpdir(), `lumiverse-lancedb-missing-index-sweep-${uuidv4()}`);
     expect(sweepEmptyIndexDirs(root, 0, Date.now())).toBe(0);
   });
 });
 
 describe("lancedb index maintenance", () => {
+  test("shutdown can cancel maintenance waiting for a reader without leaving its gate closed", async () => {
+    const reading = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    const read = raceWithSignal(async () => { started.resolve(); return reading.promise; }, undefined);
+    await started.promise;
+    const controller = new AbortController();
+    const maintenance = pauseLanceDbForExternalMaintenance(controller.signal);
+    const rejected = maintenance.catch(error => error);
+    controller.abort(new Error("shutting down"));
+    expect((await rejected).message).toBe("shutting down");
+    reading.resolve("done");
+    await read;
+    await expect(raceWithSignal(async () => "gate released", undefined)).resolves.toBe("gate released");
+  });
+
   test("blocks native reads while an external maintenance child owns the gate", async () => {
     const release = await pauseLanceDbForExternalMaintenance();
     let started = false;

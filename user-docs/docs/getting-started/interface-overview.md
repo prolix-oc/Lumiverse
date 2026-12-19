@@ -30,11 +30,37 @@ Lumiverse's interface is built around a central chat view with a tabbed drawer t
 
 Drawer panels can be docked to the opposite edge using the [Spindle](../extensions/index.md) **dockPanels** system, and on mobile the drawer slides in as a sheet.
 
+In the iOS app on iPhone Duo, unfolding keeps the drawer visible in a separate pane by default. Go to **Settings → Display → Drawer** and turn off **Always show drawer when unfolded (iPhone Duo)** to use the standard drawer that you open and close as needed. This preference is saved with your drawer settings and can also be changed while the Duo is folded. The composer keeps its straight edge beside the Duo's status area in either mode.
+
+---
+
+## In-app guides
+
+Press **F1** or select the book button on the home page to open the guide reader.
+Book buttons in Settings and supported drawer or editor tabs open contextual help.
+Search matches guide titles, paths, and article text. Follow links or select pages
+from Browse guides to open page tabs; each tab remembers its reading position.
+Use the reading zoom controls to adjust article text independently of the app's UI scale.
+
+Choose **Half-dock view** to keep help beside your workspace, or below it on narrow
+screens. Drag the dock divider to resize it; on wider screens you can move the
+dock between the left and right edges. **Widget view** provides a floating reader:
+drag its title to move it, drag its lower-right corner to resize it, or pinch the
+title area on a touch screen. Focus the title or resize handle and use arrow keys
+for keyboard adjustments; hold **Shift** for larger steps. Minimize the widget to
+a book launcher and select it, or press **F1**, to restore it.
+
 ---
 
 ## Drawer Tabs
 
 The drawer hosts every workspace panel as a tab. You can reorder them with drag-and-drop and hide ones you don't use from the tab-bar context menu.
+
+Click or tap a sidebar folder to expand its tabs inline. Several folders can stay expanded while you switch panels. Right-click a folder, or press and hold it on a touch screen, and choose **Customize Folder** to open its name, icon, and tab controls.
+
+On desktop, drag tabs to reorder them or drop them onto a folder to move them inside. Hold one tab over the center of another for 700 ms to create a folder. Drop beside a folder or on either side of a divider to place a tab back at the top level.
+
+On touch devices, press and hold a sidebar icon and choose **Arrange sidebar icons** before dragging. Tap folder headers to expand or collapse them while arranging, then choose **Done arranging icons** to return to panel navigation. The organizer also provides keyboard controls: focus a drag handle, press Space, use the arrow keys, and press Space again to drop.
 
 ### Character & Story
 
@@ -136,6 +162,8 @@ Type to search, then press Enter to execute.
 ## Landing Page
 
 When you open Lumiverse (or navigate to the home page), you land on the **Landing Page**. It shows recent chats grouped by character. Click any chat to resume it, or click a character to start a new conversation. The landing page layout (compact list vs. grid) and the number of chats shown are configurable from **Settings → Display**.
+
+Favorites are pinned to the top by default. Turn off **Pin favorites to top** in **Settings → Display** to sort them with the other cards. Their favorite outlines remain visible in both layouts.
 
 ---
 

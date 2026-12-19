@@ -1,14 +1,6 @@
 import { BundledServerClient } from "./bundled-server-client";
+import type { LocalServerSource } from "./instance-connection";
 import { RunnerClient, type FullStatus } from "./runner-client";
-
-export type LocalServerSource = "bundled" | "checkout";
-
-/** Existing users keep their checkout unless they explicitly chose the built-in server. */
-export function resolveLocalServerSource(saved: unknown, repoDir: unknown, bundledAvailable: boolean): LocalServerSource {
-  if (saved === "checkout" || !bundledAvailable) return "checkout";
-  if (saved === "bundled") return "bundled";
-  return typeof repoDir === "string" && repoDir.trim() ? "checkout" : "bundled";
-}
 
 /** Both local implementations share tray controls; changing source first stops the old owner. */
 export class LocalServerClient extends RunnerClient {

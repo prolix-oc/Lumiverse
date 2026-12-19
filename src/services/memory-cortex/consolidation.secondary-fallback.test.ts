@@ -5,12 +5,14 @@ import {
   decideMemorySummarizationFallback,
   generateConsolidationSummary,
   maybeConsolidate,
+  consolidateBacklog,
   runMemorySummarizationSidecar,
   type ConsolidationSidecarOptions,
 } from "./consolidation";
 import {
   DEFAULT_CONSOLIDATION_CONFIG,
   DEFAULT_CORTEX_CONFIG,
+  putCortexConfig,
   type ConsolidationConfig,
 } from "./config";
 
@@ -45,47 +47,13 @@ function consolidationConfig(): ConsolidationConfig {
   };
 }
 
-function initConsolidationTestDb(): void {
+async function initConsolidationTestDb(): Promise<void> {
   closeDatabase();
   initDatabase(":memory:");
   const db = getDb();
-  db.run(`CREATE TABLE chat_chunks (
-    id TEXT PRIMARY KEY,
-    chat_id TEXT NOT NULL,
-    content TEXT NOT NULL,
-    created_at INTEGER NOT NULL,
-    message_range_start INTEGER,
-    message_range_end INTEGER,
-    consolidation_id TEXT,
-    entity_ids TEXT,
-    emotional_tags TEXT
-  )`);
-  db.run(`CREATE TABLE memory_salience (
-    chunk_id TEXT PRIMARY KEY,
-    score REAL,
-    emotional_tags TEXT
-  )`);
-  db.run(`CREATE TABLE memory_consolidations (
-    id TEXT PRIMARY KEY,
-    chat_id TEXT NOT NULL,
-    tier INTEGER NOT NULL DEFAULT 1,
-    title TEXT,
-    summary TEXT NOT NULL,
-    source_chunk_ids TEXT DEFAULT '[]',
-    source_consolidation_ids TEXT DEFAULT '[]',
-    entity_ids TEXT DEFAULT '[]',
-    message_range_start INTEGER,
-    message_range_end INTEGER,
-    time_range_start INTEGER,
-    time_range_end INTEGER,
-    salience_avg REAL DEFAULT 0.0,
-    emotional_tags TEXT DEFAULT '[]',
-    token_count INTEGER DEFAULT 0,
-    vectorized_at INTEGER,
-    vector_model TEXT,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-  )`);
+  db.run("PRAGMA foreign_keys = OFF");
+  db.run(await Bun.file(new URL("../../db/baseline.sql", import.meta.url)).text());
+  putCortexConfig("user-1", { recentMessageLag: 0 });
 }
 
 function seedChunks(chatId: string, count: number): void {
@@ -94,8 +62,9 @@ function seedChunks(chatId: string, count: number): void {
     db.query(
       `INSERT INTO chat_chunks (
          id, chat_id, content, created_at, message_range_start, message_range_end,
+         start_message_id, end_message_id, message_ids, token_count, message_count, updated_at,
          consolidation_id, entity_ids, emotional_tags
-       ) VALUES (?, ?, ?, ?, ?, ?, NULL, '[]', '[]')`,
+       ) VALUES (?, ?, ?, ?, ?, ?, 'm', 'm', '[]', 20, 1, 1, NULL, '[]', '[]')`,
     ).run(
       `chunk-${i}`,
       chatId,
@@ -306,8 +275,8 @@ describe("generateConsolidationSummary secondary fallback", () => {
 });
 
 describe("maybeConsolidate secondary fallback writes", () => {
-  beforeEach(() => {
-    initConsolidationTestDb();
+  beforeEach(async () => {
+    await initConsolidationTestDb();
     seedChunks("chat-1", 2);
   });
 
@@ -332,6 +301,42 @@ describe("maybeConsolidate secondary fallback writes", () => {
     expect(calls.every((call) => call.maxTokens === 16384 && call.prompt.includes("200 tokens"))).toBe(true);
     expect(listConsolidations()).toHaveLength(2);
     expect(phases).toEqual(["scene", "arc"]);
+  });
+
+  test("retries pending arcs without requiring another scene batch", async () => {
+    const config = { ...consolidationConfig(), arcThreshold: 1 };
+    const options = sidecarOpts({ sidecarReliability: { fallback: "skip" } });
+    await maybeConsolidate("user-1", "chat-1", config, async (request) => ({ content:
+      request.requestPurpose === "arc summarization" ? "" : JSON.stringify({ title: "Arrival", summary: "Elena entered the lantern-lit courtyard." }),
+    }), "primary-conn", 5000, undefined, undefined, options);
+    expect(getDb().query("SELECT tier FROM memory_consolidations").all()).toEqual([{ tier: 1 }]);
+    const purposes: string[] = [];
+    expect(await consolidateBacklog("user-1", "chat-1", config, async (request) => {
+      purposes.push(request.requestPurpose!);
+      return { content: JSON.stringify({ title: "The Courtyard", summary: "Elena reached the courtyard after passing the iron gate." }) };
+    }, "primary-conn", 5000, undefined, undefined, options)).toBe(0);
+    expect(purposes).toEqual(["arc summarization"]);
+    expect(getDb().query("SELECT tier FROM memory_consolidations ORDER BY tier").all()).toEqual([{ tier: 1 }, { tier: 2 }]);
+  });
+
+  test("overlapping checks do not generate duplicate scenes or arcs", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let calls = 0;
+    const config = { ...consolidationConfig(), arcThreshold: 1 };
+    const generate = async () => {
+      calls++;
+      await held;
+      return { content: JSON.stringify({ title: "Arrival", summary: "Elena entered the lantern-lit courtyard." }) };
+    };
+    const first = consolidateBacklog("user-1", "chat-1", config, generate, "primary-conn", 5000, undefined, undefined, sidecarOpts());
+    try {
+      expect(await maybeConsolidate("user-1", "chat-1", config, generate, "primary-conn")).toBe(false);
+      expect(await consolidateBacklog("user-1", "chat-1", config, generate, "primary-conn")).toBe(0);
+    } finally { release(); }
+    expect(await first).toBe(1);
+    expect(calls).toBe(2);
+    expect(listConsolidations()).toHaveLength(2);
   });
 
   test("writes the secondary summary after primary generate fails", async () => {

@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { isTermuxLikeEnvironment } from "../utils/termux";
 import { isAbsolute } from "node:path";
 
@@ -13,10 +14,10 @@ interface ResolveFfmpegDeps {
 
 async function canExecuteBinary(binary: string): Promise<boolean> {
   try {
-    const proc = Bun.spawn([binary, "-version"], {
+    const proc = subprocessSupervisor.track(Bun.spawn([binary, "-version"], {
       stdout: "ignore",
       stderr: "ignore",
-    });
+    }), "ffmpeg-probe");
     return (await proc.exited) === 0;
   } catch {
     return false;

@@ -80,16 +80,50 @@ env -i PATH=/usr/bin:/bin TMPDIR="$work_dir" "$server" --check \
   --config-dir "$work_dir/check/config" --cache-dir "$work_dir/check/cache" --data-dir "$work_dir/check/data"
 
 notary_auth=(--key "$notary_key" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER")
+notarytool=$(xcrun --find notarytool)
+
+run_notarytool() {
+  local timeout_ms=$1
+  shift
+  bun --no-env-file -e '
+    const [timeoutMs, ...command] = process.argv.slice(1);
+    const result = Bun.spawnSync(command, {
+      timeout: Number(timeoutMs), killSignal: "SIGKILL", stdout: "inherit", stderr: "inherit",
+    });
+    if (result.signalCode === "SIGKILL") {
+      console.error(`notarytool ${command[1]} stopped after ${Number(timeoutMs) / 1000} seconds.`);
+      process.exit(124);
+    }
+    process.exit(result.exitCode ?? 1);
+  ' -- "$timeout_ms" "$notarytool" "$@" "${notary_auth[@]}"
+}
+
 notarize() {
-  local submission=$1 result="$work_dir/notary-result.plist" status id
-  xcrun notarytool submit "$submission" "${notary_auth[@]}" --wait --timeout 20m --output-format plist > "$result"
-  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$result")
-  if [[ "$status" != Accepted ]]; then
-    id=$(/usr/libexec/PlistBuddy -c 'Print :id' "$result")
-    xcrun notarytool log "$id" "${notary_auth[@]}" >&2 || true
-    echo "Apple notarization failed for $submission: $status" >&2
+  local submission=$1 result="$work_dir/notary-result.plist" status id upload_exit
+  local filename=${submission##*/}
+  # notarytool's own timeout covers polling only. Bound the upload separately.
+  echo "Uploading $filename to Apple for notarization."
+  run_notarytool 300000 submit "$submission" --output-format plist > "$result" || {
+    upload_exit=$?
+    if [[ "$upload_exit" != 124 ]]; then
+      return "$upload_exit"
+    fi
+    echo "Retrying the $filename upload without S3 Transfer Acceleration."
+    run_notarytool 300000 submit "$submission" --no-s3-acceleration --output-format plist > "$result" || return
+  }
+  id=$(/usr/libexec/PlistBuddy -c 'Print :id' "$result")
+  echo "Waiting for Apple to notarize $filename (submission $id)."
+  if ! run_notarytool 1260000 wait "$id" --timeout 20m --output-format plist > "$result"; then
+    echo "Could not confirm notarization for $filename (submission $id)." >&2
     return 1
   fi
+  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$result")
+  if [[ "$status" != Accepted ]]; then
+    run_notarytool 60000 log "$id" >&2 || true
+    echo "Apple notarization failed for $filename (submission $id): $status." >&2
+    return 1
+  fi
+  echo "Apple accepted $filename (submission $id)."
 }
 
 ditto -c -k --keepParent "$app" "$work_dir/Lumiverse.zip"

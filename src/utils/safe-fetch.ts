@@ -10,6 +10,7 @@ import { lookup, resolve4, resolve6 } from "dns/promises";
 import { isIP } from "node:net";
 import { dns as bunDns } from "bun";
 import { getEffectiveDnsSettings } from "../services/dns-settings.service";
+import { closeConnection, fetchWithPreflightAbort, readJsonWithAbort, readWithAbort } from "../llm/stream-utils";
 
 const MAX_REDIRECTS = 5;
 const DEFAULT_MAX_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -224,14 +225,18 @@ async function resolveViaDoh(
     const url = new URL(endpoint);
     url.searchParams.set("name", hostname);
     url.searchParams.set("type", type === DNS_TYPE_A ? "A" : "AAAA");
-    const res = await fetch(url.toString(), {
+    const res = await fetchWithPreflightAbort(url.toString(), {
       headers: { accept: "application/dns-json" },
-      signal: controller.signal,
-    });
-    if (!res.ok) return [];
-    const body = (await res.json().catch(() => null)) as
-      | { Status?: number; Answer?: Array<{ type?: number; data?: string }> }
-      | null;
+    }, controller.signal);
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      closeConnection(res);
+      return [];
+    }
+    const body = await readJsonWithAbort<{
+      Status?: number;
+      Answer?: Array<{ type?: number; data?: string }>;
+    } | null>(res, controller.signal, 1 * 1024 * 1024).catch(() => null);
     if (!body || body.Status !== 0 || !Array.isArray(body.Answer)) return [];
     const ips: string[] = [];
     for (const ans of body.Answer) {
@@ -464,12 +469,15 @@ export async function safeFetch(
         : 80;
     pinDnsCache(parsed.hostname, port);
 
-    const controller = new AbortController();
+    const requestController = new AbortController();
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      controller.abort();
+      requestController.abort();
     }, timeoutMs);
+    const combinedSignal = options?.signal
+      ? AbortSignal.any([requestController.signal, options.signal])
+      : requestController.signal;
 
     let response: Response;
     try {
@@ -477,16 +485,24 @@ export async function safeFetch(
       if (!headers.get("user-agent")?.trim()) {
         headers.set("User-Agent", DEFAULT_USER_AGENT);
       }
-      response = await fetch(currentUrl, {
+      // Keep the caller/timeout abort signal on the fetch only until headers
+      // arrive. Mid-body cancellation is handled in user-space below, after
+      // reader.cancel() settles, so Bun never cancels a live native body read.
+      response = await fetchWithPreflightAbort(currentUrl, {
         method,
         body,
         redirect: "manual",
-        signal: options?.signal ? AbortSignal.any([controller.signal, options.signal]) : controller.signal,
         headers,
-      });
-    } catch (err: any) {
+      }, combinedSignal);
+    } catch (err) {
       clearTimeout(timer);
-      if (err.name === "AbortError") {
+      if (timedOut) {
+        throw new SSRFError(`Request timed out after ${timeoutMs}ms`);
+      }
+      if (options?.signal?.aborted) {
+        throw options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      if (err instanceof Error && err.name === "AbortError") {
         throw new SSRFError(`Request timed out after ${timeoutMs}ms`);
       }
       throw err;
@@ -497,8 +513,8 @@ export async function safeFetch(
         assertNonJavaScriptResponse(response);
       } catch (error) {
         clearTimeout(timer);
-        controller.abort();
-        void response.body?.cancel().catch(() => {});
+        await response.body?.cancel().catch(() => {});
+        closeConnection(response);
         throw error;
       }
     }
@@ -506,7 +522,8 @@ export async function safeFetch(
     // Handle redirects manually so we can re-validate each hop
     if (response.status >= 300 && response.status < 400) {
       clearTimeout(timer);
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
+      closeConnection(response);
       const location = response.headers.get("location");
       if (!location) {
         throw new SSRFError(`Redirect with no Location header (status ${response.status})`);
@@ -534,42 +551,88 @@ export async function safeFetch(
     const contentLength = response.headers.get("content-length");
     if (contentLength && Number.parseInt(contentLength, 10) > maxBytes) {
       clearTimeout(timer);
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
+      closeConnection(response);
       throw new SSRFError(`Response too large: ${contentLength} bytes (max ${maxBytes})`);
     }
     if (!response.body) {
       clearTimeout(timer);
       return response;
     }
+
     const reader = response.body.getReader();
     let received = 0;
+    let teardown: Promise<void> | null = null;
     const clearBodyTimer = () => clearTimeout(timer);
+    const teardownBody = (reason?: unknown): Promise<void> => {
+      if (!teardown) {
+        teardown = reader.cancel(reason).catch(() => {}).finally(() => {
+          // Abort the fetch's internal controller only after cancel() settled;
+          // aborting with a read still pending is the Bun crash path.
+          closeConnection(response);
+        });
+      }
+      return teardown;
+    };
+    const abortedError = () => {
+      if (timedOut) return new SSRFError(`Request timed out after ${timeoutMs}ms`);
+      if (options?.signal?.aborted) {
+        return options.signal.reason ?? new DOMException("Aborted", "AbortError");
+      }
+      return combinedSignal.reason ?? new DOMException("Aborted", "AbortError");
+    };
+    const onAbort = () => {
+      void teardownBody(combinedSignal.reason);
+    };
+    combinedSignal.addEventListener("abort", onAbort, { once: true });
+    const removeAbortListener = () => combinedSignal.removeEventListener("abort", onAbort);
+    if (combinedSignal.aborted) onAbort();
+
     const limitedBody = new ReadableStream<Uint8Array>({
-      async pull(controller) {
+      async pull(streamController) {
         try {
-          const { done, value } = await reader.read();
+          const { done, value } = await readWithAbort(reader, combinedSignal);
+          if (combinedSignal.aborted) {
+            removeAbortListener();
+            clearBodyTimer();
+            await teardownBody(combinedSignal.reason);
+            streamController.error(abortedError());
+            return;
+          }
           if (done) {
+            removeAbortListener();
             clearBodyTimer();
-            controller.close();
             reader.releaseLock();
+            streamController.close();
             return;
           }
-          received += value.byteLength;
-          if (received > maxBytes) {
-            clearBodyTimer();
-            await reader.cancel();
-            controller.error(new SSRFError(`Response too large: more than ${maxBytes} bytes`));
-            return;
+          if (value) {
+            received += value.byteLength;
+            if (received > maxBytes) {
+              removeAbortListener();
+              clearBodyTimer();
+              await teardownBody();
+              streamController.error(new SSRFError(`Response too large: more than ${maxBytes} bytes`));
+              return;
+            }
+            streamController.enqueue(value);
           }
-          controller.enqueue(value);
         } catch (error) {
+          removeAbortListener();
           clearBodyTimer();
-          controller.error(timedOut ? new SSRFError(`Request timed out after ${timeoutMs}ms`) : error);
+          if (combinedSignal.aborted) {
+            await teardownBody(combinedSignal.reason);
+            streamController.error(abortedError());
+            return;
+          }
+          await teardownBody(error);
+          streamController.error(error);
         }
       },
       async cancel(reason) {
+        removeAbortListener();
         clearBodyTimer();
-        await reader.cancel(reason);
+        await teardownBody(reason);
       },
     });
     return new Response(limitedBody, {

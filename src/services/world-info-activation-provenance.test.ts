@@ -111,6 +111,28 @@ describe("world-info admission provenance", () => {
     expect(result.activationProvenanceById.get("sticky")).toEqual({ origin: "sticky" });
   });
 
+  test.each([0, 1])("blocks reactivation for the full cooldown with sticky=%i", (sticky) => {
+    const lore = entry({ id: `cooldown-${sticky}`, uid: `cooldown-${sticky}`, key: ["dragon"], sticky, cooldown: 3 });
+    let wiState: WiState = {};
+    function activate(chatTurn: number, content: string) {
+      const result = activateWorldInfo({
+        entries: [lore], messages: [message(`message-${chatTurn}`, chatTurn, content)], chatTurn, wiState,
+      });
+      wiState = result.wiState;
+      return result.activatedEntries;
+    }
+
+    expect(activate(1, "dragon")).toEqual([lore]);
+    expect(activate(2, "dragon")).toEqual([lore]);
+    expect(activate(3, "quiet")).toEqual(sticky ? [lore] : []);
+    expect(wiState[lore.uid].cooldownLeft).toBe(3);
+    for (let turn = 4; turn <= 6; turn++) {
+      expect(activate(turn, "dragon")).toEqual([]);
+      expect(wiState[lore.uid].cooldownLeft).toBe(6 - turn);
+    }
+    expect(activate(7, "dragon")).toEqual([lore]);
+  });
+
   test("records recursive-entry locators and mixed evidence explicitly", () => {
     const constant = entry({ id: "seed", uid: "seed", constant: true, content: "dragon" });
     const recursive = entry({ id: "recursive", uid: "recursive", key: ["dragon"], content: "recursive lore" });

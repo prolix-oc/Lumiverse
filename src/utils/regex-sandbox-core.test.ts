@@ -121,6 +121,15 @@ describe("capture-replacements regex operation", () => {
 });
 
 describe("terminal-literal search window", () => {
+  test("includes the last overlapping case-insensitive suffix in the replacement window", () => {
+    const pattern = "^a?aaaa";
+    const flags = "gi";
+    const input = "AaAaA trailing";
+    const replacement = "[match]";
+    const result = runRegexRequest({ id: "overlapping-suffix", op: "replace", pattern, flags, input, replacement });
+    expect(result).toBe(input.replace(new RegExp(pattern, flags), replacement));
+  });
+
   test("skips a large unterminated tail without changing completed replacements", () => {
     const fields = Array.from({ length: 21 }, (_, index) => `field${index + 1}`);
     const fieldPattern = String.raw`([^\]|]+)`;

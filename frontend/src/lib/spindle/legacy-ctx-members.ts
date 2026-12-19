@@ -8,6 +8,7 @@ export const NO_AUTHORITY_CTX_MEMBERS = [
   'ctx.dom.inject', 'ctx.dom.uninject', 'ctx.dom.addStyle', 'ctx.dom.createElement',
   'ctx.dom.createSandboxFrame', 'ctx.dom.query', 'ctx.dom.queryAll', 'ctx.dom.getMessageId',
   'ctx.dom.findMessageElement', 'ctx.dom.listMessageElements', 'ctx.dom.cleanup',
+  'ctx.assets.url', 'ctx.assets.loadModule',
   'ctx.events.on', 'ctx.events.emit',
   'ctx.state.get', 'ctx.state.subscribe', 'ctx.state.list', 'ctx.state.revokePermissions', 'ctx.state.dispose',
   'ctx.ui.events.getKeyboardState', 'ctx.ui.events.onKeyboardChange',

@@ -1,9 +1,13 @@
 import { describe, expect, mock, test } from 'bun:test'
+import { create } from 'zustand'
 import type { BootstrapPayload, LandingBootstrapPayload } from '@/api/bootstrap'
+import { createCouncilSlice } from '@/store/slices/council'
 import type { ConnectionProfile } from '@/types/api'
 
+const councilStore = create(createCouncilSlice)
 const calls: string[] = []
 const store = {
+  ...councilStore.getState(),
   settingsLoaded: false,
   hydrateStartupSettings(settings: { activeProfileId?: string | null }) {
     calls.push(`hydrate:${settings.activeProfileId ?? 'null'}`)
@@ -25,9 +29,6 @@ const store = {
   setLandingRecentChats() {
     calls.push('recent-chats')
   },
-  setCouncilSettings() {},
-  setCouncilPersistenceTarget() {},
-  hydrateCouncilTools() {},
 }
 
 mock.module('@/store', () => ({
@@ -120,4 +121,32 @@ describe('useAppInit bootstrap activeProfileId', () => {
     applyBootstrap(payload, { personas: 'unavailable' }, {})
     expect(calls).not.toContain('personas')
   })
+})
+
+test('hydrates the Council picker from Council tools even when Spindle data is unavailable', () => {
+  const eligibleTool = {
+    name: 'extension:eligible', displayName: 'Eligible', description: '', prompt: '',
+    category: 'extension' as const, extensionName: 'Example Extension',
+  }
+  const inlineOnlyTool = {
+    extension_id: 'extension', name: 'inline_only', display_name: 'Inline Only',
+    description: '', parameters: {}, inline_available: true, council_eligible: false,
+  }
+  const payload = {
+    startupSettings: {},
+    llm: { connections: emptyPage(), providers: [] },
+    stt: { connections: emptyPage(), providers: [] },
+    tts: { connections: emptyPage(), providers: [] },
+    imageGen: { connections: emptyPage(), providers: [] },
+    packs: emptyPage(), personas: emptyPage(), regexScripts: emptyPage(),
+    council: { settings: { members: [], toolsSettings: {} }, tools: [eligibleTool] },
+    spindle: { extensions: [], isPrivileged: false, tools: [inlineOnlyTool] },
+  } as BootstrapPayload
+
+  applyBootstrap(payload, {})
+  expect(councilStore.getState().availableCouncilTools).toEqual([eligibleTool])
+
+  councilStore.getState().setAvailableCouncilTools([])
+  applyBootstrap(payload, { spindle: 'unavailable' })
+  expect(councilStore.getState().availableCouncilTools).toEqual([eligibleTool])
 })

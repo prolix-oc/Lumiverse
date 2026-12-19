@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Upload, Search } from 'lucide-react'
+import { PenTool, Upload, Search } from 'lucide-react'
 import { Button } from '@/components/shared/FormComponents'
 import { useStore } from '@/store'
 import { packsApi } from '@/api/packs'
@@ -8,7 +8,6 @@ import type { Pack, PackWithItems } from '@/types/api'
 import type { PackFilterTab } from '@/types/store'
 import PackCard from './PackCard'
 import PackDetailView from './PackDetailView'
-import PackEditorModal from './PackEditorModal'
 import ImportPackModal from './ImportPackModal'
 import styles from './PackBrowser.module.css'
 import clsx from 'clsx'
@@ -17,11 +16,12 @@ export default function PackBrowser() {
   const { t } = useTranslation('panels')
   const packs = useStore((s) => s.packs)
   const setPacks = useStore((s) => s.setPacks)
-  const addPack = useStore((s) => s.addPack)
   const updatePackInStore = useStore((s) => s.updatePackInStore)
   const removePack = useStore((s) => s.removePack)
   const loadAvailableTools = useStore((s) => s.loadAvailableTools)
   const selectedPackId = useStore((s) => s.selectedPackId)
+  const detailPack = useStore((s) => s.selectedPackId ? s.packsWithItems[s.selectedPackId] : undefined)
+  const setPackWithItems = useStore((s) => s.setPackWithItems)
   const setSelectedPackId = useStore((s) => s.setSelectedPackId)
   const packSearchQuery = useStore((s) => s.packSearchQuery)
   const setPackSearchQuery = useStore((s) => s.setPackSearchQuery)
@@ -34,9 +34,6 @@ export default function PackBrowser() {
     { id: 'downloaded' as PackFilterTab, label: t('packBrowser.filterDownloaded') },
   ], [t])
 
-  const [detailPack, setDetailPack] = useState<PackWithItems | null>(null)
-  const [showPackEditor, setShowPackEditor] = useState(false)
-  const [editingPack, setEditingPack] = useState<Pack | null>(null)
   const [showImport, setShowImport] = useState(false)
 
   const loadPacks = useCallback(async () => {
@@ -53,10 +50,10 @@ export default function PackBrowser() {
   const loadDetail = useCallback(async (id: string) => {
     try {
       const pack = await packsApi.get(id)
-      setDetailPack(pack)
+      setPackWithItems(id, pack)
       setSelectedPackId(id)
     } catch {}
-  }, [setSelectedPackId])
+  }, [setPackWithItems, setSelectedPackId])
 
   useEffect(() => {
     if (selectedPackId && !detailPack) {
@@ -69,50 +66,39 @@ export default function PackBrowser() {
   }, [loadDetail])
 
   const handleBack = useCallback(() => {
-    setDetailPack(null)
     setSelectedPackId(null)
   }, [setSelectedPackId])
 
-  const handleCreatePack = useCallback(async (data: { name: string; author: string; cover_url: string }) => {
-    try {
-      const pack = await packsApi.create({ ...data, is_custom: true })
-      addPack(pack)
-      setShowPackEditor(false)
-      handleSelectPack(pack)
-    } catch {}
-  }, [addPack, handleSelectPack])
+  const openWorkshop = useCallback((packId: string | null) => {
+    const state = useStore.getState()
+    if (state.drawerSettings.hiddenTabIds?.includes('create')) {
+      state.addToast({ type: 'info', message: t('packBrowser.workshopHidden') })
+      return
+    }
+    state.setWorkshopPackId(packId)
+    state.openDrawer('create')
+  }, [t])
 
-  const handleUpdatePack = useCallback(async (data: { name: string; author: string; cover_url: string }) => {
-    if (!editingPack) return
-    try {
-      const updated = await packsApi.update(editingPack.id, data)
-      updatePackInStore(editingPack.id, updated)
-      if (detailPack?.id === editingPack.id) {
-        setDetailPack((prev) => prev ? { ...prev, ...updated } : null)
-      }
-      setEditingPack(null)
-      setShowPackEditor(false)
-    } catch {}
-  }, [editingPack, updatePackInStore, detailPack])
+  const handleMakeEditable = useCallback(async (id: string) => {
+    const updated = await packsApi.update(id, { is_custom: true })
+    updatePackInStore(id, updated)
+    openWorkshop(id)
+  }, [openWorkshop, updatePackInStore])
 
   const handleDeletePack = useCallback(async (id: string) => {
     try {
       await packsApi.delete(id)
       void loadAvailableTools()
       removePack(id)
-      if (selectedPackId === id) {
-        setDetailPack(null)
-        setSelectedPackId(null)
-      }
     } catch {}
-  }, [removePack, selectedPackId, setSelectedPackId, loadAvailableTools])
+  }, [removePack, loadAvailableTools])
 
   const handleImportDone = useCallback((pack: PackWithItems) => {
     loadPacks()
     setShowImport(false)
-    setDetailPack(pack)
+    setPackWithItems(pack.id, pack)
     setSelectedPackId(pack.id)
-  }, [loadPacks, setSelectedPackId])
+  }, [loadPacks, setPackWithItems, setSelectedPackId])
 
   const handleDetailRefresh = useCallback(() => {
     if (selectedPackId) loadDetail(selectedPackId)
@@ -132,22 +118,14 @@ export default function PackBrowser() {
     return (
       <div className={styles.panel}>
         <PackDetailView
+          key={detailPack.id}
           pack={detailPack}
           onBack={handleBack}
-          onEdit={() => {
-            setEditingPack(detailPack)
-            setShowPackEditor(true)
-          }}
+          onOpenWorkshop={() => openWorkshop(detailPack.id)}
+          onMakeEditable={() => handleMakeEditable(detailPack.id)}
           onDelete={() => handleDeletePack(detailPack.id)}
           onRefresh={handleDetailRefresh}
         />
-        {showPackEditor && editingPack && (
-          <PackEditorModal
-            initialData={editingPack}
-            onSave={handleUpdatePack}
-            onClose={() => { setShowPackEditor(false); setEditingPack(null) }}
-          />
-        )}
       </div>
     )
   }
@@ -172,9 +150,9 @@ export default function PackBrowser() {
           />
           <Button
             size="icon"
-            onClick={() => { setEditingPack(null); setShowPackEditor(true) }}
-            title={t('packBrowser.newPack')}
-            icon={<Plus size={14} />}
+            onClick={() => openWorkshop(null)}
+            title={t('drawer.create.tabName')}
+            icon={<PenTool size={14} />}
           />
         </div>
         <div className={styles.filterTabs}>
@@ -199,13 +177,6 @@ export default function PackBrowser() {
           <div className={styles.emptyState}>{t('packBrowser.noPacksFound')}</div>
         )}
       </div>
-
-      {showPackEditor && !editingPack && (
-        <PackEditorModal
-          onSave={handleCreatePack}
-          onClose={() => setShowPackEditor(false)}
-        />
-      )}
 
       {showImport && (
         <ImportPackModal

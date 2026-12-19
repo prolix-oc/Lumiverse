@@ -1,5 +1,5 @@
 -- Lumiverse Database Baseline Schema
--- Generated from migrations 001 through 112.
+-- Includes schema changes through migration 137.
 -- Fresh databases bootstrap from this file instead of replaying the full
 -- migration stack. All squashed migration names are recorded in _migrations
 -- so the runner treats them as already applied.
@@ -8,7 +8,6 @@ CREATE TABLE "account" (
   id TEXT PRIMARY KEY NOT NULL,
   accountId TEXT NOT NULL,
   providerId TEXT NOT NULL,
-  issuer TEXT NOT NULL,
   userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
   accessToken TEXT,
   refreshToken TEXT,
@@ -87,6 +86,7 @@ CREATE TABLE chat_chunks (
   message_count INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL, salience_score REAL DEFAULT NULL, emotional_tags TEXT DEFAULT NULL, entity_ids TEXT DEFAULT NULL, consolidation_id TEXT DEFAULT NULL, message_range_start INTEGER DEFAULT NULL, message_range_end INTEGER DEFAULT NULL, cortex_warmup_signature TEXT DEFAULT NULL, cortex_warmup_completed_at INTEGER DEFAULT NULL,
+  cortex_live_attempted INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
 );
 
@@ -319,6 +319,13 @@ CREATE TABLE extension_grants (
   granted_at INTEGER NOT NULL DEFAULT (unixepoch()),
   scope TEXT NOT NULL DEFAULT 'system',
   UNIQUE(extension_id, permission, scope)
+);
+
+CREATE TABLE extension_permission_denials (
+  extension_id TEXT NOT NULL REFERENCES extensions(id) ON DELETE CASCADE,
+  permission TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  PRIMARY KEY (extension_id, permission, scope)
 );
 
 CREATE TABLE extensions (
@@ -829,7 +836,8 @@ CREATE TABLE "session" (
   updatedAt INTEGER NOT NULL DEFAULT (unixepoch()),
   ipAddress TEXT,
   userAgent TEXT,
-  userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE
+  userId TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  impersonatedBy TEXT
 );
 
 CREATE TABLE "settings" (
@@ -1111,11 +1119,22 @@ CREATE TABLE world_books (
   updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 , user_id TEXT REFERENCES "user"(id) ON DELETE CASCADE, folder TEXT NOT NULL DEFAULT '');
 
+CREATE TABLE world_book_vector_retries (
+  entry_id TEXT PRIMARY KEY NOT NULL REFERENCES world_book_entries(id) ON DELETE CASCADE,
+  attempts INTEGER NOT NULL,
+  retry_at INTEGER
+);
+
+CREATE TRIGGER world_book_vector_retries_reset AFTER UPDATE OF vector_index_status ON world_book_entries
+WHEN OLD.vector_index_status = 'error' AND NEW.vector_index_status <> 'error' BEGIN
+  DELETE FROM world_book_vector_retries WHERE entry_id = NEW.id;
+END;
+
 CREATE INDEX idx_account_provider_account
   ON account(providerId, accountId);
 
-CREATE UNIQUE INDEX account_issuer_accountId_uidx
-  ON account(issuer, accountId);
+CREATE UNIQUE INDEX account_provider_accountId_uidx
+  ON "account"(providerId, accountId);
 
 CREATE INDEX idx_account_userId ON "account"(userId);
 
@@ -1131,6 +1150,9 @@ CREATE INDEX idx_cc_chat_created_desc
   ON chat_chunks(chat_id, created_at DESC);
 
 CREATE INDEX idx_cc_chat_range ON chat_chunks(chat_id, message_range_start, message_range_end);
+
+CREATE INDEX idx_cc_cortex_live_pending ON chat_chunks(chat_id)
+  WHERE cortex_warmup_signature IS NULL AND cortex_live_attempted = 0;
 
 CREATE INDEX idx_cc_chat_salience ON chat_chunks(chat_id, salience_score DESC);
 
@@ -1969,6 +1991,33 @@ BEGIN
   DELETE FROM image_reference_dirty WHERE source_type = 'settings' AND source_id = json_array(OLD.key, OLD.user_id);
 END;
 
+-- Android FCM destinations
+CREATE TABLE IF NOT EXISTS android_push_destinations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL UNIQUE,
+  transport TEXT NOT NULL CHECK (transport IN ('local', 'fcm')),
+  device_token TEXT,
+  project_id TEXT,
+  server_origin TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  label TEXT NOT NULL DEFAULT 'Lumiverse Android',
+  user_agent TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
+  registered_at INTEGER NOT NULL,
+  delivery_mode TEXT NOT NULL DEFAULT 'direct' CHECK(delivery_mode IN ('direct','relay')),
+  package_name TEXT NOT NULL DEFAULT 'chat.lumiverse.prototype',
+  enrollment_id TEXT,
+  relay_url TEXT,
+  relay_credential TEXT,
+  encryption_key TEXT,
+  encryption_key_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_android_push_user ON android_push_destinations(user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_android_push_token ON android_push_destinations(device_token) WHERE device_token IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_android_push_enrollment ON android_push_destinations(enrollment_id) WHERE enrollment_id IS NOT NULL;
+
 -- iOS APNs destinations
 CREATE TABLE IF NOT EXISTS ios_push_destinations (
   id TEXT PRIMARY KEY,
@@ -1983,7 +2032,194 @@ CREATE TABLE IF NOT EXISTS ios_push_destinations (
   created_at INTEGER NOT NULL DEFAULT (unixepoch()),
   updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
   registered_at INTEGER NOT NULL,
+  delivery_mode TEXT NOT NULL DEFAULT 'direct' CHECK(delivery_mode IN ('direct', 'relay')),
+  relay_credential TEXT,
+  encryption_key TEXT,
+  encryption_key_id TEXT,
   UNIQUE (device_token, bundle_id, environment),
   UNIQUE (user_id, device_id, bundle_id, environment)
 );
 CREATE INDEX IF NOT EXISTS idx_ios_push_user ON ios_push_destinations(user_id);
+
+-- iOS Live Activities (including the persisted stage-sound high-water mark)
+CREATE TABLE ios_live_activities (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  generation_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  bundle_id TEXT NOT NULL,
+  environment TEXT NOT NULL CHECK (environment IN ('development', 'production')),
+  server_origin TEXT NOT NULL,
+  credential_hash TEXT NOT NULL,
+  activity_id TEXT,
+  push_token TEXT,
+  token_registered_at INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  desired_phase TEXT NOT NULL,
+  delivered_phase TEXT,
+  last_timestamp INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ended_at INTEGER,
+  delivered_stage INTEGER NOT NULL DEFAULT -1,
+  delivery_mode TEXT NOT NULL DEFAULT 'direct' CHECK(delivery_mode IN ('direct', 'relay')),
+  relay_credential TEXT,
+  UNIQUE(user_id, device_id, bundle_id, environment, generation_id)
+);
+CREATE INDEX idx_ios_live_activities_generation ON ios_live_activities(user_id, generation_id);
+CREATE INDEX idx_ios_live_activities_expiry ON ios_live_activities(expires_at);
+
+-- Removing/transferring an alert destination also revokes activities on that installation.
+CREATE TRIGGER revoke_ios_destination_activities AFTER DELETE ON ios_push_destinations BEGIN
+  DELETE FROM ios_live_activities WHERE user_id = OLD.user_id AND device_id = OLD.device_id
+    AND bundle_id = OLD.bundle_id AND environment = OLD.environment;
+END;
+
+-- iOS widget registrations
+CREATE TABLE ios_widget_registrations (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL,
+  credential_hash TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  UNIQUE(user_id, device_id)
+);
+CREATE INDEX idx_ios_widget_registrations_expiry ON ios_widget_registrations(expires_at);
+
+CREATE TABLE spindle_live_activities (
+  id TEXT PRIMARY KEY,
+  extension_id TEXT REFERENCES extensions(id) ON DELETE SET NULL,
+  user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+  activity_key TEXT NOT NULL,
+  extension_name TEXT NOT NULL,
+  content_json TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  expires_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  UNIQUE(extension_id, user_id, activity_key)
+);
+CREATE INDEX idx_spindle_live_activities_user ON spindle_live_activities(user_id, expires_at);
+CREATE TABLE spindle_live_activity_clients (
+  destination_id TEXT PRIMARY KEY REFERENCES ios_push_destinations(id) ON DELETE CASCADE,
+  seen_at INTEGER NOT NULL
+);
+CREATE TABLE spindle_live_activity_devices (
+  id TEXT PRIMARY KEY,
+  activity_id TEXT NOT NULL REFERENCES spindle_live_activities(id) ON DELETE CASCADE,
+  destination_id TEXT NOT NULL REFERENCES ios_push_destinations(id) ON DELETE CASCADE,
+  credential_hash TEXT NOT NULL,
+  native_activity_id TEXT,
+  token_epoch TEXT NOT NULL DEFAULT '',
+  token_registered_at INTEGER NOT NULL DEFAULT 0,
+  push_token TEXT,
+  relay_credential TEXT,
+  delivered_revision INTEGER NOT NULL DEFAULT 0,
+  last_timestamp INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at INTEGER NOT NULL DEFAULT 0,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  dismissed INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(activity_id, destination_id)
+);
+
+-- Full-content search keeps the existing compact metadata FTS index intact.
+-- Store only normalized alternate text: standard fields remain external content.
+-- The FTS source view joins ordinary tables; json_each must not appear inside
+-- an external-content view read internally by FTS5 (SQLITE_PREPARE_NO_VTAB).
+CREATE TABLE character_search_text (
+  character_id TEXT PRIMARY KEY NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  greetings TEXT NOT NULL DEFAULT '',
+  variants TEXT NOT NULL DEFAULT ''
+);
+
+CREATE VIEW character_search_projection AS
+SELECT c.id AS character_id,
+  COALESCE((SELECT group_concat(value, char(10))
+    FROM json_each(c.alternate_greetings) WHERE type = 'text'), '') AS greetings,
+  COALESCE((SELECT group_concat(
+      CASE WHEN json_type(document, '$.label') = 'text' THEN json_extract(document, '$.label') ELSE '' END
+      || char(10) ||
+      CASE WHEN json_type(document, '$.content') = 'text' THEN json_extract(document, '$.content') ELSE '' END,
+      char(10))
+    FROM (
+      SELECT CASE WHEN v.type = 'object' THEN v.value ELSE '{}' END AS document
+      FROM json_each(c.extensions, '$.alternate_fields') f
+      JOIN json_each(CASE WHEN f.type = 'array' THEN f.value ELSE '[]' END) v
+      WHERE f.key IN ('description', 'personality', 'scenario') AND v.type = 'object'
+    )), '') AS variants
+FROM characters c;
+
+CREATE VIEW character_search_content AS
+SELECT c.rowid AS rowid, c.id AS character_id,
+  c.name, c.creator, c.tags, c.description, c.personality, c.scenario, c.first_mes, c.mes_example, c.creator_notes, c.system_prompt, c.post_history_instructions,
+  t.greetings, t.variants
+FROM characters c JOIN character_search_text t ON t.character_id = c.id;
+
+CREATE VIRTUAL TABLE characters_content_fts USING fts5(
+  name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants,
+  content='character_search_content',
+  content_rowid='rowid',
+  tokenize='trigram'
+);
+
+-- One transactional backfill at upgrade; a failed migration rolls back in full.
+INSERT INTO character_search_text(character_id, greetings, variants)
+  SELECT character_id, greetings, variants FROM character_search_projection;
+INSERT INTO characters_content_fts(characters_content_fts) VALUES('rebuild');
+
+CREATE TRIGGER characters_content_fts_insert AFTER INSERT ON characters BEGIN
+  INSERT INTO character_search_text(character_id, greetings, variants)
+    SELECT character_id, greetings, variants FROM character_search_projection WHERE character_id = new.id;
+  INSERT INTO characters_content_fts(rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants)
+    SELECT rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants FROM character_search_content WHERE character_id = new.id;
+END;
+
+CREATE TRIGGER characters_content_fts_delete BEFORE DELETE ON characters BEGIN
+  INSERT INTO characters_content_fts(characters_content_fts, rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants)
+    SELECT 'delete', rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants FROM character_search_content WHERE character_id = old.id;
+  DELETE FROM character_search_text WHERE character_id = old.id;
+END;
+
+CREATE TRIGGER characters_content_fts_update BEFORE UPDATE OF name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, alternate_greetings, extensions ON characters
+WHEN old.name IS NOT new.name
+  OR old.creator IS NOT new.creator
+  OR old.tags IS NOT new.tags
+  OR old.description IS NOT new.description
+  OR old.personality IS NOT new.personality
+  OR old.scenario IS NOT new.scenario
+  OR old.first_mes IS NOT new.first_mes
+  OR old.mes_example IS NOT new.mes_example
+  OR old.creator_notes IS NOT new.creator_notes
+  OR old.system_prompt IS NOT new.system_prompt
+  OR old.post_history_instructions IS NOT new.post_history_instructions
+  OR old.alternate_greetings IS NOT new.alternate_greetings
+  OR json_extract(old.extensions, '$.alternate_fields') IS NOT json_extract(new.extensions, '$.alternate_fields')
+BEGIN
+  INSERT INTO characters_content_fts(characters_content_fts, rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants)
+    SELECT 'delete', rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants FROM character_search_content WHERE character_id = old.id;
+END;
+
+CREATE TRIGGER characters_content_fts_update_after AFTER UPDATE OF name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, alternate_greetings, extensions ON characters
+WHEN old.name IS NOT new.name
+  OR old.creator IS NOT new.creator
+  OR old.tags IS NOT new.tags
+  OR old.description IS NOT new.description
+  OR old.personality IS NOT new.personality
+  OR old.scenario IS NOT new.scenario
+  OR old.first_mes IS NOT new.first_mes
+  OR old.mes_example IS NOT new.mes_example
+  OR old.creator_notes IS NOT new.creator_notes
+  OR old.system_prompt IS NOT new.system_prompt
+  OR old.post_history_instructions IS NOT new.post_history_instructions
+  OR old.alternate_greetings IS NOT new.alternate_greetings
+  OR json_extract(old.extensions, '$.alternate_fields') IS NOT json_extract(new.extensions, '$.alternate_fields')
+BEGIN
+  UPDATE character_search_text SET
+    greetings = CASE WHEN old.alternate_greetings IS NOT new.alternate_greetings
+      THEN (SELECT greetings FROM character_search_projection WHERE character_id = new.id) ELSE greetings END,
+    variants = CASE WHEN json_extract(old.extensions, '$.alternate_fields') IS NOT json_extract(new.extensions, '$.alternate_fields')
+      THEN (SELECT variants FROM character_search_projection WHERE character_id = new.id) ELSE variants END
+    WHERE character_id = new.id;
+  INSERT INTO characters_content_fts(rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants)
+    SELECT rowid, name, creator, tags, description, personality, scenario, first_mes, mes_example, creator_notes, system_prompt, post_history_instructions, greetings, variants FROM character_search_content WHERE character_id = new.id;
+END;

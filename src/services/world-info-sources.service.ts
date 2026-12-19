@@ -1,7 +1,8 @@
 import type { Chat } from "../types/chat";
-import type { Character } from "../types/character";
+import { makeAssistantCharacter, type Character } from "../types/character";
 import type { Persona } from "../types/persona";
 import type { WorldBookEntry } from "../types/world-book";
+import type { LorebookAttachmentSource } from "../shared/lorebook-controls";
 import { getCharacterWorldBookIds } from "../utils/character-world-books";
 import * as charactersSvc from "./characters.service";
 import * as chatsSvc from "./chats.service";
@@ -89,6 +90,43 @@ export function resolveWorldInfoCharacters(
   return members.length > 0 ? members : [character];
 }
 
+export async function resolveWorldInfoCharactersForChat(userId: string, chat: Chat, targetId?: string): Promise<Character[]> {
+  const memberIds = chat.metadata?.group === true || chat.metadata?.group === 1
+    ? getOrderedGroupCharacterIds(chat)
+    : [];
+  const primaryId = targetId && memberIds.includes(targetId) ? targetId : chat.character_id;
+  const ids = resolveEffectiveGroupLorebookMode(chat) === "active_character" ? [] : memberIds;
+  const characters = await charactersSvc.getCharactersByIdsAsync(userId, [...new Set(primaryId ? [primaryId, ...ids] : ids)]);
+  const primary = (primaryId && characters.get(primaryId)) || makeAssistantCharacter();
+  return resolveWorldInfoCharacters(userId, primary, chat, characters);
+}
+
+export function collectWorldInfoBookAttachments(
+  characters: Character[],
+  persona: Persona | null,
+  globalIds: readonly string[] = [],
+  chatIds: readonly string[] = [],
+): Map<string, LorebookAttachmentSource[]> {
+  const attachments = new Map<string, LorebookAttachmentSource[]>();
+  const add = (id: string | null | undefined, source: LorebookAttachmentSource) => {
+    if (typeof id !== "string" || !id) return;
+    const sources = attachments.get(id);
+    if (!sources) attachments.set(id, [source]);
+    else if (!sources.some(existing => existing.kind === source.kind && existing.id === source.id)) sources.push(source);
+  };
+
+  // Prompt attribution uses the first source. The composer shows every source.
+  for (const character of characters) {
+    for (const id of getCharacterWorldBookIds(character.extensions)) {
+      add(id, { kind: "character", id: character.id, name: character.name });
+    }
+  }
+  if (persona) add(persona.attached_world_book_id, { kind: "persona", id: persona.id, name: persona.name });
+  for (const id of chatIds) add(id, { kind: "chat" });
+  for (const id of globalIds) add(id, { kind: "global" });
+  return attachments;
+}
+
 export function collectWorldInfoSources(
   userId: string,
   character: Character,
@@ -97,17 +135,8 @@ export function collectWorldInfoSources(
   chatWorldBookIds?: string[],
   options?: CollectWorldInfoSourcesOptions,
 ): WorldInfoSources {
-  const worldBookIds: string[] = [];
   const bookSourceMap = new Map<string, BookSource>();
   const bookNameMap = new Map<string, string>();
-  const seen = new Set<string>();
-
-  const pushBook = (id: string | null | undefined, source: BookSource) => {
-    if (!id || seen.has(id)) return;
-    seen.add(id);
-    worldBookIds.push(id);
-    bookSourceMap.set(id, source);
-  };
 
   const sourceCharacters = resolveWorldInfoCharacters(
     userId,
@@ -117,16 +146,9 @@ export function collectWorldInfoSources(
   );
   const sourceCharactersById = new Map(sourceCharacters.map((sourceCharacter) => [sourceCharacter.id, sourceCharacter]));
 
-  // Collect in priority order: character(s) -> persona -> chat -> global.
-  // Source attribution keeps the first (narrowest) winner.
-  for (const sourceCharacter of sourceCharacters) {
-    for (const charBookId of getCharacterWorldBookIds(sourceCharacter.extensions)) {
-      pushBook(charBookId, "character");
-    }
-  }
-  pushBook(persona?.attached_world_book_id, "persona");
-  for (const cId of chatWorldBookIds ?? []) pushBook(cId, "chat");
-  for (const gId of globalWorldBookIds ?? []) pushBook(gId, "global");
+  const attachments = collectWorldInfoBookAttachments(sourceCharacters, persona, globalWorldBookIds ?? [], chatWorldBookIds ?? []);
+  const worldBookIds = [...attachments.keys()];
+  for (const [id, sources] of attachments) bookSourceMap.set(id, sources[0].kind);
 
   const entries: WorldBookEntry[] = [];
   if (worldBookIds.length > 0) {

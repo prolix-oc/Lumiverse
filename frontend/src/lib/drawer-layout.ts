@@ -1,8 +1,10 @@
-import type { DrawerCustomIconData, DrawerLayoutItem } from '@/types/store'
+import type { DrawerCustomIconData, DrawerLayoutItem, DrawerSettings } from '@/types/store'
 import { sanitizeDrawerCustomIconData } from '@/lib/drawer-custom-icon'
 import { councilViewForTab } from '@/lib/council-navigation'
+import { uuidv4 } from '@/lib/uuid'
 export const DEFAULT_EXTENSION_DIVIDER_ID = 'extensions'
 export const DRAWER_LAYOUT_ROOT_END_ID = 'drawer-layout:root-end'
+export const DRAWER_LAYOUT_ROOT_START_ID = 'drawer-layout:root-start'
 
 export type DrawerLayoutLocation =
   | { kind: 'root'; index: number; item: DrawerLayoutItem }
@@ -26,6 +28,58 @@ export function canonicalDrawerLayoutTabId(tabId: string): string {
   // while everything before it is the extension + declared drawer-tab ID.
   const match = /^(spindle:.*:tab:.*):\d+$/.exec(tabId)
   return match?.[1] ?? tabId
+}
+
+/** Prune installation-owned references only after the installed list is known. */
+export function reconcileExtensionDrawerSettings(
+  settings: DrawerSettings,
+  installedExtensionIds: ReadonlySet<string>,
+): DrawerSettings {
+  return pruneExtensionDrawerSettings(settings, (owner) => installedExtensionIds.has(owner))
+}
+
+/** A confirmed uninstall can prune its owner even while the list is refreshing. */
+export function removeExtensionDrawerSettings(settings: DrawerSettings, extensionId: string): DrawerSettings {
+  return pruneExtensionDrawerSettings(settings, (owner) => owner !== extensionId)
+}
+
+function pruneExtensionDrawerSettings(
+  settings: DrawerSettings,
+  keepOwner: (extensionId: string) => boolean,
+): DrawerSettings {
+  const keepTab = (tabId: string): boolean => {
+    const owner = /^spindle:([^:]+):tab:.+/.exec(tabId)?.[1]
+    return !owner || keepOwner(owner)
+  }
+  const pruneIds = (ids: string[]): string[] => {
+    if (!Array.isArray(ids)) return ids
+    const next = ids.filter(keepTab)
+    return next.length === ids.length ? ids : next
+  }
+  let layout = settings.layout
+  if (Array.isArray(layout)) {
+    const next: DrawerLayoutItem[] = []
+    for (const item of layout) {
+      if (!item || typeof item !== 'object') {
+        next.push(item)
+        continue
+      }
+      if (item.type === 'tab' && !keepTab(item.tabId)) continue
+      if (item.type === 'folder') {
+        const children = pruneIds(item.children)
+        next.push(children === item.children ? item : { ...item, children })
+      } else {
+        next.push(item)
+      }
+    }
+    if (next.length !== layout.length || next.some((item, index) => item !== layout[index])) layout = next
+  }
+  const tabOrder = pruneIds(settings.tabOrder)
+  const hiddenTabIds = pruneIds(settings.hiddenTabIds)
+  if (layout === settings.layout && tabOrder === settings.tabOrder && hiddenTabIds === settings.hiddenTabIds) {
+    return settings
+  }
+  return { ...settings, layout, tabOrder, hiddenTabIds }
 }
 
 function sanitizeLegacyTabOrder(tabOrder?: string[] | null): string[] {
@@ -165,6 +219,7 @@ export function flattenDrawerLayoutTabIds(layout: DrawerLayoutItem[]): string[] 
  * Reconcile persisted organization with the tabs currently known to the host.
  * Saved unknown tab IDs are intentionally retained so temporarily unavailable
  * extensions return to the same position/folder when they register again.
+ * Uninstalled owners are pruned separately after the installed list loads.
  */
 export function reconcileDrawerLayout(options: {
   layout?: unknown
@@ -295,6 +350,55 @@ export function moveDrawerLayoutItem(layout: DrawerLayoutItem[], activeId: strin
   return clean
 }
 
+/** Insert at a precise root boundary, including directly ABOVE a folder.
+ * A folder drop itself means "add to folder"; its edge is a different target. */
+export function moveDrawerLayoutItemToRoot(
+  layout: DrawerLayoutItem[],
+  activeId: string,
+  targetId: string,
+  side: 'before' | 'after',
+): DrawerLayoutItem[] {
+  const clean = sanitizeDrawerLayout(layout)
+  const active = findDrawerLayoutLocation(clean, activeId)
+  const target = findDrawerLayoutLocation(clean, targetId)
+  if (!active || !target || target.kind !== 'root' || activeId === targetId) return clean
+  const moving = active.kind === 'root' ? active.item : { type: 'tab' as const, tabId: active.tabId }
+  const next = removeAtLocation(clean, active)
+  const index = next.findIndex((item) => drawerLayoutItemKey(item) === targetId)
+  if (index < 0) return clean
+  next.splice(index + (side === 'after' ? 1 : 0), 0, moving)
+  return next
+}
+
+/** Discord-style dwell gesture: a tab held on another ROOT tab becomes a folder.
+ * Nested targets never create nested folders. Existing folders remain untouched. */
+export function createDrawerLayoutFolderFromTabs(
+  layout: DrawerLayoutItem[],
+  activeId: string,
+  targetId: string,
+  name = 'Folder',
+): DrawerLayoutItem[] {
+  const clean = sanitizeDrawerLayout(layout)
+  const active = findDrawerLayoutLocation(clean, activeId)
+  const target = findDrawerLayoutLocation(clean, targetId)
+  if (!active || !target || activeId === targetId || target.kind !== 'root' || target.item.type !== 'tab') return clean
+  const activeTabId = active.kind === 'folder-child'
+    ? active.tabId
+    : active.item.type === 'tab' ? active.item.tabId : null
+  if (!activeTabId) return clean
+  const next = removeAtLocation(clean, active)
+  const targetIndex = next.findIndex((item) => drawerLayoutItemKey(item) === targetId)
+  if (targetIndex < 0) return clean
+  next.splice(targetIndex, 1, {
+    type: 'folder',
+    id: createDrawerLayoutContainerId('folder'),
+    name: name.trim().slice(0, 80) || 'Folder',
+    icon: 'folder',
+    children: [target.item.tabId, activeTabId],
+  })
+  return next
+}
+
 export function removeDrawerLayoutContainer(layout: DrawerLayoutItem[], itemKey: string): DrawerLayoutItem[] {
   const clean = sanitizeDrawerLayout(layout)
   const location = findDrawerLayoutLocation(clean, itemKey)
@@ -372,8 +476,5 @@ export function updateDrawerLayoutFolderView(
 }
 
 export function createDrawerLayoutContainerId(prefix: 'folder' | 'divider'): string {
-  const random = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  return `${prefix}-${random}`
+  return `${prefix}-${uuidv4()}`
 }

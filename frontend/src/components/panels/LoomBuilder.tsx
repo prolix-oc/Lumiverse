@@ -66,7 +66,7 @@ import {
 import clsx from 'clsx'
 import ExpandedTextEditor, { ExpandableTextarea } from '@/components/shared/ExpandedTextEditor'
 import { ModalShell } from '@/components/shared/ModalShell'
-import { GuideViewer } from '@/components/shared/GuideViewer'
+import { openGuide } from '@/lib/guides/reader-session'
 import { RangeSlider } from '@/components/shared/RangeSlider'
 import { resolveMacros as resolveMacrosApi } from '@/api/macros'
 import { useLoomBuilder } from '@/hooks/useLoomBuilder'
@@ -140,16 +140,9 @@ const ROLE_DISPLAY_LABELS: Record<string, string> = {
   assistant_append: 'asst+',
 }
 
-const ROOT_DROP_PREFIX = 'root-drop:'
-
 function parseRootDropId(id: unknown) {
-  if (typeof id !== 'string' || !id.startsWith(ROOT_DROP_PREFIX)) return null
-  const index = Number(id.slice(ROOT_DROP_PREFIX.length).split(':', 1)[0])
-  return Number.isFinite(index) ? index : null
-}
-
-function rootDropId(index: number, appendCategoryId?: string) {
-  return `${ROOT_DROP_PREFIX}${index}${appendCategoryId ? `:category:${appendCategoryId}` : ''}`
+  // Prompt ids are strings; numeric drop targets cannot collide with imports.
+  return typeof id === 'number' && Number.isInteger(id) && id >= 0 ? id : null
 }
 
 function hasExplicitGroup(block: PromptBlock) {
@@ -213,16 +206,9 @@ function getCategoryEndIndex(blocks: PromptBlock[], categoryId: string) {
   return endIndex
 }
 
-function parseRootDropCategoryId(id: unknown) {
-  if (typeof id !== 'string' || !id.startsWith(ROOT_DROP_PREFIX)) return null
-  const marker = ':category:'
-  const markerIndex = id.indexOf(marker)
-  return markerIndex === -1 ? null : id.slice(markerIndex + marker.length) || null
-}
-
-function RootDropSlot({ id, active, appendArmed }: { id: string; active: boolean; appendArmed?: boolean }) {
+function RootDropSlot({ id, categoryId, active, appendArmed }: { id: number; categoryId?: string; active: boolean; appendArmed?: boolean }) {
   const { t } = useLb()
-  const { setNodeRef, isOver } = useDroppable({ id, disabled: !active })
+  const { setNodeRef, isOver } = useDroppable({ id, data: { categoryId }, disabled: !active })
   return (
     <div className={s.rootDropSlotWrap}>
       <div
@@ -405,6 +391,7 @@ function SortableBlockItem({ block, effectiveRole, onEdit, onDelete, onToggle, o
 // ============================================================================
 
 interface TrustedMacroPreviewControlsProps {
+  presetId?: string
   blockId: string
   blocks: PromptBlock[]
   promptVariables: PromptVariableValues
@@ -417,6 +404,7 @@ interface TrustedMacroPreviewControlsProps {
 }
 
 function TrustedMacroPreviewControls({
+  presetId,
   blockId,
   blocks,
   promptVariables,
@@ -444,7 +432,7 @@ function TrustedMacroPreviewControls({
 
   useEffect(() => {
     const requestVersion = ++previewRequestVersionRef.current
-    if (!showPreview || !content.trim()) {
+    if (!showPreview || (!presetId && !content.trim())) {
       setPreviewText('')
       setPreviewDiagnostics([])
       setPreviewLoading(false)
@@ -465,6 +453,7 @@ function TrustedMacroPreviewControls({
         prompt_blocks: previewBlocks,
         prompt_block_id: blockId,
         prompt_variables: promptVariables,
+        ...(presetId ? { preset_id: presetId } : {}),
         ...(activeChatId ? { chat_id: activeChatId } : {}),
         ...(activePersonaId ? { persona_id: activePersonaId } : {}),
         ...(activeProfileId ? { connection_id: activeProfileId } : {}),
@@ -502,6 +491,7 @@ function TrustedMacroPreviewControls({
     content,
     depth,
     position,
+    presetId,
     promptVariables,
     role,
     t,
@@ -549,6 +539,7 @@ function TrustedMacroPreviewControls({
 }
 
 interface BlockEditorProps {
+  presetId?: string
   block: PromptBlock
   blocks: PromptBlock[]
   promptVariables: PromptVariableValues
@@ -595,6 +586,7 @@ function cleanPlacementBinding(
 }
 
 export function BlockEditor({
+  presetId,
   block,
   blocks,
   promptVariables,
@@ -858,6 +850,7 @@ export function BlockEditor({
             <textarea ref={textareaRef} className={s.textarea} value={content} onChange={e => setContent(e.target.value)} placeholder={t('blockEditor.contentPlaceholder')} />
             {trustedHostFeatures && (
               <TrustedMacroPreviewControls
+                presetId={presetId}
                 blockId={block.id}
                 blocks={blocks}
                 promptVariables={promptVariables}
@@ -1460,13 +1453,17 @@ function PresetSelector({ registry, activePresetId, activePresetName, onSelect, 
                 <MenuButton icon={<Copy size={14} />} label={t('preset.duplicate')} onClick={() => { onDuplicate(activePresetId, activePresetName || registry[activePresetId]?.name || 'Preset'); setShowMenu(false) }} />
                 <MenuButton icon={<Download size={14} />} label={t('preset.exportLoomJson')} onClick={() => { onExport(activePresetId); setShowMenu(false) }} />
                 <MenuButton icon={<Download size={14} />} label={t('preset.exportLegacy')} onClick={() => { onExportLegacy(); setShowMenu(false) }} />
-                <hr className={s.menuDivider} />
-                <MenuButton icon={<Trash2 size={14} />} label={tc('actions.delete')} danger onClick={() => { onDelete(activePresetId); setShowMenu(false) }} />
               </>
             )}
             <hr className={s.menuDivider} />
             <MenuButton icon={<Upload size={14} />} label={t('preset.importLegacy')} onClick={() => { onImport('st'); setShowMenu(false) }} />
             <MenuButton icon={<Upload size={14} />} label={t('preset.importLoomJson')} onClick={() => { onImport('json'); setShowMenu(false) }} />
+            {activePresetId && (
+              <>
+                <hr className={s.menuDivider} />
+                <MenuButton icon={<Trash2 size={14} />} label={tc('actions.delete')} danger onClick={() => { onDelete(activePresetId); setShowMenu(false) }} />
+              </>
+            )}
           </div>
         )}
       </div>
@@ -2043,9 +2040,6 @@ function PromptBehaviorSettings({ promptBehavior, onSave }: { promptBehavior: an
 // ============================================================================
 
 function CompletionSettingsPanel({ completionSettings, onSave }: { completionSettings: any; onSave: (updates: Record<string, any>) => void }) {
-  // The compiler's hook-name heuristic falsely flags the `useSystemPrompt`
-  // boolean setting as a Hook reference. Suppress only this component.
-  /* eslint-disable react-compiler/react-compiler */
   const { t } = useLb()
   const { continuePostfixOptions } = useLoomOptionLabels()
   const [isExpanded, setIsExpanded] = useState(false)
@@ -2111,7 +2105,6 @@ function CompletionSettingsPanel({ completionSettings, onSave }: { completionSet
       )}
     </div>
   )
-  /* eslint-enable react-compiler/react-compiler */
 }
 
 // ============================================================================
@@ -2456,7 +2449,6 @@ function LoomBuilderNative({
 
   const [view, setView] = useState<'list' | 'edit'>('list')
   const [activePresetEditorTab, setActivePresetEditorTab] = useState('preset')
-  const [guideOpen, setGuideOpen] = useState(false)
   const [editingBlock, setEditingBlock] = useState<PromptBlock | null>(null)
   const [blockValidationError, setBlockValidationError] = useState<string | null>(null)
   const [promptMenuOpen, setPromptMenuOpen] = useState(false)
@@ -2470,8 +2462,8 @@ function LoomBuilderNative({
   const [isSearchOpen, setIsSearchOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [activeDragId, setActiveDragId] = useState<string | null>(null)
-  const [hoveredAppendRootDropId, setHoveredAppendRootDropId] = useState<string | null>(null)
-  const [armedAppendRootDropId, setArmedAppendRootDropId] = useState<string | null>(null)
+  const [hoveredAppendRootDropId, setHoveredAppendRootDropId] = useState<number | null>(null)
+  const [armedAppendRootDropId, setArmedAppendRootDropId] = useState<number | null>(null)
 
   useEffect(() => {
     setShowPromptVariablesModal(false)
@@ -2566,9 +2558,6 @@ function LoomBuilderNative({
     ) ?? null,
   [presetEditorTabs, activePresetEditorTab],
 )
-useEffect(() => {
-  setGuideOpen(false)
-}, [activePresetEditorTab])
 
   const configurableVariableCount = useMemo(() => {
     return (activePreset?.blocks ?? []).reduce((count, b) => {
@@ -2677,7 +2666,7 @@ useEffect(() => {
   }, [isSearchVisible])
 
   useEffect(() => {
-    if (!hoveredAppendRootDropId) {
+    if (hoveredAppendRootDropId == null) {
       setArmedAppendRootDropId(null)
       return
     }
@@ -2786,7 +2775,9 @@ useEffect(() => {
     const draggedBlock = blocks.find(b => b.id === active.id)
     if (!draggedBlock) return
     const rootDropIndex = parseRootDropId(over.id)
-    const armedAppendCategoryId = armedAppendRootDropId === over.id ? parseRootDropCategoryId(over.id) : null
+    const armedAppendCategoryId = rootDropIndex != null && armedAppendRootDropId === over.id
+      ? over.data.current?.categoryId
+      : null
 
     if (draggedBlock.marker === 'category') {
       const catIdx = blocks.findIndex(b => b.id === active.id)
@@ -2846,7 +2837,7 @@ useEffect(() => {
 
   const handleDragOver = useCallback((event: any) => {
     const activeBlock = activePreset?.blocks.find((block) => block.id === event.active?.id)
-    const appendCategoryId = parseRootDropCategoryId(event.over?.id)
+    const appendCategoryId = parseRootDropId(event.over?.id) != null ? event.over?.data.current?.categoryId : null
     setHoveredAppendRootDropId(appendCategoryId && activeBlock?.marker !== 'category' ? event.over.id : null)
   }, [activePreset?.blocks])
 
@@ -3025,6 +3016,7 @@ useEffect(() => {
         <span data-spindle-mount="loom_builder_toolbar" data-spindle-scope={`loom:${activePreset?.id ?? activePresetId ?? 'none'}:builder-toolbar`} style={{ display: 'contents' }} />
         <span data-spindle-mount="loom_builder_inspector" data-spindle-scope={`loom:${activePreset?.id ?? activePresetId ?? 'none'}:inspector`} style={{ display: 'contents' }} />
         <BlockEditor
+          presetId={activePreset?.id ?? activePresetId ?? undefined}
           block={editingBlock}
           blocks={activePreset?.blocks ?? []}
           promptVariables={activePreset?.promptVariables ?? {}}
@@ -3175,7 +3167,10 @@ useEffect(() => {
           <button
             type="button"
             className={s.extensionGuideButton}
-            onClick={() => setGuideOpen(true)}
+            onClick={(event) => {
+              const { guide, title } = activePresetExtensionTab
+              if (guide) openGuide({ ...guide, kind: 'markdown' }, title, event.currentTarget)
+            }}
             aria-label={`Open guide for ${activePresetExtensionTab.title}`}
             title="Open guide"
           >
@@ -3195,18 +3190,6 @@ useEffect(() => {
         />
       </div>
     )}
-
-    {activePresetExtensionTab?.guide && (
-  <GuideViewer
-    isOpen={guideOpen}
-    onClose={() => setGuideOpen(false)}
-    guide={{
-      kind: 'markdown',
-      ...activePresetExtensionTab.guide,
-    }}
-    title={activePresetExtensionTab.title}
-  />
-)}
 
       <div style={{ display: activePresetEditorTab === 'preset' ? 'contents' : 'none' }}>
 
@@ -3490,7 +3473,7 @@ useEffect(() => {
               onDragCancel={handleDragCancel}
             >
               <SortableContext items={visibleBlockIds} strategy={verticalListSortingStrategy}>
-                <RootDropSlot id={rootDropId(0)} active={!!activeDragId && !isSearchActive} />
+                <RootDropSlot id={0} active={!!activeDragId && !isSearchActive} />
                 {displayedGroups.map(group => (
                   <Fragment key={group.categoryBlock?.id || group.children[0]?.id || 'ungrouped'}>
                     {group.categoryBlock && (
@@ -3522,9 +3505,10 @@ useEffect(() => {
                       ))
                     }
                     <RootDropSlot
-                      id={rootDropId(rootDropIndexAfterGroup(group), group.categoryBlock?.id)}
+                      id={rootDropIndexAfterGroup(group)}
+                      categoryId={group.categoryBlock?.id}
                       active={!!activeDragId && !isSearchActive}
-                      appendArmed={!!activeDraggedBlock && activeDraggedBlock.marker !== 'category' && armedAppendRootDropId === rootDropId(rootDropIndexAfterGroup(group), group.categoryBlock?.id)}
+                      appendArmed={!!activeDraggedBlock && activeDraggedBlock.marker !== 'category' && armedAppendRootDropId === rootDropIndexAfterGroup(group)}
                     />
                   </Fragment>
                 ))}

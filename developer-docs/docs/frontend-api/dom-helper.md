@@ -113,33 +113,35 @@ Inside a sandbox frame, the host injects a minimal API on `window.spindleSandbox
 
 ```ts
 // Inside the sandboxed iframe HTML
-const bytes = await window.spindleSandbox.corsProxy('https://example.com/avatar.png')
-// bytes is a Uint8Array containing the raw image data
-const blob = new Blob([bytes], { type: 'image/png' })
-const url = URL.createObjectURL(blob)
-document.getElementById('avatar').src = url
+const response = await window.spindleSandbox.corsProxy?.('https://example.com/avatar.png')
+if (response?.status === 200) {
+  const blob = new Blob([response.body], { type: 'image/png' })
+  document.getElementById('avatar').src = URL.createObjectURL(blob)
+}
 ```
 
-`corsProxy`, `fetchAudio`, `createAudio`, and `fetchFont` are only available if the extension has the `cors_proxy` permission. They route requests through the backend worker's existing `spindle.cors()` path, so the same SSRF validation, timeouts, and response-size limits apply.
+`corsProxy`, `fetchAudio`, `createAudio`, and `fetchFont` are available while the extension has the `cors_proxy` permission. Permission changes take effect in open frames. Calls use the server's CORS proxy validation, timeouts, and response-size limits.
 
 **Important:** the transparent proxy only serves approved **image**, **audio**, or **web font** content. The backend validates both the `Content-Type` header and file magic bytes before returning data. Other requests are rejected.
 
 ```ts
 // Inside the sandboxed iframe HTML
-const bgm = await window.spindleSandbox.createAudio('https://example.com/bgm.mp3', {
+const bgm = await window.spindleSandbox.createAudio?.('https://example.com/bgm.mp3', {
   controls: true,
   loop: true,
   volume: 0.6,
 })
-document.body.appendChild(bgm.element)
+if (bgm) document.body.appendChild(bgm.element)
 ```
 
 ```ts
 // Inside the sandboxed iframe HTML
-const font = await window.spindleSandbox.fetchFont('https://fonts.gstatic.com/s/inter/v13/UcC73FwrK3iLTeHuS_fvQtMwCp50KnMa1pL7SUc.woff2')
-const style = document.createElement('style')
-style.textContent = `@font-face { font-family: 'Inter'; src: url("${font.url}") format("woff2"); } body { font-family: 'Inter', sans-serif; }`
-document.head.appendChild(style)
+const font = await window.spindleSandbox.fetchFont?.('https://fonts.gstatic.com/s/inter/v13/UcC73FwrK3iLTeHuS_fvQtMwCp50KnMa1pL7SUc.woff2')
+if (font) {
+  const style = document.createElement('style')
+  style.textContent = `@font-face { font-family: 'Inter'; src: url("${font.url}") format("woff2"); } body { font-family: 'Inter', sans-serif; }`
+  document.head.appendChild(style)
+}
 ```
 
 ## `ctx.dom.query(selector)` / `ctx.dom.queryAll(selector)`

@@ -4,10 +4,10 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   LOCAL_INSTANCE_CONNECTION,
   normalizeRemoteOrigin,
+  resolveLocalServerSource,
   type InstanceConnection,
   type InstanceConnectionChange,
 } from "./instance-connection";
-import { resolveLocalServerSource } from "./local-server";
 import { loadSettings } from "./settings";
 import "./custom-url.css";
 

@@ -1,14 +1,31 @@
+import { createProviderPkce, exchangeProviderPkce } from "./provider-pkce";
 import type { ConnectionProfile } from "../types/connection-profile";
 import * as connSvc from "./connections.service";
 import * as secretsSvc from "./secrets.service";
+import { NANOGPT_API_BASE_URL } from "../llm/providers/nanogpt";
 import { describeProviderError, fetchProviderJson } from "../utils/provider-errors";
-import type { NanoGptBalance, NanoGptModelProviders, NanoGptPaygoUsage } from "../types/nanogpt";
+import type { NanoGptBalance, NanoGptModelProvider, NanoGptModelProviders, NanoGptPaygoUsage } from "../types/nanogpt";
 
 const API_TIMEOUT_MS = 15_000;
 
+/**
+ * Wire shape of `/api/models/{model}/providers`.
+ *
+ * NanoGPT names the upstream list `providers` for models that support provider
+ * selection and `providerDetails` for models that do not — first-party routes
+ * such as `google/gemini-*`, which answer with
+ * `supportsProviderSelection: false` plus a `message` saying so. Reading only
+ * `providers` turns that perfectly valid answer into a parse failure, so both
+ * names are accepted here.
+ */
+type NanoGptProviderDiscoveryResponse = Omit<NanoGptModelProviders, "providers"> & {
+  providers?: NanoGptModelProvider[];
+  providerDetails?: NanoGptModelProvider[];
+};
+
 /** Discovery and balance are rooted at /api, even with a subscription API base. */
 export function resolveNanoGptApiEndpoint(apiUrl: string | null | undefined, path: string): URL {
-  const url = new URL(apiUrl?.trim() || "https://nano-gpt.com/api/v1");
+  const url = new URL(apiUrl?.trim() || NANOGPT_API_BASE_URL);
   if (!["https:", "http:"].includes(url.protocol)) throw new Error("Invalid NanoGPT API URL");
   url.pathname = path;
   url.search = "";
@@ -35,11 +52,16 @@ export async function discoverModelProviders(userId: string, input: {
 }): Promise<NanoGptModelProviders> {
   const { apiKey, apiUrl } = await resolveCredentials(userId, input);
   const url = resolveNanoGptApiEndpoint(apiUrl, `/api/models/${encodeURIComponent(input.model.trim())}/providers`);
-  const raw = await fetchProviderJson<NanoGptModelProviders>("NanoGPT", "provider discovery", url, {
+  const raw = await fetchProviderJson<NanoGptProviderDiscoveryResponse>("NanoGPT", "provider discovery", url, {
     headers: { Authorization: `Bearer ${apiKey}` },
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
-  if (typeof raw?.supportsProviderSelection !== "boolean" || !Array.isArray(raw.providers)) {
+  const rawProviders = Array.isArray(raw?.providers)
+    ? raw.providers
+    : Array.isArray(raw?.providerDetails)
+      ? raw.providerDetails
+      : null;
+  if (typeof raw?.supportsProviderSelection !== "boolean" || !rawProviders) {
     throw new Error("NanoGPT returned an invalid provider list");
   }
   return {
@@ -47,7 +69,7 @@ export async function discoverModelProviders(userId: string, input: {
     displayName: raw.displayName || input.model.trim(),
     supportsProviderSelection: raw.supportsProviderSelection,
     defaultPrice: raw.defaultPrice,
-    providers: raw.providers.filter((p) => p && typeof p.provider === "string" && p.provider.trim()).map((p) => ({
+    providers: rawProviders.filter((p) => p && typeof p.provider === "string" && p.provider.trim()).map((p) => ({
       provider: p.provider,
       displayName: p.displayName,
       available: p.available === true,
@@ -157,49 +179,21 @@ function cleanupExpiredSessions(): void {
   }
 }
 
-function generateCodeVerifier(): string {
-  const bytes = new Uint8Array(48);
-  crypto.getRandomValues(bytes);
-  return Buffer.from(bytes).toString("base64url");
-}
-
-async function computeCodeChallenge(verifier: string): Promise<string> {
-  const data = new TextEncoder().encode(verifier);
-  const hash = await crypto.subtle.digest("SHA-256", data);
-  return Buffer.from(hash).toString("base64url");
-}
-
 export async function initiateOAuthAsync(
   callbackUrl: string,
   opts: { connectionId?: string; connectionName?: string },
 ): Promise<{ auth_url: string; session_token: string }> {
   cleanupExpiredSessions();
 
-  const codeVerifier = generateCodeVerifier();
-  const sessionToken = crypto.randomUUID();
-  const codeChallenge = await computeCodeChallenge(codeVerifier);
-
-  pendingOAuth.set(sessionToken, {
+  const { auth_url, session_token, codeVerifier, callbackUrl: callbackUrlWithState } = await createProviderPkce("nanogpt", callbackUrl);
+  pendingOAuth.set(session_token, {
     connectionId: opts.connectionId,
     connectionName: opts.connectionName,
     codeVerifier,
-    callbackUrl,
+    callbackUrl: callbackUrlWithState,
     createdAt: Date.now(),
   });
-
-  const params = new URLSearchParams({
-    callback_url: callbackUrl,
-    code_challenge: codeChallenge,
-    code_challenge_method: "S256",
-    scope: "api.use models.read",
-    state: sessionToken,
-    client_name: "Lumiverse",
-  });
-
-  return {
-    auth_url: `https://nano-gpt.com/auth?${params.toString()}`,
-    session_token: sessionToken,
-  };
+  return { auth_url, session_token };
 }
 
 export async function completeOAuth(
@@ -224,27 +218,12 @@ export async function completeOAuth(
     if (conn.provider !== "nanogpt") throw new Error("Connection is not a NanoGPT profile");
   }
 
-  const res = await fetch("https://nano-gpt.com/api/v1/auth/keys", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      grant_type: "authorization_code",
-      code,
-      code_verifier: session.codeVerifier,
-    }),
-  });
-
-  if (!res.ok) {
-    const err = await res.text();
+  let apiKey: string;
+  try {
+    apiKey = await exchangeProviderPkce("nanogpt", code, session.codeVerifier);
+  } catch (error) {
     pendingOAuth.delete(sessionToken);
-    throw new Error(`NanoGPT key exchange failed (${res.status}): ${err}`);
-  }
-
-  const data = (await res.json()) as { key?: string; access_token?: string };
-  const apiKey = data.key || data.access_token;
-  if (!apiKey) {
-    pendingOAuth.delete(sessionToken);
-    throw new Error("NanoGPT did not return an API key");
+    throw error;
   }
 
   if (!connectionId) {

@@ -1,4 +1,13 @@
+import { uuidv4 } from "../utils/uuid";
 import { getDb } from "../db/connection";
+import { eventBus } from '../ws/bus';
+import { EventType } from '../ws/events';
+import type { EmbeddingConnectionDTO, EmbeddingsEmbedResult } from "lumiverse-spindle-types";
+import {
+  withInferenceLease,
+  withLeaseAbort,
+  type InferenceRequestClass,
+} from "./inference-scheduler";
 import * as settingsSvc from "./settings.service";
 import * as secretsSvc from "./secrets.service";
 import type {
@@ -16,7 +25,7 @@ import {
 import { getProvider } from "../llm/registry";
 import { getFirstUserId } from "../auth/seed";
 import { sanitizeForVectorization } from "../utils/content-sanitizer";
-import { describeProviderError, readBoundedText } from "../utils/provider-errors";
+import { describeProviderError, parseRetryAfterMs, ProviderRequestError, readBoundedText } from "../utils/provider-errors";
 import { fetchWithPreflightAbort, readJsonWithAbort } from "../llm/stream-utils";
 import {
   buildChatChunkEmbeddingSlices,
@@ -41,7 +50,13 @@ import {
   worldBookVectorSettingsFingerprint,
   worldBookVectorTrackingFingerprint,
 } from "./world-book-vector-state";
+import {
+  recordWorldBookVectorFailures,
+  worldBookVectorRetryEligibleSql,
+  type WorldBookVectorFailure,
+} from "./world-book-vector-retry";
 import { getActiveVectorStore } from "./vector-store";
+import { getResolvedVectorStoreConfig } from "./vector-store-config.service";
 import {
   MAX_SOURCE_FILTER_IDS,
   andFilter,
@@ -113,6 +128,7 @@ const PROFILE_SECRET_FIELD_API_KEY = "apiKey";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const WORLD_BOOK_VECTOR_VERSION = 4;
 const WORLD_BOOK_VECTOR_VERSION_KEY = "worldBookVectorVersion";
+const worldBookVectorConnectionRevisions = new Map<string, number>();
 const WORLD_BOOK_ROW_SCAN_FALLBACK_LIMIT = 10_000;
 /** Default safety timeout for embedding API requests. Prevents a hanging
  *  upstream server from stalling the entire generation pipeline.
@@ -128,17 +144,29 @@ export type EmbeddingErrorCode = typeof EMBEDDING_ERROR_CODES[keyof typeof EMBED
 
 export class EmbeddingError extends Error {
   readonly code: EmbeddingErrorCode;
-  constructor(code: EmbeddingErrorCode, message: string) {
+  constructor(code: EmbeddingErrorCode, message: string, readonly retry: WorldBookVectorFailure = { retryable: false }) {
     super(message);
     this.name = "EmbeddingError";
     this.code = code;
   }
 }
 
+function getWorldBookVectorFailure(err: unknown): WorldBookVectorFailure {
+  if (err instanceof EmbeddingError) return err.retry;
+  if (err instanceof ProviderRequestError) return err;
+  // Network, timeouts, and unclassified failures get a bounded retry budget.
+  return { retryable: true };
+}
+
+class WorldBookReindexDeferredError extends Error {}
+
 export function isEmbeddingAbortError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const name = (err as { name?: string }).name;
   if (name === "AbortError") return true;
+  // A background embedding preempted by interactive work is a cancellation,
+  // not a provider failure: do not burn the fallback chain on it.
+  if ((err as { code?: string }).code === "INFERENCE_PREEMPTED") return true;
   const message = (err as { message?: string }).message || "";
   return name === "DOMException" && /abort/i.test(message);
 }
@@ -157,7 +185,7 @@ export function isUsableProfileId(id: unknown): id is string {
 }
 
 function ensureProfileId(id: unknown): string {
-  return isUsableProfileId(id) ? id : crypto.randomUUID();
+  return isUsableProfileId(id) ? id : uuidv4();
 }
 
 async function readEmbeddingSecret(
@@ -446,7 +474,7 @@ export interface ChatMemorySettings {
   // --- Retrieval ---
   queryContextSize: number;       // Default 6. Range: 1–64. Messages used to build query vector
   retrievalTopK: number;          // Default 4. Range: 1+
-  similarityThreshold: number;    // Default 0 (disabled). Range: 0–2
+  similarityThreshold: number;    // Maximum cosine distance (lower = closer). Default 0 (disabled). Range: 0–2
 
   // --- Query ---
   queryStrategy: "recent_messages" | "last_user_message" | "weighted_recent";
@@ -644,6 +672,14 @@ export function loadChatMemorySettings(userId: string): ChatMemorySettings | nul
   const setting = settingsSvc.getSetting(userId, CHAT_MEMORY_SETTINGS_KEY);
   if (!setting?.value) return null;
   return normalizeChatMemorySettings(setting.value);
+}
+
+/** Shared by basic recall and Cortex, including users with only legacy settings. */
+export async function getChatMemoryDistanceThreshold(
+  userId: string,
+  settings: ChatMemorySettings | null = loadChatMemorySettings(userId),
+): Promise<number> {
+  return settings?.similarityThreshold ?? (await getEmbeddingConfig(userId)).similarity_threshold;
 }
 
 /**
@@ -860,7 +896,7 @@ function sanitizeEmbeddingError(err: unknown, secrets: Array<string | null | und
     if (secret && secret.length > 0) message = message.split(secret).join("[redacted]");
   }
   message = message.replace(/Bearer\s+\S+/gi, "Bearer [redacted]");
-  if (err instanceof EmbeddingError) return new EmbeddingError(err.code, message);
+  if (err instanceof EmbeddingError) return new EmbeddingError(err.code, message, err.retry);
   const out = new Error(message);
   out.name = original.name;
   return out;
@@ -1416,7 +1452,9 @@ export function getProviderDefaults(provider: EmbeddingProvider) {
 
 const NVIDIA_NIM_EMBEDDING_MODELS = [
   "nvidia/llama-nemotron-embed-1b-v2",
+  "nvidia/llama-nemotron-embed-vl-1b-v2",
   "nvidia/nemotron-3-embed-1b",
+  "nvidia/nemotron-3.5-embed-1b",
   "nvidia/nv-embed-v1",
   "nvidia/nv-embedqa-e5-v5",
 ];
@@ -1427,13 +1465,6 @@ const MISTRAL_EMBEDDING_MODELS = [
 ];
 
 type EmbeddingInputType = "query" | "passage";
-
-function nvidiaNimNeedsInputType(cfg: { provider: string; model: string }): boolean {
-  return cfg.provider === "nvidia-nim" && [
-    "nvidia/llama-nemotron-embed-1b-v2",
-    "nvidia/nv-embedqa-e5-v5",
-  ].includes(cfg.model);
-}
 
 function isLikelyEmbeddingModel(model: string): boolean {
   return /(?:embed|retriev)/i.test(model);
@@ -1855,7 +1886,7 @@ export async function previewEmbeddingModels(
 }
 
 /** Raw per-user embedding config (no inheritance resolution). */
-function readRawEmbeddingConfig(userId: string): EmbeddingConfig {
+function readRawEmbeddingConfig(userId: string, persistMigration = true): EmbeddingConfig {
   const setting = settingsSvc.getSetting(userId, EMBEDDING_SETTINGS_KEY);
   const cfg = normalizeConfig(setting?.value);
   const rawProfiles = Array.isArray((setting?.value as any)?.connectionProfiles)
@@ -1881,8 +1912,9 @@ function readRawEmbeddingConfig(userId: string): EmbeddingConfig {
     }
   }
 
-  if (!setting?.value || !storedBlobHasProfiles(setting.value) || profilesMissingNames || profilesNeedingProviderMigration) {
+  if (persistMigration && (!setting?.value || !storedBlobHasProfiles(setting.value) || profilesMissingNames || profilesNeedingProviderMigration)) {
     settingsSvc.putSetting(userId, EMBEDDING_SETTINGS_KEY, persistableConfig(cfg), { suppressBroadcast: true });
+    eventBus.emit(EventType.CONNECTION_ORGANIZATION_CHANGED, { kind: 'embedding' });
   }
   return cfg;
 }
@@ -1963,12 +1995,12 @@ function mergeEmbeddingConfigUpdate(
  * Returns the userId whose settings + secret should drive embedding
  * operations, and whether inheritance is active for the caller.
  */
-function resolveEmbeddingUserContext(callerUserId: string): { userId: string; inherited: boolean } {
+function resolveEmbeddingUserContext(callerUserId: string, persistMigration = true): { userId: string; inherited: boolean } {
   const ownerId = getFirstUserId();
   if (!ownerId || ownerId === callerUserId) {
     return { userId: callerUserId, inherited: false };
   }
-  const ownerCfg = readRawEmbeddingConfig(ownerId);
+  const ownerCfg = readRawEmbeddingConfig(ownerId, persistMigration);
   if (ownerCfg.enabled) {
     return { userId: ownerId, inherited: true };
   }
@@ -2003,6 +2035,15 @@ export async function getEmbeddingConfig(userId: string): Promise<EmbeddingConfi
   const cfg = readRawEmbeddingConfig(ctx.userId);
   await migrateLegacyConnectionSecrets(ctx.userId, cfg);
   return withEmbeddingSecretStatus(ctx.userId, await toConfigWithStatus(ctx.userId, cfg, ctx.inherited || undefined), ctx.inherited);
+}
+
+/** Read the current effective opt-in without awaiting secret status or writing
+ * config migrations. Queue admission must not use a snapshot captured before
+ * a user disabled chat vectorization. */
+export function isChatMemoryVectorizationEnabled(userId: string): boolean {
+  const ctx = resolveEmbeddingUserContext(userId, false);
+  const cfg = readRawEmbeddingConfig(ctx.userId, false);
+  return cfg.enabled && cfg.vectorize_chat_messages;
 }
 
 function applyLegacyConnectionPatch(current: EmbeddingConfig, input: Record<string, any>): Record<string, any> {
@@ -2084,6 +2125,22 @@ export async function updateEmbeddingConfig(
     } else {
       deleteEmbeddingSecret(userId, merged.provider);
       if (primaryId) deleteProfileSecret(userId, primaryId);
+    }
+  }
+
+  const activeProfileIds = new Set(selectFallbackChain(merged).map((profile) => profile.id));
+  if (
+    worldBookVectorConnectionFingerprint(current) !== worldBookVectorConnectionFingerprint(merged) ||
+    input.api_key !== undefined ||
+    incomingProfiles?.some((profile) => profile.api_key !== undefined && activeProfileIds.has(profile.id))
+  ) {
+    worldBookVectorConnectionRevisions.set(userId, (worldBookVectorConnectionRevisions.get(userId) ?? 0) + 1);
+    if (callerIsOwner && (current.enabled || merged.enabled)) {
+      getDb().run("DELETE FROM world_book_vector_retries");
+    } else {
+      getDb().query(`DELETE FROM world_book_vector_retries WHERE entry_id IN (
+        SELECT e.id FROM world_book_entries e JOIN world_books w ON w.id = e.world_book_id WHERE w.user_id = ?
+      )`).run(userId);
     }
   }
 
@@ -2226,9 +2283,15 @@ async function requestVertexEmbeddings(
   cfg: EmbeddingDriverConfig,
   apiKey: string,
   texts: string[],
-  options?: { omitDimensions?: boolean; signal?: AbortSignal }
+  options?: EmbeddingRequestOptions,
 ): Promise<number[][]> {
-  const sa = parseServiceAccount(apiKey);
+  options?.beforeRequest?.();
+  let sa: ReturnType<typeof parseServiceAccount>;
+  try {
+    sa = parseServiceAccount(apiKey);
+  } catch (err) {
+    throw new EmbeddingError(EMBEDDING_ERROR_CODES.PROVIDER_UNAVAILABLE, (err as Error).message);
+  }
   const accessToken = await getAccessToken(sa);
   const location = cfg.vertex_region || "global";
   const host = vertexHostForLocation(location);
@@ -2260,7 +2323,7 @@ async function requestVertexEmbeddings(
         accessToken,
         body,
         timeoutMs,
-        options?.signal,
+        options,
       );
       const values = vec?.embedding?.values;
       if (!Array.isArray(values)) {
@@ -2281,7 +2344,7 @@ async function requestVertexEmbeddings(
     accessToken,
     body,
     timeoutMs,
-    options?.signal,
+    options,
   );
   const preds = payload?.predictions;
   if (!Array.isArray(preds) || preds.length !== texts.length) {
@@ -2298,7 +2361,8 @@ async function requestVertexEmbeddings(
   });
 }
 
-async function postVertex<T>(url: string, accessToken: string, body: Record<string, any>, timeoutMs: number, externalSignal?: AbortSignal): Promise<T> {
+async function postVertex<T>(url: string, accessToken: string, body: Record<string, any>, timeoutMs: number, options?: EmbeddingRequestOptions): Promise<T> {
+  const externalSignal = options?.signal;
   const { signal, cleanup } = linkTimeoutSignal(externalSignal, timeoutMs);
   const mapAbortError = (err: any): Error => {
     if (err?.name === "AbortError") {
@@ -2310,6 +2374,7 @@ async function postVertex<T>(url: string, accessToken: string, body: Record<stri
   try {
     let res: Response;
     try {
+      options?.beforeRequest?.();
       res = await fetchWithPreflightAbort(url, {
         method: "POST",
         headers: {
@@ -2323,7 +2388,13 @@ async function postVertex<T>(url: string, accessToken: string, body: Record<stri
     }
     if (!res.ok) {
       const msg = (await readBoundedText(res)) || "Vertex embedding request failed";
-      throw new Error(`Vertex embedding request failed (${res.status}): ${msg}`);
+      throw new ProviderRequestError({
+        provider: "Vertex embedding",
+        operation: "request",
+        status: res.status,
+        detail: msg,
+        retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after")),
+      });
     }
     try {
       return await readJsonWithAbort<T>(res, signal);
@@ -2335,11 +2406,62 @@ async function postVertex<T>(url: string, accessToken: string, body: Record<stri
   }
 }
 
+export interface EmbeddingRequestOptions {
+  omitDimensions?: boolean;
+  signal?: AbortSignal;
+  inputType?: EmbeddingInputType;
+  /** Local-inference scheduling class for the resource this request hits. */
+  leaseClass?: InferenceRequestClass;
+  /** Short diagnostics label for the scheduler queue entry. */
+  leasePurpose?: string;
+  /** Synchronous admission check after scheduling, immediately before the HTTP request. */
+  beforeRequest?: () => void;
+}
+
+/**
+ * Gate the driver call on the local-inference resource that owns its endpoint.
+ * Vertex is remote and keeps its original path.
+ */
 async function requestEmbeddingsWithDriver(
+  userId: string,
   driver: EmbeddingDriverConfig,
   apiKey: string,
   texts: string[],
-  options?: { omitDimensions?: boolean; signal?: AbortSignal; inputType?: EmbeddingInputType }
+  options?: EmbeddingRequestOptions,
+): Promise<number[][]> {
+  if (!texts.length) return [];
+  if (options?.signal?.aborted) throw resolveAbortError(options.signal);
+
+  if (driver.provider === "google_vertex") {
+    return requestEmbeddingsWithDriverInner(driver, apiKey, texts, options, userId);
+  }
+
+  const requestClass: InferenceRequestClass = options?.leaseClass
+    ?? (options?.inputType === "query" ? "retrieval" : "bulk");
+  return withInferenceLease(
+    {
+      userId,
+      endpoint: driver.api_url,
+      requestClass,
+      purpose: options?.leasePurpose ?? "embeddings",
+      signal: options?.signal,
+    },
+    (lease) => requestEmbeddingsWithDriverInner(
+      driver,
+      apiKey,
+      texts,
+      { ...options, signal: withLeaseAbort(options?.signal, lease) },
+      userId,
+    ),
+  );
+}
+
+async function requestEmbeddingsWithDriverInner(
+  driver: EmbeddingDriverConfig,
+  apiKey: string,
+  texts: string[],
+  options: EmbeddingRequestOptions | undefined,
+  userId: string,
 ): Promise<number[][]> {
   if (!texts.length) return [];
   if (options?.signal?.aborted) throw resolveAbortError(options.signal);
@@ -2361,6 +2483,7 @@ async function requestEmbeddingsWithDriver(
     const vectors: number[][] = [];
     for (let offset = 0; offset < texts.length; offset += 96) {
       vectors.push(...await requestEmbeddingsWithDriver(
+        userId,
         driver,
         apiKey,
         texts.slice(offset, offset + 96),
@@ -2385,7 +2508,7 @@ async function requestEmbeddingsWithDriver(
   if (isOllamaLegacySingleOnly && texts.length > 1) {
     const results: number[][] = [];
     for (const text of texts) {
-      const [vec] = await requestEmbeddingsWithDriver(driver, apiKey, [text], options);
+      const [vec] = await requestEmbeddingsWithDriver(userId, driver, apiKey, [text], options);
       results.push(vec);
     }
     return results;
@@ -2405,7 +2528,9 @@ async function requestEmbeddingsWithDriver(
   if (!isOllamaNative && driver.provider !== "cohere") {
     body.encoding_format = "float";
   }
-  if (nvidiaNimNeedsInputType(driver)) {
+  // NIM accepts query/passage roles at the provider level. Do not gate this on
+  // model IDs: newer Nemotron models and custom served names need it too.
+  if (driver.provider === "nvidia-nim") {
     body.input_type = options?.inputType ?? "passage";
   }
   if (!options?.omitDimensions && driver.send_dimensions && driver.dimensions) {
@@ -2430,6 +2555,7 @@ async function requestEmbeddingsWithDriver(
   try {
     let res: Response;
     try {
+      options?.beforeRequest?.();
       res = await fetchWithPreflightAbort(url, {
         method: "POST",
         headers: {
@@ -2444,7 +2570,13 @@ async function requestEmbeddingsWithDriver(
 
     if (!res.ok) {
       const msg = (await readBoundedText(res)) || "Embedding request failed";
-      throw new Error(`Embedding request failed (${res.status}): ${msg}`);
+      throw new ProviderRequestError({
+        provider: "Embedding",
+        operation: "request",
+        status: res.status,
+        detail: msg,
+        retryAfterMs: parseRetryAfterMs(res.headers.get("retry-after")),
+      });
     }
 
     let payload: any;
@@ -2462,7 +2594,7 @@ async function requestEmbeddingsWithDriver(
 async function requestEmbeddings(
   userId: string,
   texts: string[],
-  options?: { omitDimensions?: boolean; signal?: AbortSignal; inputType?: EmbeddingInputType },
+  options?: EmbeddingRequestOptions,
 ): Promise<number[][]> {
   // Resolve which user's settings + API key actually drive this call. In gate
   // mode non-owners inherit the owner's config and use the owner's key.
@@ -2481,6 +2613,8 @@ async function requestEmbeddings(
   }
 
   let lastError: Error | null = null;
+  let retryable = false;
+  let retryAfterMs = 0;
   let attemptedFallback = false;
   const primaryId = cfg.primaryProfileId ?? chain[0]?.id;
 
@@ -2498,12 +2632,18 @@ async function requestEmbeddings(
           "Embedding API key is not configured",
         );
       }
-      const vectors = await requestEmbeddingsWithDriver(driver, apiKey, texts, options);
+      const vectors = await requestEmbeddingsWithDriver(ctx.userId, driver, apiKey, texts, options);
       if (options?.signal?.aborted) throw resolveAbortError(options.signal);
       return vectors;
     } catch (err) {
+      if (err instanceof WorldBookReindexDeferredError) throw err;
       if (options?.signal?.aborted || isEmbeddingAbortError(err)) {
         throw resolveAbortError(options?.signal);
+      }
+      const failure = getWorldBookVectorFailure(err);
+      if (failure.retryable) {
+        retryable = true;
+        retryAfterMs = Math.max(retryAfterMs, failure.retryAfterMs ?? 0);
       }
       lastError = sanitizeEmbeddingError(err);
       if (isFallback) attemptedFallback = true;
@@ -2514,19 +2654,20 @@ async function requestEmbeddings(
   throw new EmbeddingError(
     attemptedFallback ? EMBEDDING_ERROR_CODES.FALLBACK_EXHAUSTED : EMBEDDING_ERROR_CODES.PROVIDER_UNAVAILABLE,
     sanitized.message,
+    { retryable, retryAfterMs },
   );
 }
 
 export async function embedTexts(
   userId: string,
   texts: string[],
-  options?: { signal?: AbortSignal; inputType?: EmbeddingInputType },
+  options?: EmbeddingRequestOptions,
 ): Promise<number[][]> {
   return requestEmbeddings(userId, texts, options);
 }
 
 function getModelFingerprint(
-  cfg: Pick<EmbeddingConfig, "provider" | "model" | "dimensions" | "api_url" | "vertex_region" | "vertex_project">,
+  cfg: Pick<EmbeddingDriverConfig, "provider" | "model" | "dimensions" | "api_url" | "vertex_region" | "vertex_project">,
 ): ModelFingerprint {
   // For Vertex the `api_url` field is cosmetic — the effective endpoint is
   // derived from `vertex_region`. Encode it into the fingerprint so a region
@@ -2537,16 +2678,32 @@ function getModelFingerprint(
   return { provider: cfg.provider, model: cfg.model, dimensions: cfg.dimensions, api_url };
 }
 
+function worldBookVectorConnectionFingerprint(cfg: EmbeddingConfig): string {
+  return JSON.stringify({
+    enabled: !!cfg.enabled,
+    vectorize_world_books: !!cfg.vectorize_world_books,
+    connections: selectFallbackChain(cfg).map((profile) => [profile.id, profileToDriverConfig(cfg, profile)]),
+  });
+}
+
 export function getWorldBookVectorWriteFingerprint(
   cfg: Pick<EmbeddingConfig, "enabled" | "vectorize_world_books" | "provider" | "model" | "dimensions" | "api_url" | "vertex_region">,
 ): string {
-  const model = getModelFingerprint(cfg);
   return JSON.stringify({
     enabled: !!cfg.enabled,
     vectorize_world_books: !!cfg.vectorize_world_books,
     vector_version: WORLD_BOOK_VECTOR_VERSION,
-    ...model,
+    ...getModelFingerprint(cfg),
   });
+}
+
+export function getWorldBookReindexConfigFingerprint(userId: string, cfg?: EmbeddingConfig): string {
+  const configUser = resolveEmbeddingUserContext(userId, false).userId;
+  return JSON.stringify([
+    configUser,
+    worldBookVectorConnectionRevisions.get(configUser) ?? 0,
+    worldBookVectorConnectionFingerprint(cfg ?? readRawEmbeddingConfig(configUser, false)),
+  ]);
 }
 
 /**
@@ -2578,7 +2735,7 @@ const inflightEmbeddings = new Map<string, InflightEmbeddingEntry>();
 export async function cachedEmbedTexts(
   userId: string,
   texts: string[],
-  options?: { signal?: AbortSignal; inputType?: EmbeddingInputType },
+  options?: EmbeddingRequestOptions,
 ): Promise<number[][]> {
   if (!texts.length) return [];
   if (options?.signal?.aborted) throw resolveAbortError(options.signal);
@@ -2594,12 +2751,21 @@ export async function cachedEmbedTexts(
   };
 
   // Fast path for single-text calls (the common case for cortex + chat memory retrieval)
-  if (texts.length === 1) {
+  // A job-specific admission guard must not cancel other callers' shared fetch.
+  if (texts.length === 1 && !options?.beforeRequest) {
     const key = computeCacheKey(texts[0], cacheFingerprint);
     const cached = embeddingCache.get(key);
     if (cached) return [cached];
 
-    const vec = await joinOrStartInflight(userId, texts, key, options?.signal, inputType);
+    const vec = await joinOrStartInflight(
+      userId,
+      texts,
+      key,
+      options?.signal,
+      inputType,
+      options?.leaseClass,
+      options?.leasePurpose,
+    );
     return [vec];
   }
 
@@ -2621,11 +2787,13 @@ export async function cachedEmbedTexts(
     const uncachedTexts = uncachedIndices.map((i) => texts[i]);
     const vectors = await requestEmbeddings(userId, uncachedTexts, { ...options, inputType });
     if (options?.signal?.aborted) throw resolveAbortError(options.signal);
+    const cacheEntries: Array<{ key: string; vector: number[] }> = [];
     for (let j = 0; j < uncachedIndices.length; j++) {
       const idx = uncachedIndices[j];
       results[idx] = vectors[j];
-      embeddingCache.set(computeCacheKey(texts[idx], cacheFingerprint), vectors[j]);
+      cacheEntries.push({ key: computeCacheKey(texts[idx], cacheFingerprint), vector: vectors[j] });
     }
+    embeddingCache.setMany(cacheEntries);
   }
 
   return results as number[][];
@@ -2637,7 +2805,12 @@ export async function embedQuery(
   text: string,
   options?: { signal?: AbortSignal },
 ): Promise<number[]> {
-  const [vector] = await cachedEmbedTexts(userId, [text], { signal: options?.signal, inputType: "query" });
+  const [vector] = await cachedEmbedTexts(userId, [text], {
+    signal: options?.signal,
+    inputType: "query",
+    leaseClass: "retrieval",
+    leasePurpose: "embeddings-query",
+  });
   return vector ?? [];
 }
 
@@ -2649,7 +2822,12 @@ export async function embedInBatches<T>(
   getText: (item: T) => string,
   onBatchReady: (items: T[], texts: string[], vectors: number[][]) => Promise<void>,
   onItemFailed: (items: T[], error: Error) => void | Promise<void>,
-  options?: { signal?: AbortSignal; label?: string },
+  options?: {
+    signal?: AbortSignal;
+    label?: string;
+    leaseClass?: InferenceRequestClass;
+    leasePurpose?: string;
+  },
 ): Promise<void> {
   if (items.length === 0) return;
   const bs = Math.max(1, Math.min(initialBatchSize, 200));
@@ -2661,7 +2839,11 @@ export async function embedInBatches<T>(
     }
     const texts = batch.map(getText);
     try {
-      const vectors = await cachedEmbedTexts(userId, texts, { signal: options?.signal });
+      const vectors = await cachedEmbedTexts(userId, texts, {
+        signal: options?.signal,
+        leaseClass: options?.leaseClass ?? "bulk",
+        leasePurpose: options?.leasePurpose ?? options?.label ?? "embeddings-batch",
+      });
       await onBatchReady(batch, texts, vectors);
     } catch (err) {
       if (options?.signal?.aborted) {
@@ -2689,6 +2871,8 @@ function joinOrStartInflight(
   key: string,
   signal: AbortSignal | undefined,
   inputType: EmbeddingInputType,
+  leaseClass: InferenceRequestClass | undefined,
+  leasePurpose: string | undefined,
 ): Promise<number[]> {
   const existing = inflightEmbeddings.get(key);
   if (existing) {
@@ -2703,7 +2887,12 @@ function joinOrStartInflight(
     hasUncancellableJoiner: false,
   };
 
-  entry.promise = requestEmbeddings(userId, texts, { signal: controller.signal, inputType }).then(
+  entry.promise = requestEmbeddings(userId, texts, {
+    signal: controller.signal,
+    inputType,
+    leaseClass,
+    leasePurpose,
+  }).then(
     (vecs) => {
       if (controller.signal.aborted) {
         inflightEmbeddings.delete(key);
@@ -2831,7 +3020,7 @@ export function cacheQueryVector(
          last_used_at = excluded.last_used_at,
          expires_at = excluded.expires_at`
     ).run(
-      crypto.randomUUID(),
+      uuidv4(),
       chatId,
       hash,
       queryText,
@@ -2895,14 +3084,144 @@ export async function testEmbeddingConnection(
   const apiKey = await resolveProfileSecret(ctx.userId, profile);
   if (!apiKey) throw new Error("No API key is configured for this embedding connection");
   const vectors = await requestEmbeddingsWithDriver(
+    ctx.userId,
     profileToDriverConfig(cfg, profile),
     apiKey,
     [text],
-    { omitDimensions: true },
+    { omitDimensions: true, leaseClass: "retrieval", leasePurpose: "embeddings-test" },
   );
   const first = vectors[0] || [];
   if (!first.length) throw new Error("No embedding vector returned");
   return { dimension: first.length, provider: profile.provider };
+}
+
+/** Limits for embeddings requested by extensions (spindle.embeddings.embed). */
+export const EXTENSION_EMBED_MAX_TEXTS = 256;
+export const EXTENSION_EMBED_MAX_TEXT_CHARS = 8192;
+
+/** The effective user's embedding connections, without URLs or secrets. */
+/** Ensure legacy configurations use the same persistent IDs as the native manager. */
+export function prepareEmbeddingOrganization(userId: string): void {
+  // Use the existing legacy migration before opening the snapshot read transaction.
+  const context = resolveEmbeddingUserContext(userId);
+  readRawEmbeddingConfig(context.userId);
+}
+
+/** Read-only effective profile summaries; does not migrate or load credentials. */
+export function embeddingOrganizationProfiles(userId: string) {
+  const effectiveUser = resolveEmbeddingUserContext(userId, false).userId;
+  const stored = settingsSvc.getSetting(effectiveUser, EMBEDDING_SETTINGS_KEY)?.value as { connectionProfiles?: Array<{ id?: unknown }> } | undefined;
+  const savedIds = new Set((Array.isArray(stored?.connectionProfiles) ? stored.connectionProfiles : [])
+    .map(profile => profile?.id).filter(isUsableProfileId));
+  const cfg = readRawEmbeddingConfig(effectiveUser, false);
+  const primaryId = cfg.primaryProfileId ?? cfg.connectionProfiles?.[0]?.id;
+  return (cfg.connectionProfiles ?? []).filter(profile => savedIds.has(profile.id)).map(profile => ({
+    id: profile.id, kind: 'embedding' as const,
+    name: profile.name || embeddingProviderDisplayName(profile.provider),
+    provider: profile.provider, model: profile.model, active: profile.id === primaryId,
+  }));
+}
+
+export async function listEmbeddingConnections(userId: string): Promise<EmbeddingConnectionDTO[]> {
+  const cfg = await getEmbeddingConfig(userId);
+  return cfg.connectionProfiles.map((profile) => ({
+    id: profile.id,
+    name: profile.name || embeddingProviderDisplayName(profile.provider),
+    provider: profile.provider,
+    model: profile.model,
+    dimensions: profile.dimensions,
+    enabled: profile.enabled,
+    is_primary: profile.id === cfg.primaryProfileId,
+    has_api_key: profile.hasSecret,
+  }));
+}
+
+/**
+ * Embed texts with exactly one connection: `connectionId`, or the primary one.
+ * Unlike the chain used for retrieval, fallbacks are never used, so every
+ * vector in one result (and across calls) comes from the same model.
+ * Uses connection-scoped cache entries: host retrieval can cache fallback
+ * vectors under its primary fingerprint, which cannot identify their source.
+ */
+export async function embedTextsWithConnection(
+  userId: string,
+  texts: string[],
+  options: { connectionId?: string; inputType?: EmbeddingInputType; signal?: AbortSignal } = {},
+): Promise<EmbeddingsEmbedResult> {
+  if (options.signal?.aborted) throw resolveAbortError(options.signal);
+  if (!Array.isArray(texts) || texts.length === 0) throw new Error("texts must be a non-empty array");
+  if (texts.length > EXTENSION_EMBED_MAX_TEXTS) throw new Error(`At most ${EXTENSION_EMBED_MAX_TEXTS} texts per request`);
+  for (const text of texts) {
+    if (typeof text !== "string" || !text.trim()) throw new Error("Each text must be a non-empty string");
+    if (text.length > EXTENSION_EMBED_MAX_TEXT_CHARS) throw new Error(`Each text must be at most ${EXTENSION_EMBED_MAX_TEXT_CHARS} characters`);
+  }
+  const inputType: EmbeddingInputType = options.inputType ?? "passage";
+  if (inputType !== "query" && inputType !== "passage") throw new Error('input_type must be "query" or "passage"');
+
+  const ctx = resolveEmbeddingUserContext(userId);
+  const cfg = readRawEmbeddingConfig(ctx.userId);
+  if (!cfg.enabled) throw new Error("Embeddings are disabled for this user");
+  const connectionId = options.connectionId ?? cfg.primaryProfileId;
+  const profile = cfg.connectionProfiles?.find((entry) => entry.id === connectionId);
+  if (!profile) throw new Error("Embedding connection not found");
+  if (!profile.enabled) throw new Error("Embedding connection is disabled");
+
+  const driver: EmbeddingDriverConfig = {
+    provider: profile.provider,
+    api_url: profile.api_url,
+    model: profile.model,
+    dimensions: profile.dimensions,
+    send_dimensions: cfg.send_dimensions,
+    request_timeout: cfg.request_timeout,
+    vertex_region: profile.vertex_region,
+    vertex_project: profile.vertex_project,
+  };
+  const fingerprint = getModelFingerprint(driver);
+  const cacheFingerprint: ModelFingerprint = {
+    ...fingerprint,
+    api_url: `${fingerprint.api_url}|input_type:${inputType}|connection_id:${profile.id}`,
+  };
+  const keys = texts.map((text) => computeCacheKey(text, cacheFingerprint));
+  const embeddings: Array<number[] | null> = keys.map((key) => embeddingCache.get(key));
+  const missing = embeddings.flatMap((vector, index) => (vector ? [] : [index]));
+
+  if (missing.length > 0) {
+    const apiKey = await resolveProfileSecret(ctx.userId, profile);
+    if (!apiKey) throw new Error("No API key is configured for this embedding connection");
+    const batchSize = Math.max(1, Math.min(cfg.batch_size, 200));
+    for (let offset = 0; offset < missing.length; offset += batchSize) {
+      if (options.signal?.aborted) throw resolveAbortError(options.signal);
+      const indices = missing.slice(offset, offset + batchSize);
+      let vectors: number[][];
+      try {
+        vectors = await requestEmbeddingsWithDriver(ctx.userId, driver, apiKey, indices.map((index) => texts[index]), {
+          inputType,
+          signal: options.signal,
+          leaseClass: "bulk",
+          leasePurpose: "embeddings-batch",
+        });
+      } catch (err) {
+        if (options.signal?.aborted || isEmbeddingAbortError(err)) throw resolveAbortError(options.signal);
+        throw sanitizeEmbeddingError(err, [apiKey]);
+      }
+      if (options.signal?.aborted) throw resolveAbortError(options.signal);
+      indices.forEach((index, j) => {
+        embeddings[index] = vectors[j];
+      });
+    }
+  }
+
+  const dimensions = Array.isArray(embeddings[0]) ? embeddings[0].length : 0;
+  if (!dimensions || embeddings.some((vector) => (
+    !Array.isArray(vector)
+    || vector.length !== dimensions
+    || vector.some((value) => typeof value !== "number" || !Number.isFinite(value))
+  ))) {
+    throw new Error("Embedding provider returned invalid vectors");
+  }
+  const result = embeddings as number[][];
+  embeddingCache.setMany(missing.map((index) => ({ key: keys[index], vector: result[index] })));
+  return { embeddings: result, connection_id: profile.id, model: driver.model, dimensions };
 }
 
 export async function deleteWorldBookEntryEmbeddings(userId: string, entryId: string): Promise<void> {
@@ -3074,7 +3393,7 @@ function buildWorldBookEmbeddingRows(
 
 type WorldBookVectorTrackedEntry = Pick<
   WorldBookEntry,
-  "id" | "world_book_id" | "content" | "comment" | "key" | "keysecondary" | "vectorized" | "disabled" | "updated_at"
+  "id" | "world_book_id" | "content" | "comment" | "key" | "keysecondary" | "vectorized" | "disabled" | "updated_at" | "vector_index_status"
 >;
 
 function parseTrackedKeywordArray(raw: unknown): string[] {
@@ -3099,17 +3418,24 @@ function rowToTrackedWorldBookEntry(row: any): WorldBookVectorTrackedEntry {
     vectorized: !!row.vectorized,
     disabled: !!row.disabled,
     updated_at: Number(row.updated_at ?? 0),
+    vector_index_status: row.vector_index_status,
   };
 }
 
-function loadTrackedWorldBookEntriesForWrite(userId: string, entryIds: string[]): Map<string, WorldBookVectorTrackedEntry> {
+function loadTrackedWorldBookEntriesForWrite(
+  userId: string,
+  entryIds: string[],
+  background: boolean,
+): Map<string, WorldBookVectorTrackedEntry> {
   if (entryIds.length === 0) return new Map();
   const placeholders = entryIds.map(() => "?").join(", ");
   const rows = getDb().query(
-    `SELECT e.id, e.world_book_id, e.content, e.comment, e.key, e.keysecondary, e.vectorized, e.disabled, e.updated_at
+    `SELECT e.id, e.world_book_id, e.content, e.comment, e.key, e.keysecondary, e.vectorized, e.disabled, e.updated_at,
+            e.vector_index_status
      FROM world_book_entries e
      JOIN world_books w ON w.id = e.world_book_id
-     WHERE w.user_id = ? AND e.id IN (${placeholders})`
+     WHERE w.user_id = ? AND e.id IN (${placeholders})
+       ${background ? `AND ${worldBookVectorRetryEligibleSql("e")}` : ""}`
   ).all(userId, ...entryIds) as any[];
   return new Map(rows.map((row) => {
     const tracked = rowToTrackedWorldBookEntry(row);
@@ -3117,15 +3443,16 @@ function loadTrackedWorldBookEntriesForWrite(userId: string, entryIds: string[])
   }));
 }
 
-async function filterCurrentWorldBookEntriesForWrite(
+function filterCurrentWorldBookEntriesForWrite(
   userId: string,
   entries: WorldBookEntry[],
   settingsFingerprint: string,
   configFingerprint: string,
-): Promise<WorldBookEntry[]> {
+  background = false,
+): WorldBookEntry[] {
   if (entries.length === 0) return [];
   try {
-    const currentConfigFingerprint = getWorldBookVectorWriteFingerprint(await getEmbeddingConfig(userId));
+    const currentConfigFingerprint = getWorldBookReindexConfigFingerprint(userId);
     if (currentConfigFingerprint !== configFingerprint) return [];
   } catch (err) {
     console.warn("[embeddings] Failed to verify current world-book embedding config before write:", err);
@@ -3134,9 +3461,10 @@ async function filterCurrentWorldBookEntriesForWrite(
   const currentSettingsFingerprint = worldBookVectorSettingsFingerprint(loadWorldBookVectorSettings(userId));
   if (currentSettingsFingerprint !== settingsFingerprint) return [];
 
-  const currentEntries = loadTrackedWorldBookEntriesForWrite(userId, entries.map((entry) => entry.id));
+  const currentEntries = loadTrackedWorldBookEntriesForWrite(userId, entries.map((entry) => entry.id), background);
   return entries.filter((entry) => {
     const current = currentEntries.get(entry.id);
+    if (background && current?.vector_index_status === "indexed" && entry.vector_index_status !== "indexed") return false;
     return !!current && worldBookVectorTrackingFingerprint(current) === worldBookVectorTrackingFingerprint(entry);
   });
 }
@@ -3147,6 +3475,7 @@ function updateWorldBookEntriesVectorStateIfCurrent(
   status: WorldBookVectorIndexStatus,
   indexedAt: number | null,
   error: string | null,
+  failure?: { policy: WorldBookVectorFailure; background: boolean },
 ): string[] {
   if (entries.length === 0) return [];
   const db = getDb();
@@ -3163,7 +3492,9 @@ function updateWorldBookEntriesVectorStateIfCurrent(
        AND vectorized = ?
        AND disabled = ?
        AND updated_at = ?
-       AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)`
+       AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)
+       ${failure?.background ? `AND ${worldBookVectorRetryEligibleSql("world_book_entries")}
+         AND (vector_index_status <> 'indexed' OR ? = 'indexed')` : ""}`
   );
   const apply = db.transaction(() => {
     for (const entry of entries) {
@@ -3181,8 +3512,12 @@ function updateWorldBookEntriesVectorStateIfCurrent(
         entry.disabled ? 1 : 0,
         Number(entry.updated_at ?? 0),
         userId,
+        ...(failure?.background ? [entry.vector_index_status] : []),
       );
       if (result.changes > 0) updatedIds.push(entry.id);
+    }
+    if (failure && updatedIds.length > 0) {
+      recordWorldBookVectorFailures(db, updatedIds, failure.policy, !failure.background);
     }
   });
   apply();
@@ -3200,7 +3535,7 @@ interface WorldBookVectorCommitDependencies {
     entries: WorldBookEntry[],
     settingsFingerprint: string,
     configFingerprint: string,
-  ) => Promise<WorldBookEntry[]>;
+  ) => Promise<WorldBookEntry[]> | WorldBookEntry[];
   deleteRows: (userId: string, entryIds: string[]) => Promise<void>;
   upsertRows: (rows: EmbeddingRow[]) => Promise<void>;
   markIndexedIfCurrent: (userId: string, entries: WorldBookEntry[], indexedAt: number) => Promise<string[]> | string[];
@@ -3271,7 +3606,6 @@ export const __test__ = {
   mergeEmbeddingConfigUpdate,
   putEmbeddingSecret,
   NVIDIA_NIM_EMBEDDING_MODELS,
-  nvidiaNimNeedsInputType,
   parseEmbeddingResponse,
   collectWorldBookHitsByUniqueSource,
   collapseWorldBookHitsBySource,
@@ -3292,12 +3626,13 @@ export const __test__ = {
 export async function markWorldBookEntriesVectorErrorIfCurrent(
   userId: string,
   entries: WorldBookEntry[],
-  error: string,
+  error: unknown,
   settingsFingerprint: string,
   configFingerprint: string,
+  background = false,
 ): Promise<number> {
   return withWorldBookEntryVectorCommitLocks(userId, entries.map((entry) => entry.id), async () => {
-    const stableEntries = await filterCurrentWorldBookEntriesForWrite(userId, entries, settingsFingerprint, configFingerprint);
+    const stableEntries = filterCurrentWorldBookEntriesForWrite(userId, entries, settingsFingerprint, configFingerprint, background);
     if (stableEntries.length === 0) return 0;
     const stableIds = stableEntries.map((entry) => entry.id);
     try {
@@ -3305,13 +3640,18 @@ export async function markWorldBookEntriesVectorErrorIfCurrent(
     } catch (err) {
       console.warn("[embeddings] Failed to delete stale world-book vectors while marking error:", err);
     }
-    const currentAfterDelete = await filterCurrentWorldBookEntriesForWrite(
+    const currentAfterDelete = filterCurrentWorldBookEntriesForWrite(
       userId,
       stableEntries,
       settingsFingerprint,
       configFingerprint,
+      background,
     );
-    return updateWorldBookEntriesVectorStateIfCurrent(userId, currentAfterDelete, "error", null, error).length;
+    const message = error instanceof Error ? error.message : String(error);
+    return updateWorldBookEntriesVectorStateIfCurrent(userId, currentAfterDelete, "error", null, message, {
+      policy: getWorldBookVectorFailure(error),
+      background,
+    }).length;
   });
 }
 
@@ -3325,7 +3665,7 @@ export async function syncWorldBookEntryEmbedding(userId: string, entry: WorldBo
   }
 
   const cfg = await getEmbeddingConfig(userId);
-  const configFingerprint = getWorldBookVectorWriteFingerprint(cfg);
+  const configFingerprint = getWorldBookReindexConfigFingerprint(userId, cfg);
   const worldBookSettings = loadWorldBookVectorSettings(userId, {
     retrievalTopK: cfg.retrieval_top_k,
   });
@@ -3340,7 +3680,7 @@ export async function syncWorldBookEntryEmbedding(userId: string, entry: WorldBo
   try {
     const now = Math.floor(Date.now() / 1000);
     const vectors = await cachedEmbedTexts(userId, chunks.map((chunk) => chunk.searchText));
-    const [stableEntry] = await filterCurrentWorldBookEntriesForWrite(userId, [entry], settingsFingerprint, configFingerprint);
+    const [stableEntry] = filterCurrentWorldBookEntriesForWrite(userId, [entry], settingsFingerprint, configFingerprint);
     if (!stableEntry) {
       console.info("[embeddings] Skipping stale world-book vector write for entry=%s", entry.id.slice(0, 8));
       return;
@@ -3359,8 +3699,7 @@ export async function syncWorldBookEntryEmbedding(userId: string, entry: WorldBo
     }
     await scheduleStoreOptimize("world_book");
   } catch (err) {
-    const message = err instanceof Error ? err.message : "Vector indexing failed";
-    await markWorldBookEntriesVectorErrorIfCurrent(userId, [entry], message, settingsFingerprint, configFingerprint);
+    await markWorldBookEntriesVectorErrorIfCurrent(userId, [entry], err, settingsFingerprint, configFingerprint);
     throw err;
   }
 }
@@ -3373,14 +3712,15 @@ export async function reindexWorldBookEntries(
     force?: boolean;
     optimizeAfter?: boolean;
     rebuildVectorIndex?: boolean;
+    background?: boolean;
     onProgress?: (progress: WorldBookReindexProgress) => void;
   }
 ) : Promise<WorldBookReindexResult> {
-  const batchSize = Math.max(1, Math.min(options?.batchSize ?? 50, 200));
   const force = options?.force ?? false;
   const optimizeAfter = options?.optimizeAfter ?? true;
   const rebuildVectorIndex = options?.rebuildVectorIndex ?? optimizeAfter;
-  const progress: WorldBookReindexProgress = {
+  const background = options?.background ?? false;
+  const progress: WorldBookReindexResult = {
     total: entries.length,
     current: 0,
     eligible: 0,
@@ -3389,6 +3729,7 @@ export async function reindexWorldBookEntries(
     skipped_not_enabled: 0,
     skipped_disabled_or_empty: 0,
     failed: 0,
+    deferred: 0,
   };
   const emitProgress = () => {
     if (!options?.onProgress) return;
@@ -3441,7 +3782,14 @@ export async function reindexWorldBookEntries(
   }
 
   const cfg = await getEmbeddingConfig(userId);
-  const configFingerprint = getWorldBookVectorWriteFingerprint(cfg);
+  const batchSize = Math.max(1, Math.min(options?.batchSize ?? (background ? cfg.batch_size : 50), 200));
+  const configFingerprint = getWorldBookReindexConfigFingerprint(userId, cfg);
+  if (background && (!cfg.enabled || !cfg.vectorize_world_books)) {
+    progress.deferred += toIndex.length;
+    progress.current += toIndex.length;
+    emitProgress();
+    return progress;
+  }
   if (!cfg.enabled || !cfg.vectorize_world_books) {
     for (const entry of toIndex) {
       await deleteWorldBookEntryEmbeddings(userId, entry.id);
@@ -3474,13 +3822,35 @@ export async function reindexWorldBookEntries(
     emitProgress();
   }
 
-  const processGroupBatch = async (
-    groups: Array<{ entry: WorldBookEntry; chunks: Array<{ chunkIndex: number; content: string; searchText: string; chunkCount: number }> }>,
-  ): Promise<void> => {
-    if (groups.length === 0) return;
-    const payloads = groups.flatMap((group) => group.chunks.map((chunk) => ({ entry: group.entry, chunk })));
+  const filterCurrent = (entries: WorldBookEntry[]) =>
+    filterCurrentWorldBookEntriesForWrite(userId, entries, settingsFingerprint, configFingerprint, background);
+  const commitDependencies: WorldBookVectorCommitDependencies | undefined = background ? {
+    ...defaultWorldBookVectorCommitDependencies,
+    filterCurrent: (...args) => filterCurrentWorldBookEntriesForWrite(...args, true),
+  } : undefined;
+
+  const processGroupBatch = async (candidates: typeof entryGroups): Promise<void> => {
+    let groups = candidates;
     try {
-      const vectors = await cachedEmbedTexts(userId, payloads.map((payload) => payload.chunk.searchText));
+      if (background) {
+        const currentIds = new Set(filterCurrent(candidates.map((group) => group.entry)).map((entry) => entry.id));
+        groups = candidates.filter((group) => currentIds.has(group.entry.id));
+        progress.deferred += candidates.length - groups.length;
+      }
+      if (groups.length === 0) return;
+      const groupEntries = groups.map((group) => group.entry);
+      const beforeRequest = background ? () => {
+        // The input may change while waiting for a lease. The next sweep can
+        // rebuild the batch from current rows and leave blocked entries out.
+        if (filterCurrent(groupEntries).length !== groupEntries.length) {
+          throw new WorldBookReindexDeferredError();
+        }
+      } : undefined;
+      const vectors = await cachedEmbedTexts(
+        userId,
+        groups.flatMap((group) => group.chunks.map((chunk) => chunk.searchText)),
+        { beforeRequest },
+      );
       const now = Math.floor(Date.now() / 1000);
       const vectorSlices = new Map<string, number[][]>();
       let offset = 0;
@@ -3490,18 +3860,12 @@ export async function reindexWorldBookEntries(
         offset += group.chunks.length;
       }
 
-      const stableEntries = await filterCurrentWorldBookEntriesForWrite(
-        userId,
-        groups.map((group) => group.entry),
-        settingsFingerprint,
-        configFingerprint,
-      );
+      const stableEntries = filterCurrent(groupEntries);
       const stableIds = new Set(stableEntries.map((entry) => entry.id));
       const stableGroups = groups.filter((group) => stableIds.has(group.entry.id));
       if (stableGroups.length === 0) {
         console.info("[embeddings] Skipping stale world-book reindex batch of %d entr%s", groups.length, groups.length === 1 ? "y" : "ies");
-        progress.current += groups.length;
-        emitProgress();
+        progress.deferred += groups.length;
         return;
       }
       if (stableGroups.length !== groups.length) {
@@ -3528,6 +3892,7 @@ export async function reindexWorldBookEntries(
         settingsFingerprint,
         configFingerprint,
         now,
+        commitDependencies,
       );
       if (commit.staleIds.length > 0) {
         console.info(
@@ -3537,20 +3902,26 @@ export async function reindexWorldBookEntries(
         );
       }
       progress.indexed += commit.indexedIds.length;
-      progress.current += groups.length;
-      emitProgress();
+      progress.deferred += groups.length - commit.indexedIds.length;
     } catch (err) {
+      if (background && (err instanceof WorldBookReindexDeferredError || isEmbeddingAbortError(err))) {
+        progress.deferred += groups.length;
+        return;
+      }
       const error = err instanceof Error ? err : new Error(String(err));
       console.warn("[embeddings] Batch embedding failed:", error);
       const failed = await markWorldBookEntriesVectorErrorIfCurrent(
         userId,
         groups.map((group) => group.entry),
-        error.message,
+        error,
         settingsFingerprint,
         configFingerprint,
+        background,
       );
       progress.failed += failed;
-      progress.current += groups.length;
+      progress.deferred += groups.length - failed;
+    } finally {
+      progress.current += candidates.length;
       emitProgress();
     }
   };
@@ -3565,13 +3936,19 @@ export async function reindexWorldBookEntries(
   if (optimizeAfter) {
     try {
       const store = await getActiveVectorStore();
-      if (rebuildVectorIndex) getTableState(WORLD_BOOK_EMBEDDINGS_TABLE).vectorIndexReady = false;
+      if (store.id === "lancedb" && rebuildVectorIndex) {
+        getTableState(WORLD_BOOK_EMBEDDINGS_TABLE).vectorIndexReady = false;
+      }
       await store.optimize(["embeddings_world_books"]);
     } catch (err) {
       console.warn("[embeddings] Post-reindex optimize failed:", err);
     }
-  } else {
-    await scheduleStoreOptimize("world_book");
+  } else if (progress.indexed + progress.failed + progress.removed > 0) {
+    try {
+      await scheduleStoreOptimize("world_book");
+    } catch (err) {
+      console.warn("[embeddings] Post-reindex maintenance scheduling failed:", err);
+    }
   }
 
   return progress;
@@ -3953,6 +4330,11 @@ export async function invalidateAllVectors(userId: string): Promise<void> {
   await settingsSvc.putSettingAsync(userId, WORLD_BOOK_VECTOR_VERSION_KEY, WORLD_BOOK_VECTOR_VERSION);
   worldBookVectorVersionChecked.add(getWorldBookVectorVersionCacheKey(userId));
 
+  resetLanceDbIndexState();
+}
+
+function resetLanceDbIndexState(): void {
+  if (getResolvedVectorStoreConfig().provider !== "lancedb") return;
   for (const tableName of [EMBEDDINGS_TABLE, WORLD_BOOK_EMBEDDINGS_TABLE]) {
     const state = getTableState(tableName);
     state.vectorIndexReady = false;
@@ -4006,15 +4388,7 @@ function markAllVectorStateStaleAfterReset(): void {
     console.warn("[embeddings] Failed to mark vector state stale after reset:", err);
   }
 
-  for (const tableName of [EMBEDDINGS_TABLE, WORLD_BOOK_EMBEDDINGS_TABLE]) {
-    const state = getTableState(tableName);
-    state.vectorIndexReady = false;
-    state.scalarIndexReady = false;
-    state.ftsIndexReady = false;
-    state.lastIndexRebuildAt = 0;
-    state.unindexedRowEstimate = 0;
-  }
-  stopIndexHealthMonitor();
+  resetLanceDbIndexState();
 }
 
 /**
@@ -4953,4 +5327,22 @@ export function mapDatabankSearchHits(
   }
 
   return results;
+}
+
+/**
+ * Endpoint the active embedding chain will contact first. Used by the
+ * inference scheduler to pick the resource for work that is dispatched to a
+ * worker or subprocess, where the request itself is not visible to the host.
+ */
+export function resolvePrimaryEmbeddingEndpoint(userId: string): string | null {
+  try {
+    const ctx = resolveEmbeddingUserContext(userId);
+    const cfg = readRawEmbeddingConfig(ctx.userId);
+    const chain = selectFallbackChain(cfg);
+    const profile = chain[0];
+    const endpoint = profile ? profile.api_url || cfg.api_url : cfg.api_url;
+    return endpoint || null;
+  } catch {
+    return null;
+  }
 }

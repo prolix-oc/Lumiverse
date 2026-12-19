@@ -35,6 +35,14 @@ const PALETTE_CACHE_KEY = '__lumiverse_palette_cache'
 const PALETTE_CACHE_VERSION = 3
 const PALETTE_CACHE_MAX = 60
 
+function trimPaletteCache(): void {
+  while (paletteCache.size > PALETTE_CACHE_MAX) {
+    const oldest = paletteCache.keys().next().value
+    if (oldest === undefined) break
+    paletteCache.delete(oldest)
+  }
+}
+
 try {
   const stored = JSON.parse(localStorage.getItem(PALETTE_CACHE_KEY) || '')
   if (stored?.v === PALETTE_CACHE_VERSION && Array.isArray(stored.entries)) {
@@ -43,6 +51,7 @@ try {
         paletteCache.set(key, palette as ImagePalette)
       }
     }
+    trimPaletteCache()
   }
 } catch { /* no usable cache — first run or private mode */ }
 
@@ -52,11 +61,6 @@ function schedulePalettePersist(): void {
   palettePersistTimer = window.setTimeout(() => {
     palettePersistTimer = null
     try {
-      while (paletteCache.size > PALETTE_CACHE_MAX) {
-        const oldest = paletteCache.keys().next().value
-        if (oldest === undefined) break
-        paletteCache.delete(oldest)
-      }
       localStorage.setItem(
         PALETTE_CACHE_KEY,
         JSON.stringify({ v: PALETTE_CACHE_VERSION, entries: [...paletteCache.entries()] }),
@@ -76,7 +80,9 @@ function getCachedPalette(key: string): ImagePalette | undefined {
 }
 
 function setCachedPalette(key: string, palette: ImagePalette): void {
+  paletteCache.delete(key)
   paletteCache.set(key, palette)
+  trimPaletteCache()
   schedulePalettePersist()
 }
 

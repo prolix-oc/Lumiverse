@@ -1,6 +1,5 @@
-import { configureLanceDbNativeOverride } from "../lancedb-preflight";
 import { initIdentity } from "../crypto/init";
-import { initDatabase } from "../db/connection";
+import { closeDatabase, initDatabase } from "../db/connection";
 import { createChatChunkVectorizationBatchTimeoutError } from "./chat-chunk-vectorization-timeouts";
 import {
   processChatChunkVectorizationBatch,
@@ -28,7 +27,6 @@ function send(message: SubprocessToHostMessage): void {
 function ensureInitialized(): Promise<void> {
   if (!initialized) {
     initialized = (async () => {
-      await configureLanceDbNativeOverride();
       await initIdentity();
       initDatabase();
     })();
@@ -99,6 +97,7 @@ if (typeof process.send !== "function") {
 process.on("message", (message) => {
   handleMessage(message as HostToSubprocessMessage);
 });
+process.once("disconnect", () => { closeDatabase(); process.exit(0); });
 
 void ensureInitialized().then(
   () => send({ type: "ready" }),

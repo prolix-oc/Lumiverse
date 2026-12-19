@@ -1,7 +1,8 @@
 /**
  * LanceDB vector store provider.
  *
- * This is the ONLY module that imports `@lancedb/lancedb`. It contains all of the
+ * Native bindings are loaded on demand through `loadLanceDb`. Shared imports
+ * of this module never load or prepare the native engine. It contains the
  * LanceDB infrastructure that historically lived inline in
  * `embeddings.service.ts` — connection singleton, write lock + cross-process
  * Termux lock, read/maintenance gate, table-handle cache, schema-drift &
@@ -18,7 +19,9 @@
  * dependency: embeddings.service → lancedb.ts). Embedding *generation* stays in
  * embeddings.service.ts.
  */
-import { connect, Index, type Connection, type Table } from "@lancedb/lancedb";
+import type { Connection, Table } from "@lancedb/lancedb";
+import { loadLanceDb } from "../../../lancedb-preflight";
+import { getResolvedVectorStoreConfig } from "../../vector-store-config.service";
 
 export type { Table } from "@lancedb/lancedb";
 import { dirname, join } from "path";
@@ -526,10 +529,11 @@ function raceMaintenanceGate(gate: Promise<void>, signal?: AbortSignal): Promise
   });
 }
 
-async function waitForReadsToDrain(timeoutMs?: number): Promise<void> {
+async function waitForReadsToDrain(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
   if (_activeReadCount === 0) return;
   const startedAt = Date.now();
   while (_activeReadCount > 0) {
+    signal?.throwIfAborted();
     if (timeoutMs !== undefined && Date.now() - startedAt >= timeoutMs) {
       console.warn(
         `[embeddings] Compaction proceeding with ${_activeReadCount} read(s) still in flight (drain wait timed out after ${timeoutMs}ms)`,
@@ -569,24 +573,28 @@ async function withMaintenanceExclusive<T>(fn: () => Promise<T>, drainAllReads =
  * The child separately takes the existing cross-process write lock, which also
  * serializes it with any write that was already underway when this gate closed.
  */
-export async function pauseLanceDbForExternalMaintenance(): Promise<() => void> {
+export async function pauseLanceDbForExternalMaintenance(signal?: AbortSignal): Promise<() => void> {
   // Do not overwrite an active in-process gate. This is normally unreachable
   // because the supervisor serializes jobs, but waiting here keeps the helper
   // safe if a manual optimize is already finishing.
-  await awaitMaintenanceGate();
+  await awaitMaintenanceGate(signal);
+  signal?.throwIfAborted();
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   _maintenanceGate = gate;
-  await waitForReadsToDrain();
-
   let released = false;
-  return () => {
+  const releaseGate = () => {
     if (released) return;
     released = true;
     if (_maintenanceGate === gate) _maintenanceGate = null;
     release();
   };
+  try {
+    await waitForReadsToDrain(undefined, signal);
+    signal?.throwIfAborted();
+    return releaseGate;
+  } catch (error) { releaseGate(); throw error; }
 }
 
 /**
@@ -785,7 +793,9 @@ function resetInMemoryVectorStoreState(): void {
  */
 export function refreshLanceDbAfterExternalMaintenance(): void {
   resetInMemoryVectorStoreState();
-  startIndexHealthMonitor(EMBEDDINGS_TABLE);
+  if (getResolvedVectorStoreConfig().provider === "lancedb") {
+    startIndexHealthMonitor(EMBEDDINGS_TABLE);
+  }
 }
 
 export function resetSqliteVectorizationState(): void {
@@ -957,8 +967,11 @@ async function getConnection(): Promise<Connection> {
   logLanceDbPathDiagnostics();
   cleanupBrokenTermuxLanceDbMirror();
   if (!connPromise) {
-    connPromise = connect(LANCEDB_URI, {
+    connPromise = loadLanceDb().then(({ connect }) => connect(LANCEDB_URI, {
       readConsistencyInterval: READ_CONSISTENCY_INTERVAL_SECONDS,
+    })).catch((err) => {
+      connPromise = null;
+      throw err;
     });
   }
 
@@ -1146,9 +1159,10 @@ function getVectorIndexPartitions(rowCount: number): number | null {
   ));
 }
 
-function getVectorIndexConfig(rowCount: number): any | null {
+async function getVectorIndexConfig(rowCount: number): Promise<any | null> {
   const numPartitions = getVectorIndexPartitions(rowCount);
   if (numPartitions === null) return null;
+  const { Index } = await loadLanceDb();
 
   if (rowCount < MIN_ROWS_FOR_PQ_VECTOR_INDEX) {
     return Index.ivfFlat({
@@ -1187,7 +1201,7 @@ export async function ensureVectorIndex(tableName: string, table: Table): Promis
     }
 
     const rowCount = await activeTable.countRows();
-    const indexConfig = getVectorIndexConfig(rowCount);
+    const indexConfig = await getVectorIndexConfig(rowCount);
     if (indexConfig === null) {
       // Brute-force search is fast enough for small tables and avoids
       // KMeans warnings about empty clusters when rows < num_partitions * 256.
@@ -1240,30 +1254,13 @@ function expectedScalarIndexNames(tableName: string): string[] {
   return names;
 }
 
-async function probeIndexesWithRefresh(
-  tableName: string,
+async function probeAllIndexes(
   table: Table,
   indexNames: string[],
 ): Promise<Map<string, IndexProbe>> {
-  const run = async (handle: Table) => new Map(
-    await Promise.all(indexNames.map(async (name) => [name, await probeIndex(handle, name)] as const)),
+  return new Map(
+    await Promise.all(indexNames.map(async (name) => [name, await probeIndex(table, name)] as const)),
   );
-
-  let activeTable = table;
-  let probes = await run(activeTable);
-  if (Array.from(probes.values()).every((probe) => probe.status === "present")) {
-    return probes;
-  }
-
-  // A cached handle can legitimately be behind another process. Retry every
-  // suspect result against a newly opened handle before deciding to rebuild.
-  invalidateTableHandle(tableName);
-  const refreshed = await getTableIfExists(tableName);
-  if (refreshed) {
-    activeTable = refreshed;
-    probes = await run(activeTable);
-  }
-  return probes;
 }
 
 /**
@@ -1314,6 +1311,7 @@ export async function ensureScalarIndexes(tableName: string, table: Table, force
   await create("owner_id");
   await create("source_id");
   if (tableName !== WORLD_BOOK_EMBEDDINGS_TABLE) {
+    const { Index } = await loadLanceDb();
     await create("source_type", Index.bitmap());
   }
   state.scalarIndexReady = !failed;
@@ -1350,6 +1348,7 @@ export async function ensureFtsIndex(tableName: string, table: Table, force = fa
   try {
     await withRetryableLanceWriteConflictRetry(`${tableName}: create FTS index`, tableName, async () => {
       activeTable = await reopenTableForWrite(tableName);
+      const { Index } = await loadLanceDb();
       await activeTable.createIndex("content", { config: Index.fts(), replace: true });
     });
     rebuilt = true;
@@ -1376,6 +1375,10 @@ function startIndexHealthMonitor(tableName = EMBEDDINGS_TABLE): void {
   if (state.indexHealthTimer) return;
   state.indexHealthTimer = setInterval(async () => {
     try {
+      if (getResolvedVectorStoreConfig().provider !== "lancedb") {
+        resetInMemoryVectorStoreState();
+        return;
+      }
       const table = await getTableIfExists(tableName);
       if (table) await checkAndRebuildIndexes(tableName, table);
     } catch (err) {
@@ -1407,15 +1410,35 @@ async function checkAndRebuildIndexes(tableName: string, table: Table): Promise<
   if (now - state.lastIndexRebuildAt < INDEX_REBUILD_COOLDOWN_MS) return;
 
   try {
-    const rowCount = await table.countRows();
     const scalarIndexNames = expectedScalarIndexNames(tableName);
-    const expectsVectorIndex = getVectorIndexConfig(rowCount) !== null;
+    const initial = await raceWithSignal(async () => {
+      const rowCount = await table.countRows();
+      const expectsVectorIndex = getVectorIndexPartitions(rowCount) !== null;
+      const expectedIndexNames = [
+        ...scalarIndexNames,
+        "content_idx",
+        ...(expectsVectorIndex ? ["vector_idx"] : []),
+      ];
+      const probes = await probeAllIndexes(table, expectedIndexNames);
+      return { rowCount, probes };
+    }, undefined);
+    const rowCount = initial.rowCount;
+    const expectsVectorIndex = getVectorIndexPartitions(rowCount) !== null;
     const expectedIndexNames = [
       ...scalarIndexNames,
       "content_idx",
       ...(expectsVectorIndex ? ["vector_idx"] : []),
     ];
-    const probes = await probeIndexesWithRefresh(tableName, table, expectedIndexNames);
+    let probes = initial.probes;
+    if (Array.from(probes.values()).some((probe) => probe.status !== "present")) {
+      // A cached handle can legitimately be behind another process. Retry every
+      // suspect result against a newly opened handle before deciding to rebuild.
+      invalidateTableHandle(tableName);
+      const refreshed = await getTableIfExists(tableName);
+      if (refreshed) {
+        probes = await raceWithSignal(() => probeAllIndexes(refreshed, expectedIndexNames), undefined);
+      }
+    }
     const scalarNeedsRepair = scalarIndexNames.some((name) => probes.get(name)?.status !== "present");
     const ftsNeedsRepair = probes.get("content_idx")?.status !== "present";
     const vectorProbe = expectsVectorIndex ? probes.get("vector_idx") : undefined;
@@ -1532,7 +1555,7 @@ export async function runStartupVectorMaintenance(): Promise<void> {
 
           if (needsMigration) {
             const rowCount = await activeTable.countRows();
-            const indexConfig = getVectorIndexConfig(rowCount);
+            const indexConfig = await getVectorIndexConfig(rowCount);
             if (indexConfig !== null) {
               console.info(`[embeddings] Migrating vector index for ${tableName} from HNSW_PQ → IVF (${rowCount} rows)...`);
               try {
@@ -1650,21 +1673,24 @@ async function readTableHealth(tableName: string): Promise<SingleTableHealth> {
     };
   }
 
-  const rowCount = await table.countRows();
+  const rowCount = await raceWithSignal(() => table.countRows(), undefined);
   let indices: any[];
   try {
-    indices = await table.listIndices();
+    indices = await raceWithSignal(() => table.listIndices(), undefined);
   } catch {
     try {
       await withWriteLock(async () => {
         const t = await getTableIfExists(tableName, true);
-        if (t) {
+        if (!t) return;
+        await withMaintenanceExclusive(async () => {
           const repaired = await ensureScalarIndexes(tableName, t, true);
           await ensureFtsIndex(tableName, repaired, true);
-        }
+        });
       });
       const refreshedTable = await getTableIfExists(tableName);
-      indices = refreshedTable ? await refreshedTable.listIndices() : [];
+      indices = refreshedTable
+        ? await raceWithSignal(() => refreshedTable.listIndices(), undefined)
+        : [];
     } catch {
       indices = [];
     }
@@ -1752,6 +1778,10 @@ export function scheduleOptimize(reason: "general" | "chat_chunk" | "world_book"
     optimizeTimer = null;
     optimizeQueuedAt = null;
     try {
+      if (getResolvedVectorStoreConfig().provider !== "lancedb") {
+        resetInMemoryVectorStoreState();
+        return;
+      }
       const includeWorldBooks = optimizeWorldBooksQueued;
       optimizeWorldBooksQueued = false;
       await optimizeTable(includeWorldBooks ? undefined : [EMBEDDINGS_TABLE]);
@@ -1874,12 +1904,15 @@ async function migrateWorldBookRowsToDedicatedTable(): Promise<{ migratedRows: n
   }
 
   try {
-    const legacyRows = await runtimeTable
-      .query()
-      .where(`source_type = 'world_book_entry'`)
-      .select(["id"])
-      .limit(1)
-      .toArray();
+    const legacyRows = await raceWithSignal(
+      () => runtimeTable
+        .query()
+        .where(`source_type = 'world_book_entry'`)
+        .select(["id"])
+        .limit(1)
+        .toArray(),
+      undefined,
+    );
     if (legacyRows.length === 0) {
       return { migratedRows: 0, legacyRowsFound: false };
     }
@@ -1908,12 +1941,15 @@ export async function getWorldBookTableForRead(): Promise<Table | null> {
   const legacyTable = await getTableIfExists(EMBEDDINGS_TABLE);
   if (!legacyTable) return null;
   try {
-    const legacyRows = await legacyTable
-      .query()
-      .where(`source_type = 'world_book_entry'`)
-      .select(["id"])
-      .limit(1)
-      .toArray();
+    const legacyRows = await raceWithSignal(
+      () => legacyTable
+        .query()
+        .where(`source_type = 'world_book_entry'`)
+        .select(["id"])
+        .limit(1)
+        .toArray(),
+      undefined,
+    );
     return legacyRows.length > 0 ? legacyTable : null;
   } catch {
     return null;
@@ -2054,8 +2090,7 @@ export class LanceDbStore implements VectorStore {
   readonly id: VectorStoreProviderId = "lancedb";
   readonly capabilities: ProviderCapabilities = LANCEDB_CAPABILITIES;
 
-  /** Open the connection. Idempotent. Native preflight is handled separately
-   *  (index.ts / lancedb-preflight) before any application code imports. */
+  /** Open the connection, running native preflight on first use. Idempotent. */
   async init(): Promise<void> {
     await getConnection();
   }
@@ -2071,7 +2106,7 @@ export class LanceDbStore implements VectorStore {
     const table = await getTableIfExists(tableName);
     if (!table) return null;
     try {
-      const rows = await table.query().select(["vector"]).limit(1).toArray();
+      const rows = await raceWithSignal(() => table.query().select(["vector"]).limit(1).toArray(), undefined);
       if ((rows as any[]).length === 0) return null;
       const vec = coerceLanceVector((rows as any[])[0].vector);
       return vec.length > 0 ? vec.length : null;
@@ -2088,12 +2123,15 @@ export class LanceDbStore implements VectorStore {
     const tableName = collectionToTable(collection);
     const table = await getTableIfExists(tableName);
     if (!table) return [];
-    const rows = await table
-      .query()
-      .where(translateFilter(filter))
-      .select(["id", "user_id", "source_type", "source_id", "owner_id", "chunk_index", "content", "vector", "metadata_json", "updated_at"])
-      .limit(limit)
-      .toArray();
+    const rows = await raceWithSignal(
+      () => table
+        .query()
+        .where(translateFilter(filter))
+        .select(["id", "user_id", "source_type", "source_id", "owner_id", "chunk_index", "content", "vector", "metadata_json", "updated_at"])
+        .limit(limit)
+        .toArray(),
+      undefined,
+    );
 
     return (rows as any[]).map((row) => ({
       id: String(row.id),
@@ -2229,8 +2267,11 @@ export class LanceDbStore implements VectorStore {
     const tableName = collectionToTable(collection);
     const table = await getTableIfExists(tableName);
     if (!table) return 0;
-    if (!filter) return table.countRows();
-    const rows = await table.query().where(translateFilter(filter)).select(["id"]).toArray();
+    if (!filter) return await raceWithSignal(() => table.countRows(), undefined);
+    const rows = await raceWithSignal(
+      () => table.query().where(translateFilter(filter)).select(["id"]).toArray(),
+      undefined,
+    );
     return (rows as any[]).length;
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "lumiverse-stream-deck",
-  "version": "0.1.0-12",
+  "version": "0.1.0-13",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,13 +8,13 @@
     "validate": "streamdeck validate com.lumiverse.streamdeck.sdPlugin"
   },
   "dependencies": {
-    "@elgato/streamdeck": "^2.0.0"
+    "@elgato/streamdeck": "^3.0.8"
   },
   "devDependencies": {
-    "@elgato/cli": "^1.5.0",
+    "@elgato/cli": "^1.10.7",
     "@types/node": "^22.0.0",
     "esbuild": "^0.25.0",
-    "sharp": "^0.34.0",
+    "sharp": "^0.35.5",
     "typescript": "^5.7.0"
   }
 }

@@ -16,6 +16,8 @@ The fastest way to populate your character library is by importing existing char
 | **JSON Card** | `.json` | Raw character data (CCSv1, v2, or v3 format) |
 | **CHARX Bundle** | `.charx` | A ZIP archive containing the card JSON, avatar, expressions, and other assets |
 
+CHARX bundles can be up to 2 GiB, including JPEG cards with an embedded ZIP. The selected contents can also total up to 2 GiB after extraction, with limits of 50 MiB per image and 32 MiB per metadata entry.
+
 All three Character Card Specification versions (v1, v2, v3) are auto-detected and converted.
 
 ---
@@ -25,9 +27,19 @@ All three Character Card Specification versions (v1, v2, v3) are auto-detected a
 1. Open the **Character Browser** panel
 2. Click the **Import** button
 3. Select your file(s) or drag them into the drop zone
-4. The character appears in your library immediately
+4. New characters appear in your library. If a single file matches an existing character, review the update options first.
 
 For PNG cards, the image itself becomes the character's avatar.
+
+## Update an Existing Character
+
+When importing a single local card, Lumiverse looks for existing characters with the same source filename or name, prioritizing matching creators. Choose the intended character in the update dialog, or use **Import as New** to create a separate copy.
+
+Review the field differences and choose what to apply. You can replace the main greeting, move the old main greeting into alternates, append only new greetings, or pick individual greetings to keep. Tags, avatar, portable extensions, world books, regex scripts, and CHARX assets have separate controls. Existing local assets and settings are kept unless you choose to update them.
+
+Greeting names from Greeting Tools metadata travel with newly added or replaced greetings. For greetings you keep, **Greeting Names** lets you keep local names, add names only where missing, or update matching names. Matching uses greeting text with surrounding whitespace ignored and prefers the same slot when text repeats. Existing local notes and IDs are preserved; an incoming card without a name does not clear your custom name. A main greeting moved into alternates keeps its local name.
+
+The character editor's **Update from Card** action opens the same dialog for that character. This supports JSON, PNG, CHARX, and JPEG cards containing an embedded ZIP bundle. Bulk and URL imports retain their existing import behavior.
 
 ---
 
@@ -62,6 +74,14 @@ Need to import many characters at once? Use bulk import:
 ### Skip Duplicates
 
 Enable **Skip Duplicates** during bulk import to avoid creating copies of characters you already have. Characters are matched by exact name.
+
+---
+
+## Embedded Images
+
+In the character editor's **Gallery** tab, use **Embedded Images → Import All** to save images from the character's fields, greetings, creator notes, and extension data to its local gallery. This includes Markdown images, HTML images, CSS backgrounds, and direct image links.
+
+Successfully imported image URLs are replaced with portable `gallery://` references that load the local images. Creator notes use the same process, so their imported images no longer depend on the original host. Images that cannot be downloaded keep their original URLs and can be retried.
 
 ---
 

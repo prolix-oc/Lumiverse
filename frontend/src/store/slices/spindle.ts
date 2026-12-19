@@ -3,13 +3,15 @@ import type { AppStore, SpindleSlice, PendingPermissionRequest, PendingTextEdito
 import type { ExtensionInfo } from 'lumiverse-spindle-types'
 import { wsClient } from '@/ws/client'
 import { spindleApi } from '@/api/spindle'
-import { loadFrontendExtension, unloadFrontendExtension } from '@/lib/spindle/loader'
+import { loadFrontendExtension, unloadFrontendExtension } from '@/lib/spindle/lazy-loader'
 import { scheduleLowPriorityTask } from '@/lib/low-priority-task'
 import { yieldToBrowser } from '@/lib/spindle/browser-scheduler'
 import { compareFrontendHydrationPriority } from '@/lib/spindle/frontend-startup-priority'
 import { shareExtensionLoad } from '@/lib/spindle/extension-load-flight'
 import { reconcileMessageTagRuntimeCapabilities } from '@/lib/spindle/message-tag-runtime-readiness'
 import { systemAudioConsent } from '@/lib/spindle/system-audio-consent'
+import { reconcileInstalledExtensionDrawerTabs } from '../extension-drawer-reconciliation'
+import { readAccountEpoch } from '@/lib/shared-read'
 
 const MUTED_THEMES_KEY = 'lumiverse:mutedExtensionThemes'
 const FRONTEND_HYDRATION_CONCURRENCY = 4
@@ -29,12 +31,14 @@ function sleep(ms: number): Promise<void> {
  * Extensions panel (which only re-runs when empty). Retry the list fetch with
  * a bounded backoff so a cold-start hiccup self-heals.
  */
-async function retrySpindleList(): Promise<{ extensions: ExtensionInfo[]; isPrivileged: boolean }> {
+async function retrySpindleList(isCurrent: () => boolean): Promise<{ extensions: ExtensionInfo[]; isPrivileged: boolean } | null> {
   let delay = SPINDLE_LIST_RETRY_BASE_DELAY_MS
   for (let attempt = 1; ; attempt += 1) {
+    if (!isCurrent()) return null
     try {
       return await spindleApi.list()
     } catch (err) {
+      if (!isCurrent()) return null
       if (attempt >= SPINDLE_LIST_RETRY_ATTEMPTS) throw err
       console.warn(
         `[Spindle] Extension list fetch failed (attempt ${attempt}/${SPINDLE_LIST_RETRY_ATTEMPTS}), retrying:`,
@@ -66,6 +70,7 @@ function saveMutedThemes(muted: Record<string, boolean>) {
 
 export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
   extensions: [],
+  extensionsLoaded: false,
   extensionUpdates: [],
   extensionThemeOverrides: {},
   mutedExtensionThemes: loadMutedThemes(),
@@ -86,20 +91,28 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
 
   loadExtensions: () => shareExtensionLoad(async () => {
     const userId = (get() as AppStore).user?.id ?? null
+    const epoch = readAccountEpoch()
+    const isCurrent = () => epoch === readAccountEpoch()
+      && ((get() as AppStore).user?.id ?? null) === userId
+    set({ extensionsLoaded: false })
     try {
       // Retry the one-shot list fetch so a transient cold-start failure does
       // not leave the store empty (and the extension unloaded until the user
       // happens to open the Extensions panel, which only re-runs when empty).
-      const { extensions, isPrivileged } = await retrySpindleList()
+      const result = await retrySpindleList(isCurrent)
+      if (!result || !isCurrent()) return
+      const { extensions, isPrivileged } = result
       for (const extension of extensions) {
         if (!extension.granted_permissions.includes('system_audio')) systemAudioConsent.clear(userId, extension.id)
       }
       reconcileMessageTagRuntimeCapabilities(extensions)
-      set({ extensions, spindlePrivileged: isPrivileged })
+      set({ extensions, extensionsLoaded: true, spindlePrivileged: isPrivileged })
+      reconcileInstalledExtensionDrawerTabs(get() as AppStore)
 
       await new Promise<void>((resolveHydration) => {
         scheduleLowPriorityTask(async () => {
           const hydrateExtension = async (ext: typeof extensions[number]) => {
+            if (!isCurrent()) return
             const status = get().extensionOperationStatus
             const updateReloadPending =
               status?.extensionId === ext.id &&
@@ -109,6 +122,7 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
 
             if (ext.enabled && ext.has_frontend) {
               const manifest = await spindleApi.getManifest(ext.id)
+              if (!isCurrent()) return
               await loadFrontendExtension(ext.id, manifest)
             } else {
               await unloadFrontendExtension(ext.id)
@@ -129,6 +143,7 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
               await Promise.allSettled(
                 Array.from({ length: workerCount }, async () => {
                   while (true) {
+                    if (!isCurrent()) return
                     const ext = hydrationQueue[nextIndex++]
                     if (!ext) return
 
@@ -145,6 +160,7 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
             }
 
             for (const ext of cleanupQueue) {
+              if (!isCurrent()) return
               try {
                 await hydrateExtension(ext)
               } catch (err) {
@@ -201,9 +217,12 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
   removeExtension: async (id: string) => {
     const userId = (get() as AppStore).user?.id ?? null
     await spindleApi.remove(id)
+    if (((get() as AppStore).user?.id ?? null) !== userId) return
     systemAudioConsent.clear(userId, id)
     spindleApi.clearManifestCache(id)
+    reconcileInstalledExtensionDrawerTabs(get() as AppStore, id)
     await unloadFrontendExtension(id)
+    if (((get() as AppStore).user?.id ?? null) !== userId) return
     get().clearExtensionChatStyleModes(id)
     set((state) => {
       const { [id]: _o, ...overridesRest } = state.extensionThemeOverrides
@@ -218,11 +237,16 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
     })
   },
 
-  enableExtension: async (id: string, approvedPermissions?: string[]) => {
-    await spindleApi.enable(id, approvedPermissions)
+  enableExtension: async (id: string, approvedPermissions?: string[], acknowledgedPermissions?: string[]) => {
+    const result = await spindleApi.enable(id, approvedPermissions, acknowledgedPermissions)
     set((state) => ({
       extensions: state.extensions.map((e) =>
-        e.id === id ? { ...e, enabled: true, status: 'running' as const } : e
+        e.id === id ? {
+          ...e,
+          enabled: true,
+          status: 'running' as const,
+          ...(result.granted ? { granted_permissions: result.granted } : {}),
+        } : e
       ),
     }))
 
@@ -269,9 +293,9 @@ export const createSpindleSlice: StateCreator<SpindleSlice> = (set, get) => ({
     }))
   },
 
-  grantPermissions: async (id: string, permissions: string[]) => {
+  grantPermissions: async (id: string, permissions: string[], acknowledgedPermissions?: string[]) => {
     if (permissions.length === 0) return
-    const result = await spindleApi.setPermissions(id, { grant: permissions })
+    const result = await spindleApi.setPermissions(id, { grant: permissions, acknowledged_permissions: acknowledgedPermissions })
     set((state) => ({
       extensions: state.extensions.map((e) =>
         e.id === id ? { ...e, granted_permissions: result.granted as any } : e

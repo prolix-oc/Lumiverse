@@ -35,10 +35,25 @@ function fixture(granted = true) {
   };
   internal.hasPermission = permission => granted && permission === "cors_proxy";
   internal.postToWorker = message => { posted.push(message); };
-  return { internal, posted };
+  return { host, internal, posted };
 }
 
 describe("Spindle CORS content policy", () => {
+  test("discards an in-flight response after revocation even if permission is restored", async () => {
+    const reply = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<void>();
+    globalThis.fetch = (async () => { started.resolve(); return reply.promise; }) as unknown as typeof fetch;
+    const { host, internal, posted } = fixture();
+    const pending = internal.handleCorsRequest("revoked", "http://93.184.216.34/cards", {});
+    await started.promise;
+    host.notifyPermissionChanged("cors_proxy", false, []);
+    host.notifyPermissionChanged("cors_proxy", true, ["cors_proxy"]);
+    reply.resolve(Response.json({ characters: [] }));
+    await pending;
+    expect(posted.at(-1)).toMatchObject({ requestId: "revoked", error: expect.stringContaining("cors_proxy") });
+    expect(posted.at(-1)?.result).toBeUndefined();
+  });
+
   test("rejects JavaScript even if extension options try to disable filtering", async () => {
     globalThis.fetch = (async () => new Response("export default 1", {
       headers: { "content-type": "application/javascript" },
@@ -81,6 +96,58 @@ describe("Spindle CORS content policy", () => {
       }),
     });
   });
+
+  for (const contentType of ["application/octet-stream", "binary/octet-stream; charset=utf-8"]) {
+    test(`accepts recognized fonts and audio served as ${contentType}`, async () => {
+      const { internal, posted } = fixture();
+      const samples = [
+        { mediaType: "font", bytes: new Uint8Array([0x77, 0x4f, 0x46, 0x32]) },
+        { mediaType: "audio", bytes: new TextEncoder().encode("RIFF\0\0\0\0WAVE") },
+      ];
+      for (const { mediaType, bytes } of samples) {
+        globalThis.fetch = (async () => new Response(bytes, {
+          headers: { "content-type": contentType },
+        })) as unknown as typeof fetch;
+        await internal.handleCorsRequest(mediaType, "http://93.184.216.34/media", {
+          responseType: "arraybuffer", mediaType,
+        });
+        expect(posted.at(-1)).toEqual({
+          type: "response", requestId: mediaType, result: expect.objectContaining({
+            status: 200, body: Buffer.from(bytes).toString("base64"), encoding: "base64",
+          }),
+        });
+      }
+    });
+
+    test(`rejects invalid or mismatched media served as ${contentType}`, async () => {
+      const { internal, posted } = fixture();
+      for (const mediaType of ["font", "audio"]) {
+        for (const body of ["export default 1", "<html>error</html>", "", mediaType === "font" ? "RIFF\0\0\0\0WAVE" : "wOF2"]) {
+          globalThis.fetch = (async () => new Response(body, {
+            headers: { "content-type": contentType },
+          })) as unknown as typeof fetch;
+          await internal.handleCorsRequest(mediaType, "http://93.184.216.34/media", {
+            responseType: "arraybuffer", mediaType,
+          });
+          expect(posted.at(-1)?.error).toContain(`downloaded content does not match a known ${mediaType} format`);
+          expect(posted.at(-1)?.result).toBeUndefined();
+        }
+      }
+    });
+
+    test(`does not allow images served as ${contentType}`, async () => {
+      const { internal, posted } = fixture();
+      const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      globalThis.fetch = (async () => new Response(png, {
+        headers: { "content-type": contentType },
+      })) as unknown as typeof fetch;
+      for (const options of [{ responseType: "arraybuffer" }, { responseType: "arraybuffer", mediaType: "image" }]) {
+        await internal.handleCorsRequest("image", "http://93.184.216.34/media", options);
+        expect(posted.at(-1)?.error).toContain("transparent proxy only serves image data");
+        expect(posted.at(-1)?.result).toBeUndefined();
+      }
+    });
+  }
 
   test("denies requests without the CORS permission before network access", async () => {
     let calls = 0;

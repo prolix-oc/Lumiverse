@@ -1,0 +1,46 @@
+.form {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.field {
+  gap: 5px;
+  padding: 3px 6px 3px 10px;
+  min-width: 0;
+}
+.field:focus-within { border-color: var(--lumiverse-primary); }
+.field input { width: 0; min-height: 34px; }
+.field button { min-width: 32px; min-height: 34px; align-items: center; justify-content: center; }
+.field select {
+  max-width: 45%;
+  min-height: 34px;
+  color: var(--lumiverse-text);
+  background: var(--lumiverse-bg);
+  border: 1px solid var(--lumiverse-border);
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.85em;
+}
+.searchRow { flex: none; padding: 8px 16px; }
+.scroller { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 8px 16px; }
+.status { color: var(--lumiverse-text-muted); padding: 18px 4px; text-align: center; }
+.visuallyHidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.hit {
+  display: grid; width: 100%; gap: 4px; text-align: start;
+  padding: 10px 12px; margin-bottom: 5px; cursor: pointer; color: var(--lumiverse-text);
+  background: var(--lumiverse-fill-subtle); border: 1px solid var(--lumiverse-border); border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.hit:hover, .hit:focus-visible { background: var(--lumiverse-fill-hover); }
+.hit small { color: var(--lumiverse-text-muted); }
+.hit span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.pager { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0; }
+.pager button, .retry {
+  border: 1px solid var(--lumiverse-border); border-radius: 6px; background: var(--lumiverse-fill-subtle);
+  color: var(--lumiverse-text); min-height: 36px; padding: 5px 10px; cursor: pointer;
+}
+.pager button:disabled { opacity: 0.45; cursor: default; }
+.heading { padding: 16px 48px 6px 16px; font-size: 1.05em; }
+@media (max-width: 640px), (pointer: coarse) {
+  .field input { font-size: max(16px, calc(16px * var(--lumiverse-font-scale, 1))); }
+  .field input, .field select, .field button, .pager button { min-height: 42px; }
+}

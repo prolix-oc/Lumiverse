@@ -1,8 +1,8 @@
 .overlay {
   position: fixed;
-  inset: 0;
-  width: var(--app-scaled-viewport-width, calc(100vw / var(--lumiverse-ui-scale, 1)));
-  height: var(--app-scaled-viewport-height, calc(100vh / var(--lumiverse-ui-scale, 1)));
+  inset: 0 auto auto var(--guide-dock-left, 0px);
+  width: calc(var(--app-scaled-viewport-width, calc(100vw / var(--lumiverse-ui-scale, 1))) - var(--guide-dock-left, 0px) - var(--guide-dock-right, 0px));
+  height: calc(var(--app-scaled-viewport-height, calc(100vh / var(--lumiverse-ui-scale, 1))) - var(--guide-dock-bottom, 0px));
   z-index: 10001;
   display: flex;
   align-items: center;
@@ -11,12 +11,15 @@
 }
 
 :global([data-glass]) .overlay {
-  backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px));
+  backdrop-filter: blur(var(--lcs-glass-soft-blur, 6px)) var(--lcs-liquid-filter, );
 }
 
 .modal {
+  position: relative;
   width: clamp(340px, calc(94vw / var(--lumiverse-ui-scale, 1)), min(1200px, var(--lumiverse-content-max-width, 1200px)));
   height: clamp(400px, calc(88vh / var(--lumiverse-ui-scale, 1)), 860px);
+  max-width: 100%;
+  max-height: 100%;
   background: var(--lumiverse-bg-deep);
   border: 1px solid var(--lumiverse-border);
   border-radius: 16px;
@@ -40,6 +43,31 @@
   flex-shrink: 0;
 }
 
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.guideButton {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: var(--lumiverse-radius-md, 8px);
+  background: transparent;
+  color: var(--lumiverse-text-muted);
+  cursor: pointer;
+}
+
+.guideButton:hover,
+.guideButton:focus-visible {
+  background: var(--lumiverse-primary-015);
+  color: var(--lumiverse-text);
+}
+
 .title {
   font-size: calc(16px * var(--lumiverse-font-scale, 1));
   font-weight: 600;
@@ -55,7 +83,7 @@
 }
 
 .sidebar {
-  width: 180px;
+  width: min(180px, 28%);
   flex-shrink: 0;
   background: color-mix(in srgb, var(--lumiverse-primary) 6%, var(--lumiverse-bg-deep));
   border-right: 1px solid var(--lumiverse-border);
@@ -65,6 +93,18 @@
   gap: 2px;
   overflow-y: auto;
   overscroll-behavior-y: contain;
+}
+
+/* The modal itself is a glass pane. These two chrome columns used to paint an
+   opaque deep-surface mix over it, so they read as solid slabs inside a
+   translucent window; tint them instead and let the modal's own blur show
+   through. No second backdrop filter: they are inside the pane. */
+:global([data-glass]) .header {
+  background: color-mix(in srgb, var(--lumiverse-primary) 6%, transparent);
+}
+
+:global([data-glass]) .sidebar {
+  background: color-mix(in srgb, var(--lumiverse-primary) 7%, transparent);
 }
 
 .navBtn {
@@ -1136,17 +1176,22 @@
   cursor: default;
 }
 
-@media (max-width: 600px) {
+@media (max-width: 600px), (pointer: coarse) {
   .overlay {
-    align-items: stretch;
-    padding-top: var(--app-interactive-safe-top, env(safe-area-inset-top, 0px));
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    padding-top: calc((12px + var(--app-interactive-safe-top, env(safe-area-inset-top, 0px))) / var(--lumiverse-ui-scale, 1));
+    padding-bottom: calc((12px + max(0px, env(safe-area-inset-bottom, 0px) - var(--app-keyboard-inset-bottom, 0px))) / var(--lumiverse-ui-scale, 1));
+    padding-left: calc((12px + env(safe-area-inset-left, 0px)) / var(--lumiverse-ui-scale, 1));
+    padding-right: calc((12px + env(safe-area-inset-right, 0px)) / var(--lumiverse-ui-scale, 1));
   }
 
   .modal {
-    width: calc(100vw / var(--lumiverse-ui-scale, 1));
-    height: calc(var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - var(--app-interactive-safe-top, env(safe-area-inset-top, 0px)) - env(safe-area-inset-bottom, 0px));
-    border-radius: 0;
+    width: 100%;
+    height: min(88%, calc(860px / var(--lumiverse-ui-scale, 1)));
+    min-width: 0;
+    min-height: 0;
+    max-width: calc(1200px / var(--lumiverse-ui-scale, 1));
+    max-height: none;
+    border-radius: 16px;
   }
 
   .body {

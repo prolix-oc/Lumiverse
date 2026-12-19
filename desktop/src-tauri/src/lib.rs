@@ -1,18 +1,26 @@
 mod bundled_server;
 mod capture;
 mod data_folder;
+mod desktop_activation;
+mod desktop_surface;
 mod desktop_updates;
 mod discord_rpc;
 mod external_launch;
 mod frontend;
 mod host_environment;
+mod keybindings;
 mod linux_runtime;
 mod linux_smoke;
 mod notifications;
+mod process_tree;
 mod profile;
+#[cfg(test)]
+#[path = "../release_config.rs"]
+mod release_config;
 mod remote_instance;
 mod runner;
 mod system_audio;
+mod tls;
 #[cfg(target_os = "linux")]
 mod wayland_background_effect;
 #[cfg(any(target_os = "linux", test))]
@@ -79,7 +87,7 @@ fn macos_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<tau
     let hide_frontend = MenuItem::with_id(
         app,
         "frontend.hide",
-        "Hide Frontend",
+        "Close Window",
         true,
         Some("CmdOrCtrl+W"),
     )?;
@@ -143,20 +151,16 @@ fn handle_macos_menu_event<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     event: tauri::menu::MenuEvent,
 ) {
-    use tauri::Manager;
     match event.id().as_ref() {
         "frontend.reload" => {
-            if let Some(window) = app.get_webview_window("frontend") {
-                let _ = frontend::set_frontend_task_switcher_visible(app, &window, true);
-                let _ = app.show();
-                let _ = window.show();
-                let _ = window.set_focus();
-                frontend::emit_frontend_presence(app, &window);
-                let _ = window.reload();
+            if let Err(error) = frontend::reload_frontend_window(app) {
+                eprintln!("[desktop-window] could not reload the frontend: {error}");
             }
         }
         "frontend.hide" => {
-            frontend::hide_frontend_window(app);
+            if !frontend::close_focused_popup(app) {
+                frontend::hide_frontend_window(app);
+            }
         }
         #[cfg(debug_assertions)]
         "frontend.devtools" => {
@@ -174,6 +178,7 @@ fn handle_macos_menu_event<R: tauri::Runtime>(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    tls::initialize_provider();
     let mut context = tauri::generate_context!();
     let profile = profile::prepare(context.config_mut(), std::env::args().skip(1))
         .expect("invalid desktop profile arguments");
@@ -188,6 +193,7 @@ pub fn run() {
     }
     let remote_state = remote_instance::RemoteInstanceState::for_identifier(&profile.identifier);
     let builder = tauri::Builder::default()
+        .plugin(desktop_activation::plugin())
         .plugin(
             tauri_plugin_opener::Builder::new()
                 .open_js_links_on_click(!cfg!(target_os = "linux"))
@@ -202,6 +208,7 @@ pub fn run() {
             None,
         ))
         .manage(runner::RunnerState::default())
+        .manage(desktop_activation::ActivationRequest::default())
         .manage(bundled_server::BundledServerState::default())
         .manage(desktop_updates::DesktopUpdatesState::default())
         .manage(runner::DesktopUpdateResumeState::default())
@@ -212,6 +219,7 @@ pub fn run() {
         .manage(profile)
         .manage(discord_rpc::DiscordRpcState::default())
         .manage(capture::DesktopCaptureState::default())
+        .manage(keybindings::KeybindingsState::default())
         .manage(system_audio::SystemAudioState::default())
         .on_page_load(|webview, payload| {
             // A reloaded or navigated frontend can no longer receive frames from a session its old page started.
@@ -219,10 +227,21 @@ pub fn run() {
                 && matches!(payload.event(), tauri::webview::PageLoadEvent::Started)
             {
                 system_audio::frontend_gone(webview.app_handle());
+                keybindings::frontend_gone(webview.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
+            keybindings::desktop_keybindings_show,
+            keybindings::desktop_keybindings_get,
+            keybindings::desktop_keybindings_save,
+            keybindings::desktop_keybindings_publish,
+            keybindings::desktop_keybindings_trigger,
+            keybindings::desktop_keybindings_frontend_get,
+            keybindings::desktop_keybindings_frontend_save,
+            keybindings::desktop_keybindings_global_permission,
+            keybindings::desktop_keybindings_editing,
             profile::desktop_profile_info,
+            desktop_activation::take_desktop_activation,
             external_launch::open_external_url,
             external_launch::reveal_desktop_artifact,
             linux_runtime::linux_diagnostics,
@@ -242,6 +261,8 @@ pub fn run() {
             bundled_server::bundled_server_stop,
             bundled_server::bundled_server_status,
             bundled_server::bundled_server_alive,
+            bundled_server::bundled_server_network_access,
+            bundled_server::bundled_server_set_network_access,
             bundled_server::bundled_setup_defaults,
             bundled_server::bundled_setup_save,
             bundled_server::bundled_setup_status,
@@ -269,7 +290,7 @@ pub fn run() {
             frontend::save_frontend_bounds,
             frontend::frontend_visible,
             frontend::frontend_presence,
-            frontend::frontend_exists,
+            frontend::frontend_window_state,
             frontend::configure_frontend_appearance,
             frontend::cache_frontend_startup_appearance,
             frontend::show_frontend_url_settings,
@@ -294,6 +315,9 @@ pub fn run() {
             capture::desktop_capture_connect,
             capture::desktop_capture_disconnect,
             capture::desktop_capture_status,
+            capture::desktop_capture_request_setup,
+            capture::desktop_capture_setup_finished,
+            capture::desktop_capture_reset_approvals,
             system_audio::desktop_system_audio_status,
             system_audio::desktop_system_audio_set_enabled,
             system_audio::desktop_system_audio_start,
@@ -320,6 +344,18 @@ pub fn run() {
         .setup(|app| {
             profile::initialize(app.handle())?;
             desktop_updates::restore_resume(app.handle())?;
+            if let Err(error) = app.handle().plugin(
+                tauri_plugin_global_shortcut::Builder::new()
+                    .with_handler(|app, shortcut, event| {
+                        keybindings::global_event(app, shortcut, event.state());
+                    })
+                    .build(),
+            ) {
+                eprintln!("[keybindings] Global shortcuts unavailable: {error}");
+            }
+            if let Err(error) = keybindings::initialize(app.handle()) {
+                eprintln!("[keybindings] Could not restore shortcuts: {error}");
+            }
             #[cfg(target_os = "macos")]
             set_macos_app_icon();
             // Keep normal macOS application/menu integration; the frontend
@@ -336,8 +372,11 @@ pub fn run() {
         })
         .build(context)
         .expect("error while building Lumiverse")
-        .run(|app, event| {
-            if let tauri::RunEvent::Exit = event {
+        .run(|app, event| match event {
+            // Finder and the Dock can reactivate the existing process directly.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => desktop_activation::request_activation(app),
+            tauri::RunEvent::Exit => {
                 capture::shutdown(app);
                 // Cover native exit paths on every platform, including ones
                 // that never passed through the tray's JS quit handshake.
@@ -345,5 +384,6 @@ pub fn run() {
                 discord_rpc::shutdown(&tauri::Manager::state::<discord_rpc::DiscordRpcState>(app));
                 runner::force_stop(app);
             }
+            _ => {}
         });
 }

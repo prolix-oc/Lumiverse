@@ -16,7 +16,6 @@ import WorldBookColumnHandle from '@/components/shared/WorldBookColumnHandle'
 import { useFolders } from '@/hooks/useFolders'
 import { useWorldBookListLiveSync } from '@/hooks/useWorldBookListLiveSync'
 import Pagination from '@/components/shared/Pagination'
-import { triggerBlobDownload } from '@/lib/downloads'
 import { upsertById } from '@/lib/worldBookList'
 import { toast } from '@/lib/toast'
 import { scheduleMicrotask } from '@/lib/schedule-microtask'
@@ -44,10 +43,6 @@ const BOOK_EXPORT_FORMAT_OPTIONS = [
 type BookSortBy = (typeof BOOK_SORT_OPTIONS)[number]['value']
 type BookSortDir = 'asc' | 'desc'
 type BookPageSize = (typeof BOOK_PAGE_SIZE_OPTIONS)[number]
-
-function getBlobFilename(blob: Blob): string | null {
-  return typeof File !== 'undefined' && blob instanceof File && blob.name ? blob.name : null
-}
 
 export default function WorldBookEditorModal() {
   const { t } = useTranslation('modals', { keyPrefix: 'worldBookEditor' })
@@ -79,9 +74,11 @@ export default function WorldBookEditorModal() {
   // Book list state
   const [books, setBooks] = useState<WorldBook[]>([])
   const [searchFilter, setSearchFilter] = useState('')
-  const [selectedBookId, setSelectedBookId] = useState<string | null>(
-    (modalProps.bookId as string) || null
-  )
+  const requestedBookId = typeof modalProps.bookId === 'string' ? modalProps.bookId : null
+  const [selectedBookId, setSelectedBookId] = useState<string | null>(requestedBookId)
+  const selectedBook = books.find(book => book.id === selectedBookId)
+  const [loadingBooks, setLoadingBooks] = useState(true)
+  const [loadFailed, setLoadFailed] = useState(false)
 
   const [visitedBooks, setVisitedBooks] = useState<string[]>([])
   const activeBookRef = useRef(selectedBookId)
@@ -159,11 +156,30 @@ export default function WorldBookEditorModal() {
 
   // Load books
   const loadBooks = useCallback(async () => {
+    setLoadingBooks(true)
+    setLoadFailed(false)
     try {
       const res = await worldBooksApi.list({ limit: 1000 })
-      setBooks(res.data)
-    } catch {}
-  }, [])
+      setBooks(previous => {
+        const requestedBook = previous.find(book => book.id === requestedBookId)
+        return requestedBook && !res.data.some(book => book.id === requestedBook.id)
+          ? [...res.data, requestedBook] : res.data
+      })
+    } catch {
+      setLoadFailed(true)
+    } finally {
+      setLoadingBooks(false)
+    }
+  }, [requestedBookId])
+
+  useEffect(() => {
+    if (!requestedBookId) return
+    const controller = new AbortController()
+    worldBooksApi.get(requestedBookId, { signal: controller.signal }).then(book => {
+      if (!controller.signal.aborted) setBooks(previous => previous.some(row => row.id === book.id) ? previous : [...previous, book])
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [requestedBookId])
 
   useEffect(() => {
     loadBooks()
@@ -187,20 +203,17 @@ export default function WorldBookEditorModal() {
   }, [])
 
   useEffect(() => {
-    if (selectedBookId) {
-      loadVectorSummary(selectedBookId)
-      const book = books.find((b) => b.id === selectedBookId)
-      if (book) {
-        setBookName(book.name)
-        setBookDescription(book.description)
-        setBookFolder(book.folder || '')
-      }
-      setShowDiagnosticsModal(false)
-    } else {
-      setVectorSummary(null)
-      setShowDiagnosticsModal(false)
-    }
-  }, [selectedBookId, books, loadVectorSummary])
+    if (selectedBookId) loadVectorSummary(selectedBookId)
+    else setVectorSummary(null)
+    setShowDiagnosticsModal(false)
+  }, [selectedBookId, loadVectorSummary])
+
+  useEffect(() => {
+    if (!selectedBook) return
+    setBookName(selectedBook.name)
+    setBookDescription(selectedBook.description)
+    setBookFolder(selectedBook.folder || '')
+  }, [selectedBook])
 
   // Filtered, sorted, and paginated books
   const filteredSortedBooks = useMemo(() => {
@@ -359,8 +372,7 @@ export default function WorldBookEditorModal() {
     if (!bulkExportIds || bulkExportIds.length === 0) return
     setBulkActionPending(true)
     try {
-      const blob = await worldBooksApi.bulkExport(bulkExportIds, bulkExportFormat)
-      triggerBlobDownload(blob, getBlobFilename(blob) || 'world-books.zip')
+      await worldBooksApi.downloadWorldBookArchive(bulkExportIds, bulkExportFormat)
       setBulkExportIds(null)
     } catch {
     } finally {
@@ -535,11 +547,15 @@ export default function WorldBookEditorModal() {
     setShowDiagnosticsModal(true)
   }, [selectedBookId, activeChatId])
 
-  const handleImport = useCallback((result: WorldBookImportResult) => {
-    setBooks((prev) => upsertById(prev, result.world_book))
-    setSelectedBookId(result.world_book.id)
-    setShowImport(false)
-    setPostImportBook(result.world_book)
+  const handleImport = useCallback(({ books: imported, offerAttachment }: WorldBookImportResult) => {
+    const book = imported.at(-1)
+    if (!book) return
+    setBooks((prev) => imported.reduce(upsertById, prev))
+    setSelectedBookId(book.id)
+    if (offerAttachment) {
+      setShowImport(false)
+      setPostImportBook(book)
+    }
   }, [])
 
   return (
@@ -774,7 +790,9 @@ export default function WorldBookEditorModal() {
                 )
               })}
               {filteredSortedBooks.length === 0 && (
-                <div className={styles.emptyState}>{t('noBooksFound')}</div>
+                <div className={styles.emptyState} role="status">
+                  {loadingBooks ? tc('actions.loading') : loadFailed ? <button type="button" className={styles.secondaryBtn} onClick={loadBooks}>{tc('actions.retry')}</button> : t('noBooksFound')}
+                </div>
               )}
             </div>
             <Pagination
@@ -790,7 +808,7 @@ export default function WorldBookEditorModal() {
           {/* Right panel: Book content */}
           <div ref={contentRootRef} className={clsx(styles.content, isMobile && (mobileBooksOpen || !selectedBookId) && styles.sidebarHidden)}>
             <div ref={contentScrollRef} className={clsx(styles.contentScroll, styles.workspaceScroll)}>
-              {selectedBookId ? (
+              {selectedBook ? (
                 <>
                   <div className={styles.selectedBookHeader} hidden={isMobile && editingEntry}>
                     <div><strong>{bookName}</strong><span>{entryCount} entries · {bookFolder || 'Unfiled'}{vectorSummary?.pending ? ` · ${vectorSummary.pending} vectors pending` : ''}{vectorSummary?.error ? ` · ${vectorSummary.error} vector errors` : ''}</span></div>
@@ -880,7 +898,7 @@ export default function WorldBookEditorModal() {
                 </>
               ) : (
                 <div className={styles.emptyState}>
-                  {t('selectOrCreate')}
+                  {selectedBookId && loadingBooks ? tc('actions.loading') : t('selectOrCreate')}
                 </div>
               )}
             </div>

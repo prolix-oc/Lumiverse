@@ -7,24 +7,51 @@ const CHUB_HOSTS = new Set([
   'www.characterhub.org',
 ])
 
-const HUB_HOSTS = new Map<string, 'lumihub' | 'illarin'>([
-  ['lumi.spot', 'lumihub'],
-  ['www.lumi.spot', 'lumihub'],
-  ['illarin.com', 'illarin'],
-  ['www.illarin.com', 'illarin'],
+const LEGACY_SOURCE_HOSTS = new Set([
+  ...CHUB_HOSTS,
+  'lumi.spot',
+  'www.lumi.spot',
+  'illarin.com',
+  'www.illarin.com',
 ])
 
-export type CharacterSource =
-  | { provider: 'chub'; url: string; fullPath: string }
-  | { provider: 'lumihub' | 'illarin'; url: string }
+const URL_SCHEME = /^[a-z][a-z0-9+.-]*:/i
+const HTTP_URL = /^https?:\/\/[^/?#]/i
+const INVALID_URL_CHAR = /[\\\p{Cc}]/u
+const CHUB_CARD_PATH = /^\/characters\/[^/]+\/[^/]+\/?$/i
+
+export interface CharacterSource {
+  url: string
+  chubFullPath?: string
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
+function normalizeSourceUrlInput(value: string): string {
+  const trimmed = value.trim()
+  if (trimmed.startsWith('//')) return `https:${trimmed}`
+  const host = trimmed.split(/[/?#]/, 1)[0].toLowerCase()
+  return LEGACY_SOURCE_HOSTS.has(host) ? `https://${trimmed}` : trimmed
+}
+
+function parseWebSourceUrl(value: string): URL | null {
+  // Require an authority so the URL parser cannot turn forms like https:/path into a host.
+  if (!HTTP_URL.test(value) || INVALID_URL_CHAR.test(value)) return null
+
+  try {
+    const parsed = new URL(value)
+    return parsed.hostname && !parsed.username && !parsed.password ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 function decodeSegment(value: string): string | null {
   try {
     const decoded = decodeURIComponent(value).trim()
+    if (decoded === '.' || decoded === '..' || /[\\/?#%\p{Cc}]/u.test(decoded)) return null
     return decoded || null
   } catch {
     return null
@@ -85,54 +112,43 @@ export function chubSourceUrl(fullPath: string | null): string | null {
   return `https://chub.ai/characters/${encodedPath}`
 }
 
-/** Accept supported attribution URLs, including hub profiles, or a Chub path. */
+/** Accept web attribution URLs and the legacy Chub path shorthand. */
 export function parseCharacterSourceInput(value: string): CharacterSource | null {
-  let trimmed = value.trim()
-  if (!trimmed) return null
+  const input = normalizeSourceUrlInput(value)
+  if (URL_SCHEME.test(input)) {
+    const parsed = parseWebSourceUrl(input)
+    if (!parsed) return null
 
-  const host = trimmed.split(/[/?#]/, 1)[0].toLowerCase()
-  if (CHUB_HOSTS.has(host) || HUB_HOSTS.has(host)) trimmed = `https://${trimmed}`
-  if (trimmed.startsWith('//')) trimmed = `https:${trimmed}`
-
-  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed)
-      if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password) return null
-
-      const provider = HUB_HOSTS.get(parsed.hostname)
-      if (provider) {
-        if (!parsed.pathname.split('/').some(Boolean)) return null
-        return { provider, url: parsed.href }
-      }
-      if (!CHUB_HOSTS.has(parsed.hostname)) return null
-      trimmed = parsed.href
-    } catch {
-      return null
-    }
+    const chubFullPath = CHUB_HOSTS.has(parsed.hostname) && CHUB_CARD_PATH.test(parsed.pathname)
+      ? pathFromSegments(parsed.pathname.split('/').filter(Boolean))
+      : null
+    return chubFullPath ? { url: parsed.href, chubFullPath } : { url: parsed.href }
   }
 
-  const fullPath = parseChubSourceInput(trimmed)
-  return fullPath ? { provider: 'chub', fullPath, url: chubSourceUrl(fullPath)! } : null
+  const chubFullPath = parseChubSourceInput(input)
+  const url = chubSourceUrl(chubFullPath)
+  return chubFullPath && url ? { url, chubFullPath } : null
 }
 
 /** Prefer an explicit source URL, falling back to legacy Chub card metadata. */
 export function readCharacterSourceUrl(extensions: unknown): string | null {
   if (!isRecord(extensions)) return null
   if (typeof extensions._lumiverse_source_url === 'string') {
-    const source = parseCharacterSourceInput(extensions._lumiverse_source_url)
-    if (source) return source.url
+    const url = parseWebSourceUrl(normalizeSourceUrlInput(extensions._lumiverse_source_url))
+    if (url) return url.href
   }
   return chubSourceUrl(readChubFullPath(extensions))
 }
 
-/** Replace attribution without storing another provider's URL as a Chub slug. */
+/** Keep the Chub path for card links and save other URLs as explicit attribution. */
 export function setCharacterSource(
   extensions: Record<string, any>,
   source: CharacterSource | null,
 ): Record<string, any> {
-  const next = setChubFullPath(extensions, source?.provider === 'chub' ? source.fullPath : null)
+  const chubFullPath = source?.chubFullPath ?? null
+  const next = setChubFullPath(extensions, chubFullPath)
   delete next._lumiverse_source_url
-  if (source && source.provider !== 'chub') next._lumiverse_source_url = source.url
+  if (source && source.url !== chubSourceUrl(chubFullPath)) next._lumiverse_source_url = source.url
   return next
 }
 

@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { requireOwner } from "../auth/middleware";
 import { verifyPassword } from "../crypto/password";
 import { rateLimit } from "../middleware/rate-limit";
@@ -20,8 +20,47 @@ import { EventType } from "../ws/events";
 import { ifNoneMatchSatisfies } from "../utils/http-cache";
 import { getFrontendRuntimeCapabilities } from "../spindle/frontend-runtime-capabilities";
 import { reportLibraryRemovalToAll } from "../illarin/extensions";
+import { acknowledgesNativeRunners, NATIVE_RUNNER_PERMISSION } from "../shared/spindle-native-runners";
+import { stopNativeRunnersForInstallation } from "../spindle/worker-host-native-runners";
 
 const app = new Hono();
+
+const FRONTEND_BUNDLE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;";
+const FRONTEND_ASSET_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+function readFrontendAssetRequest(c: Context, versioned: boolean): { version?: string; path: string } | null {
+  const pathname = new URL(c.req.url).pathname;
+  if (versioned) {
+    const marker = "/frontend-assets-v/";
+    const markerIndex = pathname.indexOf(marker);
+    if (markerIndex < 0) return null;
+    const rest = pathname.slice(markerIndex + marker.length);
+    const slash = rest.indexOf("/");
+    if (slash <= 0) return null;
+    const versionRaw = rest.slice(0, slash);
+    const pathRaw = rest.slice(slash + 1);
+    if (!pathRaw) return null;
+    try {
+      const version = decodeURIComponent(versionRaw);
+      const path = decodeURIComponent(pathRaw);
+      if (!version) return null;
+      return { version, path };
+    } catch {
+      return null;
+    }
+  }
+  const marker = "/frontend-assets/";
+  const markerIndex = pathname.indexOf(marker);
+  if (markerIndex < 0) return null;
+  const encoded = pathname.slice(markerIndex + marker.length);
+  if (!encoded) return null;
+  try {
+    return { path: decodeURIComponent(encoded) };
+  } catch {
+    return null;
+  }
+}
 
 function getViewer(c: any): { userId: string; role: string } {
   const session = c.get("session");
@@ -329,6 +368,7 @@ app.delete("/:id", async (c) => {
     }
 
     managerSvc.remove(ext.identifier);
+    await stopNativeRunnersForInstallation(ext.id, "Extension removed");
     updateCheckSvc.clearCachedExtensionUpdate(ext.id);
     const source = ext.metadata?.illarin as { workId?: string; assetId?: string } | undefined;
     const workId = source?.workId ?? source?.assetId;
@@ -354,16 +394,23 @@ app.post("/:id/enable", requireOwner, async (c) => {
     if (!canManageExtension(c, ext)) return c.json({ error: "Forbidden" }, 403);
 
     const source = ext.metadata?.illarin as { permissionsApproved?: boolean } | undefined;
-    if (source && source.permissionsApproved === false) {
-      const body = await c.req.json().catch(() => null) as { approved_permissions?: unknown } | null;
+    const firstRun = source?.permissionsApproved === false;
+    if (firstRun) {
+      const body = await c.req.json().catch(() => null) as { approved_permissions?: unknown; acknowledged_permissions?: unknown } | null;
       const approved = body?.approved_permissions;
+      const acknowledgesNative = acknowledgesNativeRunners(body?.acknowledged_permissions);
+      const approvesNative = Array.isArray(approved) && approved.includes(NATIVE_RUNNER_PERMISSION);
+      const expected: string[] = ext.permissions.filter((permission: string) => permission !== NATIVE_RUNNER_PERMISSION || approvesNative);
       if (!Array.isArray(approved) ||
-          approved.length !== ext.permissions.length ||
-          !ext.permissions.every((permission) => approved.includes(permission))) {
-        return c.json({ error: "Approve every requested extension permission before its first run" }, 400);
+          approved.length !== expected.length ||
+          !expected.every(permission => approved.includes(permission))) {
+        return c.json({ error: "Review the extension's requested permissions before its first run" }, 400);
       }
-      for (const permission of ext.permissions) managerSvc.grantPermission(ext.identifier, permission);
-      managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, permissionsApproved: true });
+      if (approvesNative && !acknowledgesNative) return c.json({ error: "Review and explicitly approve the native runner permission" }, 400);
+      getDb().transaction(() => {
+        for (const permission of expected) managerSvc.grantPermission(ext.identifier, permission, undefined, acknowledgesNative);
+        managerSvc.setMetadataEntry(ext.identifier, "illarin", { ...source, permissionsApproved: true });
+      })();
     }
 
     eventBus.emit(EventType.SPINDLE_EXTENSION_STATUS, {
@@ -382,7 +429,7 @@ app.post("/:id/enable", requireOwner, async (c) => {
       name: ext.name,
     });
 
-    return c.json({ success: true });
+    return c.json({ success: true, ...(firstRun ? { granted: managerSvc.getGrantedPermissions(ext.identifier) } : {}) });
   } catch (err: any) {
     return c.json({ error: err.message }, 400);
   }
@@ -405,6 +452,7 @@ app.post("/:id/disable", async (c) => {
       await lifecycle.stopExtension(ext.id);
     }
     managerSvc.disable(ext.identifier);
+    await stopNativeRunnersForInstallation(ext.id, "Extension disabled");
     updateCheckSvc.clearCachedExtensionUpdate(ext.id);
 
     eventBus.emit(EventType.SPINDLE_EXTENSION_STATUS, {
@@ -470,42 +518,47 @@ app.post("/:id/permissions", async (c) => {
     const viewer = getViewer(c);
     const isPrivileged = viewer.role === "owner" || viewer.role === "admin";
 
-    if (body.grant) {
-      const privilegedRequested = (body.grant as string[]).filter((p) => PRIVILEGED_PERMISSIONS.has(p));
+    const grant: string[] = body.grant ?? [];
+    const revoke: string[] = body.revoke ?? [];
+    if (!Array.isArray(grant) || !Array.isArray(revoke)
+      || !grant.every(permission => typeof permission === "string") || !revoke.every(permission => typeof permission === "string")) {
+      return c.json({ error: "grant and revoke must be arrays of permission names" }, 400);
+    }
+    const acknowledgesNative = acknowledgesNativeRunners(body.acknowledged_permissions);
+    if (grant.length > 0) {
+      const privilegedRequested = grant.filter((p) => PRIVILEGED_PERMISSIONS.has(p));
       if (privilegedRequested.length > 0 && !isPrivileged) {
         return c.json({
           error: `These permissions require admin approval: ${privilegedRequested.join(", ")}`,
         }, 403);
       }
-      for (const perm of body.grant) {
-        managerSvc.grantPermission(ext.identifier, perm);
+      if (grant.includes(NATIVE_RUNNER_PERMISSION) && !acknowledgesNative) {
+        return c.json({ error: "Review and explicitly approve the native runner permission" }, 400);
+      }
+      if (grant.includes(NATIVE_RUNNER_PERMISSION) && !(ext.permissions as readonly string[]).includes(NATIVE_RUNNER_PERMISSION)) {
+        return c.json({ error: "This extension does not request the native runner permission" }, 400);
       }
     }
-    if (body.revoke) {
-      for (const perm of body.revoke) {
+
+    getDb().transaction(() => {
+      for (const perm of grant) {
+        managerSvc.grantPermission(ext.identifier, perm, undefined, acknowledgesNative);
+      }
+      for (const perm of revoke) {
         managerSvc.revokePermission(ext.identifier, perm);
       }
-    }
+    })();
+    const allGranted = managerSvc.getGrantedPermissions(ext.identifier);
 
-    const updated = await managerSvc.getExtension(ext.id);
-    const allGranted = updated?.granted_permissions ?? [];
-
-    // Hot-apply permission changes to the running worker (no restart needed)
-    if (lifecycle.isRunning(ext.id)) {
-      if (body.grant) {
-        for (const perm of body.grant) {
-          lifecycle.notifyPermissionChanged(ext.id, perm, true, allGranted);
-        }
-      }
-      if (body.revoke) {
-        for (const perm of body.revoke) {
-          lifecycle.notifyPermissionChanged(ext.id, perm, false, allGranted);
-        }
-      }
+    // Apply revocations in the same turn as the database update.
+    const effectiveGrants = new Set<string>(allGranted);
+    for (const perm of new Set([...revoke, ...grant])) {
+      lifecycle.notifyPermissionChanged(ext.id, perm, effectiveGrants.has(perm), allGranted);
     }
+    if (revoke.includes(NATIVE_RUNNER_PERMISSION)) await stopNativeRunnersForInstallation(ext.id, "Native runner permission revoked");
 
     return c.json({
-      requested: updated?.permissions,
+      requested: ext.permissions,
       granted: allGranted,
     });
   } catch (err: any) {
@@ -522,10 +575,16 @@ app.get("/:id/manifest", async (c) => {
     const manifest = await managerSvc.getManifest(ext.identifier);
     const frontendCacheKey = await managerSvc.getFrontendBundleCacheKey(ext.identifier);
     const widgetFrontendCacheKey = await managerSvc.getWidgetFrontendBundleCacheKey(ext.identifier);
+    const frontendAssets = await managerSvc.getFrontendAssetsManifestInfo(ext.identifier, manifest);
     return c.json({
       ...manifest,
       ...(frontendCacheKey ? { frontend_cache_key: frontendCacheKey } : {}),
       ...(widgetFrontendCacheKey ? { frontend_widget_cache_key: widgetFrontendCacheKey } : {}),
+      ...(frontendAssets ? {
+        ...(frontendAssets.cacheKey ? { frontend_assets_cache_key: frontendAssets.cacheKey } : {}),
+        ...(frontendAssets.entry ? { frontend_assets_entry: frontendAssets.entry } : {}),
+        ...(frontendAssets.widgetEntry ? { frontend_assets_widget_entry: frontendAssets.widgetEntry } : {}),
+      } : {}),
     });
   } catch (err: any) {
     return c.json({ error: err.message }, 400);
@@ -592,80 +651,144 @@ app.get("/tools", async (c) => {
   return c.json(toolRegistry.getTools().filter((tool) => visibleIds.has(tool.extension_id)));
 });
 
-// GET /api/v1/spindle/:id/frontend/widget — Serve the lightweight native-widget bundle
-app.get("/:id/frontend/widget", async (c) => {
-  const ext = await getVisibleExtension(c, c.req.param("id"));
-  if (!ext) return c.json({ error: "Not found" }, 404);
+async function serveFrontendAsset(c: Context, versionedRoute: boolean): Promise<Response> {
+  try {
+    const ext = await getVisibleExtension(c, c.req.param("id"));
+    if (!ext) return c.json({ error: "Not found" }, 404);
 
-  const bundlePath = await managerSvc.getWidgetFrontendBundlePath(ext.identifier);
-  if (!bundlePath || !(await Bun.file(bundlePath).exists())) {
-    return c.json({ error: "No widget frontend bundle" }, 404);
-  }
+    const request = readFrontendAssetRequest(c, versionedRoute);
+    if (request === null) {
+      return c.json({ error: "Invalid frontend asset path" }, 400);
+    }
 
-  const cacheKey = await managerSvc.getWidgetFrontendBundleCacheKey(ext.identifier);
-  const etag = cacheKey ? `"spindle-widget-frontend-${ext.id}-${cacheKey}"` : undefined;
-  const versioned = !!cacheKey && c.req.query("v") === cacheKey;
-  const cacheControl = versioned
-    ? "private, max-age=31536000, immutable"
-    : "private, no-cache";
+    const asset = await managerSvc.resolveFrontendAsset(ext.identifier, request.path);
+    if (!asset) return c.json({ error: "Not found" }, 404);
 
-  if (etag && ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
-    return new Response(null, {
-      status: 304,
+    const etag = `"spindle-asset-${ext.id}-${asset.fileCacheKey}"`;
+    const versioned = asset.assetsCacheable
+      && request.version !== undefined
+      && asset.assetsCacheKey !== null
+      && request.version === asset.assetsCacheKey;
+    const cacheControl = versioned
+      ? "private, max-age=31536000, immutable"
+      : "private, no-cache";
+
+    if (ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": cacheControl,
+        },
+      });
+    }
+
+    const response = new Response(Bun.file(asset.filePath), {
       headers: {
-        ETag: etag,
+        "Content-Type": asset.contentType,
         "Cache-Control": cacheControl,
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": asset.isJavaScript ? FRONTEND_BUNDLE_CSP : FRONTEND_ASSET_CSP,
       },
     });
+    response.headers.set("ETag", etag);
+    return response;
+  } catch (err: unknown) {
+    return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
   }
+}
 
-  const response = new Response(Bun.file(bundlePath), {
-    headers: {
-      "Content-Type": "application/javascript",
-      "Cache-Control": cacheControl,
-      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;",
-    },
-  });
-  if (etag) response.headers.set("ETag", etag);
-  return response;
+// GET /api/v1/spindle/:id/frontend-assets-v/:version/* — Serve path-versioned assets.
+// Path versioning (rather than a query string) ensures relative chunk imports
+// inherit the version instead of hitting the browser's module cache from an
+// older extension build.
+app.get("/:id/frontend-assets-v/:version/*", (c) => serveFrontendAsset(c, true));
+
+// GET /api/v1/spindle/:id/frontend-assets/* — Serve unversioned files under the extension's frontend asset directory
+app.get("/:id/frontend-assets/*", (c) => serveFrontendAsset(c, false));
+
+// GET /api/v1/spindle/:id/frontend/widget — Serve the lightweight native-widget bundle
+app.get("/:id/frontend/widget", async (c) => {
+  try {
+    const ext = await getVisibleExtension(c, c.req.param("id"));
+    if (!ext) return c.json({ error: "Not found" }, 404);
+
+    const bundlePath = await managerSvc.getWidgetFrontendBundlePath(ext.identifier);
+    if (!bundlePath || !(await Bun.file(bundlePath).exists())) {
+      return c.json({ error: "No widget frontend bundle" }, 404);
+    }
+
+    const cacheKey = await managerSvc.getWidgetFrontendBundleCacheKey(ext.identifier);
+    const etag = cacheKey ? `"spindle-widget-frontend-${ext.id}-${cacheKey}"` : undefined;
+    const versioned = !!cacheKey && c.req.query("v") === cacheKey;
+    const cacheControl = versioned
+      ? "private, max-age=31536000, immutable"
+      : "private, no-cache";
+
+    if (etag && ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": cacheControl,
+        },
+      });
+    }
+
+    const response = new Response(Bun.file(bundlePath), {
+      headers: {
+        "Content-Type": "application/javascript",
+        "Cache-Control": cacheControl,
+        "Content-Security-Policy": FRONTEND_BUNDLE_CSP,
+      },
+    });
+    if (etag) response.headers.set("ETag", etag);
+    return response;
+  } catch (err: any) {
+    return c.json({ error: err.message }, 400);
+  }
 });
 
 // GET /api/v1/spindle/:id/frontend — Serve the extension's frontend bundle
 app.get("/:id/frontend", async (c) => {
-  const ext = await getVisibleExtension(c, c.req.param("id"));
-  if (!ext) return c.json({ error: "Not found" }, 404);
+  try {
+    const ext = await getVisibleExtension(c, c.req.param("id"));
+    if (!ext) return c.json({ error: "Not found" }, 404);
 
-  const bundlePath = await managerSvc.getFrontendBundlePath(ext.identifier);
-  if (!bundlePath || !(await Bun.file(bundlePath).exists())) {
-    return c.json({ error: "No frontend bundle" }, 404);
-  }
+    const bundlePath = await managerSvc.getFrontendBundlePath(ext.identifier);
+    if (!bundlePath || !(await Bun.file(bundlePath).exists())) {
+      return c.json({ error: "No frontend bundle" }, 404);
+    }
 
-  const cacheKey = await managerSvc.getFrontendBundleCacheKey(ext.identifier);
-  const etag = cacheKey ? `"spindle-frontend-${ext.id}-${cacheKey}"` : undefined;
-  const versioned = !!cacheKey && c.req.query("v") === cacheKey;
-  const cacheControl = versioned
-    ? "private, max-age=31536000, immutable"
-    : "private, no-cache";
+    const cacheKey = await managerSvc.getFrontendBundleCacheKey(ext.identifier);
+    const etag = cacheKey ? `"spindle-frontend-${ext.id}-${cacheKey}"` : undefined;
+    const versioned = !!cacheKey && c.req.query("v") === cacheKey;
+    const cacheControl = versioned
+      ? "private, max-age=31536000, immutable"
+      : "private, no-cache";
 
-  if (etag && ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
-    return new Response(null, {
-      status: 304,
+    if (etag && ifNoneMatchSatisfies(c.req.header("if-none-match"), etag)) {
+      return new Response(null, {
+        status: 304,
+        headers: {
+          ETag: etag,
+          "Cache-Control": cacheControl,
+        },
+      });
+    }
+
+    const response = new Response(Bun.file(bundlePath), {
       headers: {
-        ETag: etag,
+        "Content-Type": "application/javascript",
         "Cache-Control": cacheControl,
+        "Content-Security-Policy": FRONTEND_BUNDLE_CSP,
       },
     });
+    if (etag) response.headers.set("ETag", etag);
+    return response;
+  } catch (err: any) {
+    return c.json({ error: err.message }, 400);
   }
-
-  const response = new Response(Bun.file(bundlePath), {
-    headers: {
-      "Content-Type": "application/javascript",
-      "Cache-Control": cacheControl,
-      "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; object-src 'none'; base-uri 'none'; upgrade-insecure-requests;",
-    },
-  });
-  if (etag) response.headers.set("ETag", etag);
-  return response;
 });
 
 export { app as spindleRoutes };

@@ -38,7 +38,7 @@ export async function cancelStreamAndCloseConnection(
 
 export async function fetchWithPreflightAbort(
   input: RequestInfo | URL,
-  init: RequestInit,
+  init: BunFetchRequestInit,
   signal: AbortSignal | undefined,
   capture?: ProviderRequestCapture,
 ): Promise<Response> {

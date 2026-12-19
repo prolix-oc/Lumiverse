@@ -2,7 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   X, Upload, Box, User, Wrench, Settings, Palette, Zap,
-  Check, Download, RefreshCw,
+  Check, RefreshCw,
 } from 'lucide-react'
 import { ModalShell } from '@/components/shared/ModalShell'
 import { Spinner } from '@/components/shared/Spinner'
@@ -389,7 +389,7 @@ export default function ImportPackModal({ onImport, onClose }: Props) {
                   variant="primary"
                   disabled={importing}
                   loading={importing}
-                  icon={!importing ? <Download size={13} /> : undefined}
+                  icon={!importing ? <Upload size={13} /> : undefined}
                   onClick={handleLucidImport}
                 >
                   {importing

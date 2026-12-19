@@ -1,3 +1,4 @@
+import { uuidv4 } from "../../src/utils/uuid";
 /**
  * Lumiverse Desktop — experimental Tauri-powered integrated browser and tray.
  *
@@ -7,8 +8,10 @@
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { LocalServerClient, resolveLocalServerSource } from "./local-server";
+import { LocalServerClient } from "./local-server";
+import { changeNetworkAccess, type BundledNetworkAccess } from "./network-access";
 import { Image } from "@tauri-apps/api/image";
+import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   CheckMenuItem,
   Menu,
@@ -26,10 +29,17 @@ import {
   type UpdateState,
 } from "./runner-client";
 import { loadSettings, saveSetting, type TraySettings } from "./settings";
+import { restoreDesktopCaptureConnection, type DesktopCaptureStatus } from "./desktop-capture";
 import { createDiscordPresenceRefreshQueue } from "./discord-presence";
 import { restoreDesktopSession, type DesktopUpdateResume } from "./update-resume";
 import { installDesktopRelease, type DesktopUpdateChannel, type DesktopUpdateInfo, type DesktopReleaseUpdate } from "./desktop-updates";
-import { type InstanceConnection, type InstanceConnectionChange, LOCAL_INSTANCE_CONNECTION } from "./instance-connection";
+import {
+  LOCAL_INSTANCE_CONNECTION,
+  resolveLocalServerSource,
+  type InstanceConnection,
+  type InstanceConnectionChange,
+} from "./instance-connection";
+import { frontendMenuState, frontendWindowOpen, type FrontendWindowState } from "./frontend-menu";
 import {
   pendingRemoteSnapshot,
   type RemoteInstanceSnapshot,
@@ -85,6 +95,10 @@ let desktopShellNoticeShown = false;
 let instanceConnection: InstanceConnection = LOCAL_INSTANCE_CONNECTION;
 let remoteSnapshot: RemoteInstanceSnapshot | null = null;
 let openIntegratedBrowserWhenReady = false;
+let browserOperation = Promise.resolve();
+let bundledNetworkAccess: BundledNetworkAccess | null = null;
+let changingNetworkAccess = false;
+let networkAccessRequest = 0;
 
 // ─── Discord Rich Presence ──────────────────────────────────────────────────
 // The tray fetches the active-chat snapshot on chat switches and polls the
@@ -134,6 +148,7 @@ let statsPidItem: MenuItem;
 let statsUptimeItem: MenuItem;
 let statsBranchItem: MenuItem;
 let statsVersionItem: MenuItem;
+let remoteAccessItem: CheckMenuItem;
 let checkUpdatesItem: MenuItem;
 let applyUpdateItem: MenuItem;
 let rebuildDesktopItem: MenuItem;
@@ -148,20 +163,18 @@ let discordRpcItem: CheckMenuItem;
 let systemAudioItem: CheckMenuItem;
 let trayIcon: TrayIcon;
 let loginItem: CheckMenuItem;
-let openIntegratedBrowserItem: MenuItem;
+let browserToggleItem: MenuItem;
 let openDefaultBrowserItem: MenuItem;
 let reloadIntegratedBrowserItem: MenuItem;
 let remoteAuthItem: MenuItem;
 let remoteDisconnectItem: MenuItem;
-let desktopCaptureItem: MenuItem;
+let desktopCaptureItem: CheckMenuItem;
+let desktopCaptureRetryAt = 0;
+let desktopCaptureRestoring = false;
+let desktopCaptureSwitching = 0;
+let desktopCaptureEnabling = false;
+let desktopCaptureRevision = 0;
 let floatingWidgetsItem: Submenu;
-
-interface DesktopCaptureStatus {
-  enabled: boolean;
-  origin: string | null;
-  capabilities: { image: boolean; video: boolean; replay: boolean };
-  error: string | null;
-}
 
 interface DesktopWidgetCatalogEntry {
   id: string;
@@ -246,16 +259,54 @@ function formatElapsed(elapsedMs: number | null | undefined): string {
   return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
 }
 
-async function updateFrontendMenuText(): Promise<void> {
-  const running = serverState === "running" || externalRunning;
-  const frontendAvailable = running || isRemoteMode();
-  const visible = await invoke<boolean>("frontend_visible").catch(() => false);
-  const exists = await invoke<boolean>("frontend_exists").catch(() => false);
+function queryFrontendWindowState(): Promise<FrontendWindowState> {
+  return invoke<FrontendWindowState>("frontend_window_state")
+    .catch((): FrontendWindowState => ({ exists: false, visible: false, minimized: false }));
+}
 
-  await openIntegratedBrowserItem.setText(visible ? "Close Integrated Browser" : "Open Integrated Browser");
-  await openIntegratedBrowserItem.setEnabled(frontendAvailable);
-  await openDefaultBrowserItem.setEnabled(frontendAvailable);
-  await reloadIntegratedBrowserItem.setEnabled(frontendAvailable && exists);
+// Serialize menu reconciliation so overlapping native state events and menu
+// actions cannot apply an older snapshot after a newer one.
+let frontendMenuUpdate = Promise.resolve();
+
+function updateFrontendMenu(): Promise<void> {
+  const task = frontendMenuUpdate.then(async () => {
+    const running = serverState === "running" || externalRunning;
+    const frontendAvailable = running || isRemoteMode();
+    const windowState = await queryFrontendWindowState();
+    const menu = frontendMenuState(frontendAvailable, windowState);
+
+    await browserToggleItem.setText(menu.toggleText);
+    await browserToggleItem.setEnabled(menu.toggleEnabled);
+    await openDefaultBrowserItem.setEnabled(menu.defaultBrowser);
+    await reloadIntegratedBrowserItem.setEnabled(menu.reload);
+  });
+  frontendMenuUpdate = task.catch(() => {});
+  return task;
+}
+
+// Window creation is asynchronous on Windows. Keep repeated activation and
+// tray actions from trying to create or tear down the same window together.
+function operateBrowser(operation: () => Promise<void>): Promise<void> {
+  const task = browserOperation.then(operation);
+  browserOperation = task.catch(() => {});
+  return task;
+}
+
+function showIntegratedBrowser(customUrl = remoteFrontendUrl()): Promise<void> {
+  const target = { port, customUrl };
+  return operateBrowser(() => invoke("show_frontend", target));
+}
+
+async function activateDesktop(): Promise<void> {
+  if (!(await invoke<boolean>("take_desktop_activation"))) return;
+  if (!settings.instanceConnectionConfigured) {
+    await operateBrowser(() => invoke("show_frontend_url_settings"));
+  } else if (!isRemoteMode() && serverState === "starting") {
+    openIntegratedBrowserWhenReady = true;
+  } else {
+    await showIntegratedBrowser();
+  }
+  await updateFrontendMenu();
 }
 
 function frontendUrl(): string {
@@ -267,7 +318,7 @@ function frontendUrl(): string {
 
 async function updateMenu(): Promise<void> {
   const running = serverState === "running";
-  const transitioning = serverState === "starting" || serverState === "stopping" || busyMessage !== null || installingDesktopUpdate;
+  const transitioning = serverState === "starting" || serverState === "stopping" || busyMessage !== null || installingDesktopUpdate || changingNetworkAccess;
   const remote = isRemoteMode();
 
   await statusItem.setText(statusText());
@@ -283,7 +334,7 @@ async function updateMenu(): Promise<void> {
     await startStopItem.setEnabled(!installingDesktopUpdate && (!transitioning || serverState === "starting"));
   }
 
-  await updateFrontendMenuText();
+  await updateFrontendMenu();
 
   await remoteAuthItem.setText(
     remoteSnapshot?.state === "connected" || remoteSnapshot?.state === "restricted"
@@ -295,11 +346,17 @@ async function updateMenu(): Promise<void> {
     remote && remoteSnapshot !== null && remoteSnapshot.state !== "disconnected" && remoteSnapshot.state !== "authorizing",
   );
 
+  await restoreDesktopCapture();
   const capture = await invoke<DesktopCaptureStatus>("desktop_capture_status");
-  await desktopCaptureItem.setText(capture.enabled
-    ? "Disable Extension Screen Capture"
-    : "Enable Extension Screen Capture…");
-  await desktopCaptureItem.setEnabled(capture.capabilities.image && !transitioning);
+  if (capture.disabledByUser && settings.desktopCaptureOrigin) {
+    settings.desktopCaptureOrigin = null;
+    await saveSetting("desktopCaptureOrigin", null);
+  }
+  await desktopCaptureItem.setChecked(settings.desktopCaptureOrigin === new URL(frontendUrl()).origin);
+  await desktopCaptureItem.setText(capture.capabilities.image
+    ? "Let Extensions Capture the Screen"
+    : "Extension Screen Capture (not on this OS yet)");
+  await desktopCaptureItem.setEnabled(capture.capabilities.image && !transitioning && !desktopCaptureEnabling);
 
   await statsPortItem.setText(`Port: ${remote ? (remoteSnapshot?.status?.port ?? "—") : port}`);
   await statsPidItem.setText(`PID: ${remote ? (remoteSnapshot?.status?.pid ?? "—") : (lastStatus?.pid ?? "—")}`);
@@ -308,6 +365,10 @@ async function updateMenu(): Promise<void> {
     : (running ? formatUptime(lastStatus?.startedAt ?? null) : "—")}`);
   await statsBranchItem.setText(`Branch: ${remote ? (remoteSnapshot?.status?.branch ?? "—") : (lastStatus?.branch ?? "—")}`);
   await statsVersionItem.setText(`Version: ${remote ? (remoteSnapshot?.status?.version ?? "—") : (lastStatus?.version ?? "—")}`);
+  const access = !remote && usesBundledServer() ? bundledNetworkAccess : null;
+  await remoteAccessItem.setChecked(access?.enabled ?? false);
+  await remoteAccessItem.setText(access?.overridden ? "Allow Remote Access (set by launch override)" : "Allow Remote Access");
+  await remoteAccessItem.setEnabled(Boolean(access?.configured && !access.overridden && !transitioning && !externalRunning));
 
   await checkUpdatesItem.setEnabled(!usesBundledServer() && !remote && !busyMessage && !externalRunning);
   // The rebuild compiles from the configured checkout, so it needs one — but
@@ -380,6 +441,7 @@ async function ensureRunner(): Promise<void> {
 }
 
 async function refreshStatus(): Promise<void> {
+  if (!changingNetworkAccess) await refreshNetworkAccess();
   if (!(await client.alive())) return;
   try {
     const source = client.source;
@@ -399,6 +461,52 @@ async function refreshStatus(): Promise<void> {
   }
 }
 
+async function refreshNetworkAccess(): Promise<void> {
+  const request = ++networkAccessRequest;
+  if (isRemoteMode() || !usesBundledServer()) { bundledNetworkAccess = null; return; }
+  try {
+    const access = await invoke<BundledNetworkAccess>("bundled_server_network_access");
+    if (request === networkAccessRequest && !isRemoteMode() && usesBundledServer()) bundledNetworkAccess = access;
+  } catch {
+    // An unavailable or invalid configuration cannot be represented by a toggle.
+    if (request === networkAccessRequest) bundledNetworkAccess = null;
+  }
+}
+
+function toggleRemoteAccess(): Promise<void> {
+  // Use the same queue as instance selection so a late restart cannot start a
+  // local server after the owner has switched to a remote instance or checkout.
+  const task = connectionChange.then(async () => {
+    if (isRemoteMode() || !usesBundledServer() || busyMessage || installingDesktopUpdate || externalRunning
+      || serverState === "starting" || serverState === "stopping"
+      || !bundledNetworkAccess?.configured || bundledNetworkAccess.overridden) {
+      await updateMenu();
+      return;
+    }
+    const enabled = !bundledNetworkAccess.enabled;
+    const running = serverState === "running";
+    changingNetworkAccess = true;
+    networkAccessRequest++;
+    busyMessage = "Saving remote access…";
+    try {
+      await updateMenu();
+      bundledNetworkAccess = await changeNetworkAccess({
+        enabled, running,
+        save: (enabled) => invoke<BundledNetworkAccess>("bundled_server_set_network_access", { enabled }),
+        stop: stopServer,
+        start: () => startServer(false),
+      });
+    } finally {
+      changingNetworkAccess = false;
+      busyMessage = null;
+      await refreshStatus();
+      await updateMenu();
+    }
+  });
+  connectionChange = task.catch(() => {});
+  return task;
+}
+
 async function startServer(reopenFrontend = true): Promise<void> {
   if (isRemoteMode()) throw new Error("Switch to the local instance before starting its server.");
   if (!settings.instanceConnectionConfigured) {
@@ -411,7 +519,7 @@ async function startServer(reopenFrontend = true): Promise<void> {
     await refreshStatus();
     await detectExternalServer();
     if (externalRunning) {
-      if (reopenFrontend) await invoke("show_frontend", { port, customUrl: null });
+      if (reopenFrontend) await showIntegratedBrowser(null);
       await updateMenu();
       return;
     }
@@ -425,7 +533,7 @@ async function startServer(reopenFrontend = true): Promise<void> {
   await refreshStatus();
   if (openIntegratedBrowserWhenReady && lastStatus?.state === "running") {
     openIntegratedBrowserWhenReady = false;
-    await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+    await showIntegratedBrowser();
   }
   await updateMenu();
 }
@@ -598,7 +706,7 @@ async function applyUpdate(): Promise<void> {
   busyMessage = "Applying update…";
   await updateMenu();
   try {
-    await client.request("apply-update", undefined, 60_000);
+    await client.request("apply-update", undefined, 300_000);
   } catch (err) {
     busyMessage = null;
     await updateMenu();
@@ -791,7 +899,7 @@ async function cancelRemoteAuthorization(): Promise<void> {
 }
 
 async function authorizeRemoteInstance(origin: string): Promise<void> {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   remoteAuthorizationId = id;
   remoteAuthorizationLastId = id;
   remoteAuthorizationLastOrigin = origin;
@@ -836,21 +944,72 @@ async function disconnectRemoteInstance(): Promise<void> {
   await updateMenu();
 }
 
-async function toggleDesktopCapture(): Promise<void> {
-  const capture = await invoke<DesktopCaptureStatus>("desktop_capture_status");
-  if (capture.enabled) {
-    await invoke("desktop_capture_disconnect");
-  } else {
-    const origin = new URL(frontendUrl()).origin;
+async function enableDesktopCapture(): Promise<void> {
+  const origin = new URL(frontendUrl()).origin;
+  if (desktopCaptureSwitching || desktopCaptureEnabling || settings.desktopCaptureOrigin === origin) return;
+  const revision = ++desktopCaptureRevision;
+  const current = () => revision === desktopCaptureRevision && !desktopCaptureSwitching && origin === new URL(frontendUrl()).origin;
+  desktopCaptureEnabling = true;
+  try {
+    const allowed = await invoke<boolean>("confirm", {
+      title: "Let extensions capture the screen?",
+      message: "Screen capture stays enabled for this Lumiverse instance until you turn it off. Each permitted extension asks you to choose a source the first time it uses a destination. That source is remembered for later requests. Turning this off stops capture and forgets saved approvals. Canceling a capture keeps your saved permissions. Screen capture never records audio.",
+      okLabel: "Enable Screen Capture", cancelLabel: "Cancel",
+    });
+    if (!allowed || !current()) return;
     const authorization = await invoke<RemoteInstanceSnapshot>("remote_instance_poll", { origin });
+    if (!current()) return;
     if (authorization.state !== "connected" && authorization.state !== "restricted") {
       await connectDesktopAuthorization(origin);
     }
-    if (origin !== new URL(frontendUrl()).origin) return;
+    if (!current()) return;
+    await invoke("desktop_capture_reset_approvals", { forget: true });
+    if (!current()) return;
     await invoke("desktop_capture_connect", { origin });
-    if (origin !== new URL(frontendUrl()).origin) {
-      await invoke("desktop_capture_disconnect");
+    if (!current()) {
+      await invoke("desktop_capture_disconnect", { origin });
+      return;
     }
+    settings.desktopCaptureOrigin = origin;
+    await saveSetting("desktopCaptureOrigin", origin);
+  } finally {
+    desktopCaptureEnabling = false;
+  }
+}
+
+async function disableDesktopCapture(): Promise<void> {
+  desktopCaptureRevision++;
+  settings.desktopCaptureOrigin = null;
+  // Native disable takes effect even if saving the WebView preference fails.
+  try {
+    await invoke("desktop_capture_reset_approvals", { forget: true, disabled: true });
+  } finally {
+    await saveSetting("desktopCaptureOrigin", null);
+  }
+}
+
+async function restoreDesktopCapture(): Promise<void> {
+  const origin = settings.desktopCaptureOrigin;
+  const wanted = () => !desktopCaptureSwitching && settings.desktopCaptureOrigin === origin && origin === new URL(frontendUrl()).origin;
+  if (!origin || !wanted() || serverState === "starting" || serverState === "stopping" || busyMessage !== null || installingDesktopUpdate || desktopCaptureRestoring || Date.now() < desktopCaptureRetryAt) return;
+  desktopCaptureRestoring = true;
+  desktopCaptureRetryAt = Date.now() + 15_000;
+  try {
+    await restoreDesktopCaptureConnection(origin, wanted, {
+      status: () => invoke<DesktopCaptureStatus>("desktop_capture_status"),
+      connect: origin => invoke("desktop_capture_connect", { origin }),
+      disconnect: origin => invoke("desktop_capture_disconnect", { origin }),
+    });
+  } catch { /* Reconnect only with existing native credentials; setup owns interactive authorization. */ }
+  finally { desktopCaptureRestoring = false; }
+}
+
+async function toggleDesktopCapture(): Promise<void> {
+  const capture = await invoke<DesktopCaptureStatus>("desktop_capture_status");
+  if (capture.enabled || settings.desktopCaptureOrigin === new URL(frontendUrl()).origin) {
+    await disableDesktopCapture();
+  } else {
+    await enableDesktopCapture();
   }
   await updateMenu();
 }
@@ -1029,17 +1188,18 @@ async function loadTrayImage(): Promise<Image> {
 async function buildTray(): Promise<void> {
   statusItem = await MenuItem.new({ text: statusText(), enabled: false });
   startStopItem = await MenuItem.new({ text: "Start Server", action: action(toggleServer) });
-  openIntegratedBrowserItem = await MenuItem.new({
+  browserToggleItem = await MenuItem.new({
     text: "Open Integrated Browser",
     enabled: false,
     action: action(async () => {
-      const visible = await invoke<boolean>("frontend_visible");
-      if (visible) {
-        await invoke("close_frontend");
+      const windowState = await queryFrontendWindowState();
+      if (frontendWindowOpen(windowState)) {
+        openIntegratedBrowserWhenReady = false;
+        await operateBrowser(() => invoke("close_frontend"));
       } else {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+        await showIntegratedBrowser();
       }
-      await updateFrontendMenuText();
+      await updateFrontendMenu();
     }),
   });
 
@@ -1055,8 +1215,8 @@ async function buildTray(): Promise<void> {
     text: "Reload Integrated Browser",
     enabled: false,
     action: action(async () => {
-      await invoke("reload_frontend");
-      await updateFrontendMenuText();
+      await operateBrowser(() => invoke("reload_frontend"));
+      await updateFrontendMenu();
     }),
   });
 
@@ -1071,8 +1231,9 @@ async function buildTray(): Promise<void> {
     action: action(disconnectRemoteInstance),
   });
 
-  desktopCaptureItem = await MenuItem.new({
-    text: "Enable Extension Screen Capture…",
+  desktopCaptureItem = await CheckMenuItem.new({
+    text: "Let Extensions Capture the Screen",
+    checked: false,
     enabled: false,
     action: action(toggleDesktopCapture),
   });
@@ -1093,12 +1254,11 @@ async function buildTray(): Promise<void> {
   frontendItem = await Submenu.new({
     text: "Browser",
     items: [
-      openIntegratedBrowserItem,
+      browserToggleItem,
       reloadIntegratedBrowserItem,
       openDefaultBrowserItem,
       remoteAuthItem,
       remoteDisconnectItem,
-      desktopCaptureItem,
       await PredefinedMenuItem.new({ item: "Separator" }),
       setFrontendUrlItem,
       ...(isLinux ? [await MenuItem.new({ text: "Linux Graphics & Diagnostics…", action: action(async () => { await invoke("show_linux_settings"); }) })] : []),
@@ -1110,9 +1270,14 @@ async function buildTray(): Promise<void> {
   statsUptimeItem = await MenuItem.new({ text: "Uptime: —", enabled: false });
   statsBranchItem = await MenuItem.new({ text: "Branch: —", enabled: false });
   statsVersionItem = await MenuItem.new({ text: "Version: —", enabled: false });
+  remoteAccessItem = await CheckMenuItem.new({
+    text: "Allow Remote Access", checked: false, enabled: false,
+    action: action(toggleRemoteAccess),
+  });
   const statsSubmenu = await Submenu.new({
     text: "Serving Stats",
-    items: [statsPortItem, statsPidItem, statsUptimeItem, statsBranchItem, statsVersionItem],
+    items: [statsPortItem, statsPidItem, statsUptimeItem, statsBranchItem, statsVersionItem,
+      await PredefinedMenuItem.new({ item: "Separator" }), remoteAccessItem],
   });
 
   checkUpdatesItem = await MenuItem.new({
@@ -1203,6 +1368,7 @@ async function buildTray(): Promise<void> {
       autoStartItem,
       discordRpcItem,
       systemAudioItem,
+      desktopCaptureItem,
       loginItem,
       openDataFolderItem,
       await separator(),
@@ -1213,7 +1379,7 @@ async function buildTray(): Promise<void> {
   trayIcon = await TrayIcon.new({
     id: "lumiverse-tray",
     icon: await loadTrayImage(),
-    iconAsTemplate: isMac,
+    iconIsTemplate: isMac,
     tooltip: "Lumiverse",
     menu,
     showMenuOnLeftClick: true,
@@ -1233,7 +1399,8 @@ async function toggleServer(): Promise<void> {
 
 /** Serialize selections so a slow shutdown cannot overwrite a later choice. */
 function changeInstanceConnection(selection: InstanceConnectionChange): Promise<void> {
-  const task = connectionChange.then(() => applyInstanceConnection(selection));
+  desktopCaptureSwitching++;
+  const task = connectionChange.then(() => applyInstanceConnection(selection)).finally(() => { desktopCaptureSwitching--; });
   connectionChange = task.catch(() => {});
   return task;
 }
@@ -1302,7 +1469,7 @@ async function applyInstanceConnection(selection: InstanceConnectionChange): Pro
       if (instanceConnection.mode !== "remote" || instanceConnection.origin !== selectedOrigin) return;
       if (remoteSnapshot?.state === "disconnected" || remoteSnapshot?.state === "reauth_required") await connectRemoteInstance();
       if (instanceConnection.mode === "remote" && instanceConnection.origin === selectedOrigin) {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
+        await showIntegratedBrowser();
       }
     }).catch(async (error) => {
       await alert("Lumiverse", error instanceof Error ? error.message : String(error), true);
@@ -1313,6 +1480,7 @@ async function applyInstanceConnection(selection: InstanceConnectionChange): Pro
 }
 
 async function tick(): Promise<void> {
+  if (changingNetworkAccess) { await updateMenu(); return; }
   if (!settings.instanceConnectionConfigured) { await updateMenu(); return; }
   // Presence rides the shared tick; its polling handles its own errors.
   void refreshDiscordPresence();
@@ -1327,6 +1495,7 @@ async function tick(): Promise<void> {
       await detectExternalServer();
     }
   } else {
+    await refreshNetworkAccess();
     await detectExternalServer();
   }
   await updateMenu();
@@ -1334,6 +1503,21 @@ async function tick(): Promise<void> {
 
 async function boot(): Promise<void> {
   settings = await loadSettings();
+  await listen<string>("desktop-keybinding-action", ({ payload }) => {
+    void (async () => {
+      if (payload === "desktop:toggle-window") {
+        if (await invoke<boolean>("frontend_visible")) await (await WebviewWindow.getByLabel("frontend"))?.hide();
+        else await showIntegratedBrowser();
+      } else if (payload === "desktop:show-window") {
+        await showIntegratedBrowser();
+      } else if (payload === "desktop:reload") {
+        await operateBrowser(() => invoke("reload_frontend"));
+      } else if (payload === "desktop:stop-capture") {
+        await disableDesktopCapture();
+      }
+      await updateMenu();
+    })().catch(error => console.error("Desktop key binding failed", error));
+  });
   desktopUpdateInfo = await invoke<DesktopUpdateInfo>("desktop_update_info");
   desktopUpdateChannel = settings.desktopUpdateChannel === "stable" || settings.desktopUpdateChannel === "nightly"
     ? settings.desktopUpdateChannel : desktopUpdateInfo.defaultChannel;
@@ -1342,6 +1526,16 @@ async function boot(): Promise<void> {
   bundledServerAvailable = await invoke<boolean>("bundled_server_available");
   settings.localServerSource = resolveLocalServerSource(settings.localServerSource, settings.repoDir, bundledServerAvailable);
 
+  await listen<string>("desktop-capture-setup-requested", ({ payload }) => {
+    void (async () => {
+      try {
+        if (payload !== new URL(frontendUrl()).origin) return;
+        await enableDesktopCapture();
+        await updateMenu();
+      } catch (error) { await alert("Screen capture setup", String(error), true); }
+      finally { await invoke("desktop_capture_setup_finished"); }
+    })();
+  });
   await listen<SystemAudioStatus>("desktop-system-audio-state", ({ payload }) => {
     void renderSystemAudio(payload).catch((error) => console.warn("Unable to show system audio state", error));
   });
@@ -1387,13 +1581,20 @@ async function boot(): Promise<void> {
     });
   });
 
+  await listen<string>("bundled-server-error", ({ payload }) => {
+    void alert("Lumiverse local server", payload, true);
+  });
   await client.init(settings.localServerSource);
   client.onState = (state) => {
     serverState = state;
     if (state === "running" && openIntegratedBrowserWhenReady) {
-      openIntegratedBrowserWhenReady = false;
       void refreshStatus()
-        .then(() => invoke("show_frontend", { port, customUrl: remoteFrontendUrl() }))
+        .then(async () => {
+          if (!openIntegratedBrowserWhenReady) return;
+          openIntegratedBrowserWhenReady = false;
+          await showIntegratedBrowser();
+          await updateFrontendMenu();
+        })
         .catch((err) => alert("Lumiverse", err instanceof Error ? err.message : String(err), true));
     } else if (state === "stopped" || state === "crashed") {
       openIntegratedBrowserWhenReady = false;
@@ -1401,7 +1602,7 @@ async function boot(): Promise<void> {
       // rather than waiting for the next tick.
       void refreshDiscordPresence();
     }
-    if (!installingDesktopUpdate && (state === "running" || state === "stopped" || state === "crashed")) {
+    if (!installingDesktopUpdate && !changingNetworkAccess && (state === "running" || state === "stopped" || state === "crashed")) {
       busyMessage = null;
     }
     // Re-check on every start, not just the first. The checkout can move
@@ -1420,10 +1621,10 @@ async function boot(): Promise<void> {
     busyMessage = progressText;
     void updateMenu();
   };
-  client.onExit = () => {
-    serverState = "stopped";
+  client.onExit = (code) => {
+    serverState = code === 0 ? "stopped" : "crashed";
     lastStatus = null;
-    if (!installingDesktopUpdate) busyMessage = null;
+    if (!installingDesktopUpdate && !changingNetworkAccess) busyMessage = null;
     void refreshDiscordPresence();
     void updateMenu();
   };
@@ -1441,7 +1642,11 @@ async function boot(): Promise<void> {
   if (repoDir) settings.instanceConnectionConfigured = true;
   if (!usesBundledServer() && !repoDir && !isRemoteMode()) settings.instanceConnectionConfigured = false;
 
+  await refreshNetworkAccess();
   await buildTray();
+  await listen("desktop-frontend-window-state", () => {
+    void updateFrontendMenu().catch((error) => console.warn("Unable to reconcile tray browser state", error));
+  });
   await updateMenu();
   void checkDesktopUpdates();
   setInterval(() => { void checkDesktopUpdates(); }, 6 * 60 * 60 * 1000);
@@ -1472,26 +1677,31 @@ async function boot(): Promise<void> {
     });
   }
   action(async () => {
-    await restoreDesktopSession(updateResume, {
-      remote: isRemoteMode(),
-      canStartServer: usesBundledServer() || Boolean(repoDir && bunPath),
-      autoStartServer: settings.autoStartServer,
-      connectionChosen: settings.instanceConnectionConfigured,
-    }, {
-      startServer,
-      detectExternalServer: async () => {
-        if (!usesBundledServer() && repoDir && bunPath) {
-          await ensureRunner();
-          await refreshStatus();
-        }
-        await detectExternalServer();
-      },
-      showFrontend: async () => {
-        await invoke("show_frontend", { port, customUrl: remoteFrontendUrl() });
-      },
-      chooseConnection: async () => { await invoke("show_frontend_url_settings"); },
-    });
-    await updateMenu();
+    try {
+      await restoreDesktopSession(updateResume, {
+        remote: isRemoteMode(),
+        canStartServer: usesBundledServer() || Boolean(repoDir && bunPath),
+        autoStartServer: settings.autoStartServer,
+        connectionChosen: settings.instanceConnectionConfigured,
+      }, {
+        startServer,
+        detectExternalServer: async () => {
+          if (!usesBundledServer() && repoDir && bunPath) {
+            await ensureRunner();
+            await refreshStatus();
+          }
+          await detectExternalServer();
+        },
+        showFrontend: showIntegratedBrowser,
+        chooseConnection: async () => { await invoke("show_frontend_url_settings"); },
+      });
+      await updateMenu();
+    } finally {
+      const activate = action(activateDesktop);
+      await listen("desktop-activation-requested", activate);
+      // Also consume a request received before the tray finished restoring.
+      activate();
+    }
   })();
 
   setInterval(() => void tick(), POLL_INTERVAL_MS);

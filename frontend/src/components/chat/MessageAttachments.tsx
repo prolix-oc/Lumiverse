@@ -1,9 +1,10 @@
-import { useState, useCallback, useMemo, type CSSProperties, type SyntheticEvent } from 'react'
+import { useState, useCallback, useMemo, useReducer, type CSSProperties, type SyntheticEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Trash2 } from 'lucide-react'
 import type { MessageAttachment } from '@/types/api'
 import { imagesApi } from '@/api/images'
 import { messagesApi } from '@/api/chats'
+import { chatImagePresentationStyle, DEFAULT_CHAT_IMAGE_TARGETS } from '@/lib/chatImagePresentation'
 import { useStore } from '@/store'
 import { useLongPress } from '@/hooks/useLongPress'
 import ContextMenu, { type ContextMenuEntry, type ContextMenuPos } from '@/components/shared/ContextMenu'
@@ -21,13 +22,33 @@ interface MessageAttachmentsProps {
   messageId?: string
 }
 
-function getImageFrameStyle(att: MessageAttachment): CSSProperties | undefined {
-  if (!att.width || !att.height) return undefined
-  const scale = Math.min(1, 240 / att.width, 240 / att.height)
+type ImageSize = { width: number; height: number }
+
+const learnedSizes = new WeakMap<MessageAttachment, ImageSize>()
+// History refreshes can replace attachment objects while their rows are offscreen.
+// Keep a bounded fallback for those cases; never retain the image or its DOM node.
+const MAX_LEARNED_IMAGE_SIZES = 2048
+const learnedSizesByKey = new Map<string, ImageSize>()
+
+function rememberImageSize(att: MessageAttachment, key: string | undefined, size: ImageSize) {
+  learnedSizes.set(att, size)
+  if (!key) return
+  learnedSizesByKey.set(key, size)
+  if (learnedSizesByKey.size > MAX_LEARNED_IMAGE_SIZES) {
+    const oldest = learnedSizesByKey.keys().next().value
+    if (oldest !== undefined) learnedSizesByKey.delete(oldest)
+  }
+}
+
+function getImageFrameStyle(att: MessageAttachment, key: string | undefined): CSSProperties | undefined {
+  const size = att.width && att.height ? att : learnedSizes.get(att) ?? (key ? learnedSizesByKey.get(key) : undefined)
+  if (!size?.width || !size.height) return undefined
+  const { width, height } = size
+  const scale = Math.min(1, 240 / width, 240 / height)
 
   return {
-    aspectRatio: `${att.width} / ${att.height}`,
-    width: Math.max(1, Math.round(att.width * scale)),
+    aspectRatio: `${width} / ${height}`,
+    width: Math.max(1, Math.round(width * scale)),
     maxWidth: '100%',
   }
 }
@@ -56,6 +77,11 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
   const [lightboxImageId, setLightboxImageId] = useState<string | null>(null)
   const [contextMenuPos, setContextMenuPos] = useState<ContextMenuPos | null>(null)
   const [targetImageId, setTargetImageId] = useState<string | null>(null)
+  const size = useStore(s => s.chatImageSize ?? 'default')
+  const alignment = useStore(s => s.chatImageAlignment ?? 'left')
+  const targets = useStore(s => s.chatImageTargets ?? DEFAULT_CHAT_IMAGE_TARGETS)
+  const customSize = !!chatId && !!messageId && targets.attachments && size !== 'default'
+  const customPresentation = !!chatId && !!messageId && targets.attachments && (customSize || alignment !== 'left')
   const messageContextMenuEnabled = useStore((s) => s.messageContextMenuEnabled ?? true)
   const addToast = useStore((s) => s.addToast)
 
@@ -73,6 +99,7 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
   const notifyImageLayout = useCallback((event: SyntheticEvent<HTMLImageElement>) => {
     dispatchMessageContentLayout(event.currentTarget)
   }, [])
+  const [, refreshFrames] = useReducer(n => n + 1, 0)
   const closeContextMenu = useCallback(() => {
     setContextMenuPos(null)
     setTargetImageId(null)
@@ -155,9 +182,12 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
 
   return (
     <>
-      <div className={clsx(styles.attachments, isUser && styles.attachmentsUser)}>
-        {visualMedia.map((att) =>
-          att.type === 'video' ? (
+      <div
+        className={clsx(styles.attachments, isUser && styles.attachmentsUser, customPresentation && styles.customPresentation, customSize && styles.customSize)}
+        style={customPresentation ? chatImagePresentationStyle(size, alignment) : undefined}
+      >
+        {visualMedia.map((att) => {
+          if (att.type === 'video') return (
             <video
               key={att.image_id}
               src={getLocalImageUrl(att)}
@@ -172,12 +202,27 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
               onTouchMove={canActOnImage ? longPress.onTouchMove : undefined}
               onTouchEnd={canActOnImage ? longPress.onTouchEnd : undefined}
             />
-          ) : isUser ? (
+          )
+          const sizeKey = chatId && messageId ? JSON.stringify([chatId, messageId, att.image_id]) : undefined
+          const frame = getImageFrameStyle(att, sizeKey)
+          const imageStyle: CSSProperties = frame || isUser
+            ? { objectFit: 'contain' }
+            : { objectFit: 'contain', width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '240px' }
+          const onLoad = frame ? notifyImageLayout : (event: SyntheticEvent<HTMLImageElement>) => {
+            const { naturalWidth: width, naturalHeight: height } = event.currentTarget
+            if (width && height) {
+              rememberImageSize(att, sizeKey, { width, height })
+              // Use the same frame on first load and every subsequent mount.
+              refreshFrames()
+            }
+            notifyImageLayout(event)
+          }
+          const image = isUser ? (
             <button
               key={att.image_id}
               type="button"
               className={styles.imageThumbUser}
-              style={getImageFrameStyle(att)}
+              style={frame}
               onClick={() => openLightbox(att)}
               onContextMenu={onImageContextMenu(att.image_id)}
               onTouchStart={canActOnImage ? onImageTouchStart(att.image_id) : undefined}
@@ -186,19 +231,19 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
               title={att.original_filename}
             >
               <LazyImage
-                src={getLocalImagePreviewUrl(att)}
+                src={customSize ? getLocalImageUrl(att) : getLocalImagePreviewUrl(att)}
                 alt={att.original_filename}
-                style={{ objectFit: 'contain' }}
+                style={imageStyle}
                 spinnerSize={18}
-                onLoad={notifyImageLayout}
+                onLoad={onLoad}
                 onError={notifyImageLayout}
                 fallback={getRelayPreviewUrl(att) ? (
                   <LazyImage
                     src={getRelayPreviewUrl(att)}
                     alt={att.original_filename}
-                    style={{ objectFit: 'contain' }}
+                    style={imageStyle}
                     spinnerSize={18}
-                    onLoad={notifyImageLayout}
+                    onLoad={onLoad}
                     onError={notifyImageLayout}
                   />
                 ) : null}
@@ -209,7 +254,7 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
               key={att.image_id}
               type="button"
               className={styles.inlineImageBtn}
-              style={getImageFrameStyle(att)}
+              style={frame}
               onClick={() => openLightbox(att)}
               onContextMenu={onImageContextMenu(att.image_id)}
               onTouchStart={canActOnImage ? onImageTouchStart(att.image_id) : undefined}
@@ -217,36 +262,33 @@ export default function MessageAttachments({ attachments, isUser, chatId, messag
               onTouchEnd={canActOnImage ? longPress.onTouchEnd : undefined}
             >
               <LazyImage
-                src={getLocalImagePreviewUrl(att)}
+                src={customSize ? getLocalImageUrl(att) : getLocalImagePreviewUrl(att)}
                 alt={att.original_filename}
                 className={styles.inlineImage}
-                style={att.width && att.height
-                  ? { objectFit: 'contain' }
-                  : { objectFit: 'contain', width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '240px' }
-                }
+                style={imageStyle}
                 containerClassName={styles.inlineImageWrap}
                 spinnerSize={20}
-                onLoad={notifyImageLayout}
+                onLoad={onLoad}
                 onError={notifyImageLayout}
                 fallback={getRelayPreviewUrl(att) ? (
                   <LazyImage
                     src={getRelayPreviewUrl(att)}
                     alt={att.original_filename}
                     className={styles.inlineImage}
-                    style={att.width && att.height
-                      ? { objectFit: 'contain' }
-                      : { objectFit: 'contain', width: 'auto', height: 'auto', maxWidth: '100%', maxHeight: '240px' }
-                    }
+                    style={imageStyle}
                     containerClassName={styles.inlineImageWrap}
                     spinnerSize={20}
-                    onLoad={notifyImageLayout}
+                    onLoad={onLoad}
                     onError={notifyImageLayout}
                   />
                 ) : null}
               />
             </button>
           )
-        )}
+          return customPresentation
+            ? <div key={att.image_id} className={styles.imageRow}>{image}</div>
+            : image
+        })}
       </div>
 
       <ImageLightbox

@@ -387,3 +387,88 @@ for (const model of models) {
 ```
 
 Returns `Array<{ id: string; label: string }>`.
+
+
+## Swarm image availability before completion
+
+Native Swarm WebSocket streams can yield a full-quality image through the
+existing preview event before batch processing and transport cleanup finish.
+It is a provisional preview, not a persisted or accepted result. Keep the
+iterator and cancellation signal alive until terminal done or error. A late
+refusal, provider error, cancellation or premature socket closure can still
+prevent success; consumers must use their normal failed-generation preview
+cleanup rather than treating the early bitmap as saved artwork.
+
+The provider selects the last non-discarded image index after batch settlement.
+Negative grid/intermediate indices cannot replace a requested result. No image
+is persisted through Spindle until the provider returns the accepted result.
+If an image fetch fails and its index is later discarded, that failed candidate
+does not invalidate another accepted result. This does not change the direct
+Comfy workflow proxy or the non-streaming API.
+
+When native timing capture is enabled, image-fetch-complete now measures early
+bitmap availability. The new provider-result-ready milestone follows batch
+settlement and socket cleanup; use that milestone for provider completion
+latency. Preview delivery does not shorten the terminal lifecycle or start a
+new generation slot early.
+
+## Opt-in Swarm stream timing
+
+Hosts advertising `image-gen-stream-trace-v1` can include timing diagnostics in
+`spindle.imageGen.generateStream`. Existing streams are unchanged unless
+`includeTrace: true` is supplied. The existing image generation permission and
+account scoping still apply.
+
+```ts
+if ((spindle.host.capabilities['image-gen-stream-trace-v1'] ?? 0) >= 1) {
+  for await (const event of spindle.imageGen.generateStream({
+    prompt: 'A quiet observatory',
+    includeTrace: true,
+  })) {
+    if (event.type === 'trace') {
+      spindle.log.info(`${event.traceId}: ${event.action}`)
+    } else if (event.type === 'done') {
+      // Final result is available after the host's persistence attempt.
+      spindle.log.info(event.result.imageId ?? 'complete')
+    }
+  }
+}
+```
+
+Trace events carry `traceId`, `action`, epoch `atMs`, and either
+`hostElapsedMs` or `providerElapsedMs`. Optional `details` contain numeric and
+boolean diagnostics, transport labels, or the persisted image ID. Prompts,
+credentials, provider image paths, and image bytes are excluded. Action names
+are diagnostic milestones and may grow; consumers should tolerate unknown
+names. Traces are currently Swarm-only; other providers yield their normal
+status, preview, and done events. `done` remains terminal, so the server-only
+`host-done-posted` log is not emitted into the stream. Failures still end with
+the existing stream error. Abort and iterator cleanup retain their semantics.
+
+### TypeScript upgrade compatibility
+
+`lumiverse-spindle-types` 0.6.83 adds `ImageGenStreamTraceDTO` to
+`ImageGenStreamEventDTO`, including the return type of `generateStream`.
+Exhaustive switches must handle `case 'trace'` when upgrading the types package,
+even for calls that omit `includeTrace`. Consumers that previously treated the
+final `else` branch as a completed result must instead check
+`event.type === 'done'` before accessing `event.result`.
+
+This is a compile-time compatibility change. Hosts still emit trace events only
+when `includeTrace: true` is requested. `host-persist-complete` means the
+persistence attempt finished; inspect `details.persisted` or the final
+`result.imageId` to determine whether the image was saved successfully.
+
+
+### Host console tracing
+
+Console timing logs are off by default, including when an extension requests
+`includeTrace: true`. Extensions can retain those events in their own bounded
+diagnostic capture without adding host console output.
+
+For temporary operator troubleshooting, set `LUMIVERSE_SWARM_TRACE_LOG=1` in
+the backend environment and restart the server. This enables host console
+milestones independently of extension capture; remove the setting and restart
+to disable them. Only the exact value `1` enables this option. With neither
+capture nor console tracing requested, no Swarm timing observer is installed.
+Existing log files are retained; this option controls future output only.

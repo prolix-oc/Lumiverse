@@ -64,12 +64,15 @@ import ImageLightbox from '@/components/shared/ImageLightbox'
 import LazyImage from '@/components/shared/LazyImage'
 import ContextMenu, { type ContextMenuEntry, type ContextMenuPos } from '@/components/shared/ContextMenu'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
+import CardUpdateModal from '@/components/modals/CardUpdateModal'
 import { useLongPress } from '@/hooks/useLongPress'
-import type { Character, CharacterGalleryItem, WorldBook } from '@/types/api'
+import type { CardUpdateApplySummary, CardUpdatePreview, Character, CharacterGalleryItem, WorldBook } from '@/types/api'
 import type { WallpaperRef } from '@/types/store'
 import { toast } from '@/lib/toast'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { galleryImageMarkdown } from '@/lib/galleryImageReference'
+import { characterEmbeddedImageUrls } from '../../../../../src/shared/embedded-images'
+import { getTauriMobilePlatform } from '@/lib/desktopWebView'
 import { wsClient } from '@/ws/client'
 import { EventType } from '@/ws/events'
 import { Button } from '@/components/shared/FormComponents'
@@ -98,8 +101,11 @@ import CharacterLoraTab from './CharacterLoraTab'
 import AlternateFieldEditor from './AlternateFieldEditor'
 import AlternateAvatarManager from './AlternateAvatarManager'
 import type { AlternateAvatarEntry } from './AlternateAvatarManager'
+import { uploadAlternateAvatar } from '@/lib/alternateAvatarUpload'
 import CharacterTokenReportModal, { type CharacterTokenReportItem } from './CharacterTokenReportModal'
-import { GuideViewer } from '@/components/shared/GuideViewer'
+import CharxExportModal from './CharxExportModal'
+import { useCharxExport } from './useCharxExport'
+import { openGuide } from '@/lib/guides/reader-session'
 import {
   getGreetingTitle,
   moveAlternateGreetingMetadata,
@@ -119,19 +125,7 @@ const MAX_PERSPECTIVE_LAYERS = 5
 const GALLERY_MIN_ITEM_WIDTH = 120
 const GALLERY_GAP = 8
 
-interface CharxExportProgress {
-  characterId?: string
-  exportId?: string
-  phase: 'preparing' | 'collecting_assets' | 'compressing' | 'complete' | 'failed'
-  completed?: number
-  total?: number
-  error?: string
-}
 const GALLERY_OVERSCAN = 3
-const MD_IMAGE_RE = /!\[[^\]]*\]\(([^)]+)\)/g
-const HTML_IMG_RE = /<img[^>]+src=["']([^"']+)["']/gi
-const BARE_URL_RE = /\bhttps?:\/\/[^\s<>"']+/gi
-const IMAGE_PATH_RE = /\.(?:apng|avif|bmp|gif|heic|heif|ico|jpe?g|jfif|pjp|pjpeg|png|svg|webp)$/i
 
 type BuiltInTabId = 'core' | 'system' | 'greetings' | 'identity' | 'gallery' | 'expressions' | 'voice' | 'imageLora' | 'advanced'
 type TabId = BuiltInTabId | string
@@ -342,60 +336,6 @@ function isRecord(value: unknown): value is Record<string, any> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
 }
 
-function trimTrailingUrlPunctuation(url: string): string {
-  let trimmed = url.trim()
-
-  while (/[.,!?;:]$/.test(trimmed)) {
-    trimmed = trimmed.slice(0, -1)
-  }
-
-  while (trimmed.endsWith(')') && ((trimmed.match(/\(/g)?.length ?? 0) < (trimmed.match(/\)/g)?.length ?? 0))) {
-    trimmed = trimmed.slice(0, -1)
-  }
-
-  while (trimmed.endsWith(']') && ((trimmed.match(/\[/g)?.length ?? 0) < (trimmed.match(/\]/g)?.length ?? 0))) {
-    trimmed = trimmed.slice(0, -1)
-  }
-
-  return trimmed
-}
-
-function isDirectImageUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url)
-    return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && IMAGE_PATH_RE.test(parsed.pathname)
-  } catch {
-    return false
-  }
-}
-
-function extractEmbeddedImageUrls(text: string): string[] {
-  const seen = new Set<string>()
-  const urls: string[] = []
-  let match: RegExpExecArray | null
-
-  const push = (url: string) => {
-    if (!seen.has(url)) {
-      seen.add(url)
-      urls.push(url)
-    }
-  }
-
-  MD_IMAGE_RE.lastIndex = 0
-  while ((match = MD_IMAGE_RE.exec(text)) !== null) push(match[1])
-
-  HTML_IMG_RE.lastIndex = 0
-  while ((match = HTML_IMG_RE.exec(text)) !== null) push(match[1])
-
-  BARE_URL_RE.lastIndex = 0
-  while ((match = BARE_URL_RE.exec(text)) !== null) {
-    const candidate = trimTrailingUrlPunctuation(match[0])
-    if (isDirectImageUrl(candidate)) push(candidate)
-  }
-
-  return urls
-}
-
 function readPerspectiveLayers(raw: unknown): CharacterPerspectiveLayerInput[] {
   if (Array.isArray(raw)) {
     return raw
@@ -497,7 +437,6 @@ export default function CharacterEditorPage() {
   const [folder, setFolder] = useState('')
   const [fields, setFields] = useState<Record<string, string>>({})
   const [tags, setTags] = useState<string[]>([])
-  const [guideOpen, setGuideOpen] = useState(false)
   const [alternateGreetings, setAlternateGreetings] = useState<string[]>([])
   const [alternateGreetingIds, setAlternateGreetingIds] = useState<string[]>([])
   const [greetingBackgroundPickerIndex, setGreetingBackgroundPickerIndex] = useState<number | null>(null)
@@ -508,6 +447,9 @@ export default function CharacterEditorPage() {
   const [jsonError, setJsonError] = useState<string | null>(null)
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showTokenReport, setShowTokenReport] = useState(false)
+  const [charxExportCharacterId, setCharxExportCharacterId] = useState<string | null>(null)
+  const showCharxExportModal = isOpen && charxExportCharacterId === editingCharacterId
+  const [pendingCardUpdate, setPendingCardUpdate] = useState<{ file: File; preview: CardUpdatePreview } | null>(null)
   const [avatarKey, setAvatarKey] = useState(0)
   const [lorebookImporting, setLorebookImporting] = useState(false)
   const [lorebookResult, setLorebookResult] = useState<string | null>(null)
@@ -534,6 +476,9 @@ export default function CharacterEditorPage() {
   const layersSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const layerSaveLockRef = useRef<Promise<void> | null>(null)
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
+  const pendingFieldValues = useRef<Record<string, Record<string, any>>>({})
+  const fieldSaveLock = useRef<Promise<unknown>>(Promise.resolve())
+  const extensionsSaveLock = useRef<Promise<unknown>>(Promise.resolve())
   const fileRef = useRef<HTMLInputElement>(null)
   const cardReplaceFileRef = useRef<HTMLInputElement>(null)
   const perspectiveLayerFileRef = useRef<HTMLInputElement>(null)
@@ -557,11 +502,12 @@ export default function CharacterEditorPage() {
   useEffect(() => {
     if (!isOpen) return
     const handleEscape = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || pendingCardUpdate || showCharxExportModal) return
       if (e.key === 'Escape') close()
     }
     document.addEventListener('keydown', handleEscape)
     return () => document.removeEventListener('keydown', handleEscape)
-  }, [isOpen, close])
+  }, [isOpen, close, pendingCardUpdate, showCharxExportModal])
 
   useEffect(() => {
     if (!editingCharacterId || character) return
@@ -582,11 +528,6 @@ export default function CharacterEditorPage() {
     return () => { cancelled = true }
   }, [editingCharacterId, character, updateCharInStore, t])
 
-  /// Guide Viewer 
-  useEffect(() => {
-  setGuideOpen(false)
-}, [activeTab])
-
   // Reset tab and force re-sync when switching to a different character.
   // Keyed on editingCharacterId (a stable string) so store-driven object
   // reference changes can never accidentally reset the active tab.
@@ -599,6 +540,7 @@ export default function CharacterEditorPage() {
       setActiveTab('core')
     }
     setShowTokenReport(false)
+    setCharxExportCharacterId(null)
   }, [editingCharacterId])
 
   useEffect(() => {
@@ -708,7 +650,8 @@ export default function CharacterEditorPage() {
     estimateSize: () => galleryRowEstimate,
     overscan: GALLERY_OVERSCAN,
     anchorTo: 'start',
-    useFlushSync: false,
+    // Android flings must commit the visible range before the next paint.
+    useFlushSync: getTauriMobilePlatform() === 'android',
     getItemKey: (index) => {
       const start = index * galleryColumns
       const end = Math.min(start + galleryColumns, galleryItems.length)
@@ -907,48 +850,19 @@ export default function CharacterEditorPage() {
     },
   ] : []
 
-  const handleGalleryExtract = useCallback(async () => {
-    if (!editingCharacterId) return
-    setExtracting(true)
-    try {
-      const items = await characterGalleryApi.extract(editingCharacterId)
-      if (items.length > 0) setGalleryItems((prev) => [...prev, ...items])
-    } catch {
-      // extraction failed
-    } finally {
-      setExtracting(false)
-    }
-  }, [editingCharacterId])
-
-  const embeddedImageCount = useMemo(() => {
-    if (!character) return 0
-    const texts = [
-      character.first_mes,
-      character.description,
-      character.personality,
-      character.scenario,
-      character.mes_example,
-      character.system_prompt,
-      character.post_history_instructions,
-      character.creator_notes,
-      ...(character.alternate_greetings || []),
-      character.extensions ? JSON.stringify(character.extensions) : '',
-    ]
-    const seen = new Set<string>()
-    for (const t of texts) {
-      if (!t) continue
-      for (const url of extractEmbeddedImageUrls(t)) seen.add(url)
-    }
-    return seen.size
-  }, [character])
+  const embeddedImageCount = useMemo(() => character ? characterEmbeddedImageUrls(character).length : 0, [character])
 
   const debouncedSave = useCallback(
     (field: string, value: any) => {
       if (!editingCharacterId) return
       clearTimeout(timers.current[field])
+      pendingFieldValues.current[editingCharacterId] ??= {}
+      pendingFieldValues.current[editingCharacterId][field] = value
       timers.current[field] = setTimeout(() => {
+        delete pendingFieldValues.current[editingCharacterId]?.[field]
         showSaving()
-        browser.updateCharacter(editingCharacterId, { [field]: value })
+        const save = () => browser.updateCharacter(editingCharacterId, { [field]: value })
+        fieldSaveLock.current = fieldSaveLock.current.then(save, save)
       }, DEBOUNCE_MS)
     },
     [editingCharacterId, browser, showSaving]
@@ -1040,10 +954,12 @@ export default function CharacterEditorPage() {
     clearTimeout(timers.current['extensions'])
     timers.current['extensions'] = undefined as unknown as ReturnType<typeof setTimeout>
     const next = pendingExtensionsRef.current
-    if (!next) return
+    if (!next) { await extensionsSaveLock.current; return }
     pendingExtensionsRef.current = null
     showSaving()
-    await browser.updateCharacter(editingCharacterId, { extensions: next })
+    const save = () => browser.updateCharacter(editingCharacterId, { extensions: next })
+    extensionsSaveLock.current = extensionsSaveLock.current.then(save, save)
+    await extensionsSaveLock.current
   }, [editingCharacterId, browser, showSaving])
 
   const mutateExtensions = useCallback(
@@ -1499,29 +1415,21 @@ export default function CharacterEditorPage() {
 
   const { cropModalProps, openCropFlow } = useImageCropFlow(handleCropComplete)
 
-  // Separate crop flow for alternate avatar uploads
+  // Both local files and gallery selections use the same avatar save path.
   const handleAltAvatarCropComplete = useCallback(
-    async (croppedFile: File, originalFile: File) => {
+    async (croppedFile: File, originalFile: File | CharacterGalleryItem) => {
       if (!editingCharacterId || !character) return
       setAltAvatarUploadProgress(0)
       try {
-        // Upload original (full aspect ratio) for lightbox
-        const originalImage = await imagesApi.upload(originalFile, (p) => setAltAvatarUploadProgress(Math.round(p * 0.4)))
-        // Upload cropped for display
-        const image = await imagesApi.upload(croppedFile, (p) => setAltAvatarUploadProgress(40 + Math.round(p * 0.6)))
-        const newId = uuidv7()
-        const entry: AlternateAvatarEntry = {
-          id: newId,
-          image_id: image.id,
-          original_image_id: originalImage.id,
-          label: t('characterEditor.newAvatar'),
-        }
+        const entry = await uploadAlternateAvatar(croppedFile, originalFile, t('characterEditor.newAvatar'), setAltAvatarUploadProgress)
+        if (editingCharacterIdRef.current !== editingCharacterId) return
         mutateExtensions((ext) => {
           const currentAlts = (ext.alternate_avatars || []) as AlternateAvatarEntry[]
           return { ...ext, alternate_avatars: [...currentAlts, entry] }
         }, true)
       } catch (err) {
         console.error('[AltAvatar] Upload failed:', err)
+        toast.error(t('characterBrowser.alternateAvatars.uploadFailed'))
       } finally {
         setAltAvatarUploadProgress(null)
       }
@@ -1550,31 +1458,29 @@ export default function CharacterEditorPage() {
     [openCropFlow]
   )
 
-  const handleReplaceCard = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0]
-      e.target.value = ''
-      if (!file || !editingCharacterId || replacingCard) return
-
-      // An older debounce firing after the replacement would otherwise restore
-      // stale editor values over the newly-uploaded card.
+  const handleCardUpdateApplied = useCallback(
+    (updated: Character, summary: CardUpdateApplySummary) => {
+      if (!editingCharacterId) return
+      // An older debounce firing after the update would otherwise restore
+      // stale editor values over the newly-merged card.
       for (const timer of Object.values(timers.current)) clearTimeout(timer)
       pendingExtensionsRef.current = null
       if (layersSaveTimerRef.current) clearTimeout(layersSaveTimerRef.current)
 
-      setReplacingCard(true)
-      try {
-        const updated = await charactersApi.replaceCard(editingCharacterId, file)
-        lastSyncedId.current = null
-        updateCharInStore(editingCharacterId, updated)
-        toast.success(t('characterEditor.replaceCardSuccess'))
-      } catch (err: any) {
-        toast.error(err?.body?.error || err?.message || t('characterEditor.replaceCardFailed'))
-      } finally {
-        setReplacingCard(false)
+      lastSyncedId.current = null
+      updateCharInStore(editingCharacterId, updated)
+      if (summary.avatarUpdated === 'replace_primary') {
+        setAvatarKey((k) => k + 1)
       }
+      setPendingCardUpdate(null)
+      toast.success(
+        t('characterEditor.replaceCardSuccess', {
+          name: updated.name,
+          count: summary.updatedFields.length,
+        }),
+      )
     },
-    [editingCharacterId, replacingCard, t, updateCharInStore]
+    [editingCharacterId, t, updateCharInStore]
   )
 
   const perspectiveLayers = useMemo<CharacterPerspectiveLayerInput[]>(() => {
@@ -1626,6 +1532,63 @@ export default function CharacterEditorPage() {
       void flushPerspectiveLayersSave()
     }, 400)
   }, [flushPerspectiveLayersSave])
+
+  const handleGalleryExtract = useCallback(async () => {
+    if (!editingCharacterId || extracting) return
+    const characterId = editingCharacterId
+    setExtracting(true)
+    try {
+      // Finish debounced edits before the server scans and rewrites the card.
+      for (const timer of Object.values(timers.current)) clearTimeout(timer)
+      const pending = pendingFieldValues.current[characterId] ?? {}
+      delete pendingFieldValues.current[characterId]
+      await fieldSaveLock.current
+      if (Object.keys(pending).length) await browser.updateCharacter(characterId, pending)
+      await flushExtensionsSave()
+      if (layersSaveTimerRef.current) clearTimeout(layersSaveTimerRef.current)
+      await flushPerspectiveLayersSave()
+      const items = await characterGalleryApi.extract(characterId)
+      const updated = await charactersApi.get(characterId)
+      if (editingCharacterIdRef.current === characterId) {
+        lastSyncedId.current = null
+        setGalleryItems((prev) => [...prev, ...items])
+      }
+      updateCharInStore(characterId, updated)
+    } catch (err: any) {
+      toast.error(err?.body?.error || err?.message || t('characterEditor.embeddedImagesImportFailed'))
+    } finally {
+      setExtracting(false)
+    }
+  }, [editingCharacterId, extracting, browser, flushExtensionsSave, flushPerspectiveLayersSave, updateCharInStore, t])
+
+  const handleReplaceCard = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0]
+      e.target.value = ''
+      if (!file || !editingCharacterId || replacingCard) return
+
+      setReplacingCard(true)
+      try {
+        // Finish local edits before taking the snapshot shown in the merge dialog.
+        // A delayed save must not race with the eventual selective update.
+        for (const timer of Object.values(timers.current)) clearTimeout(timer)
+        const pending = pendingFieldValues.current[editingCharacterId] ?? {}
+        delete pendingFieldValues.current[editingCharacterId]
+        await fieldSaveLock.current
+        if (Object.keys(pending).length) await browser.updateCharacter(editingCharacterId, pending)
+        await flushExtensionsSave()
+        if (layersSaveTimerRef.current) clearTimeout(layersSaveTimerRef.current)
+        await flushPerspectiveLayersSave()
+        const preview = await charactersApi.previewCardUpdate(editingCharacterId, file)
+        setPendingCardUpdate({ file, preview })
+      } catch (err: any) {
+        toast.error(err?.body?.error || err?.message || t('characterEditor.replaceCardFailed'))
+      } finally {
+        setReplacingCard(false)
+      }
+    },
+    [editingCharacterId, replacingCard, t, browser, flushExtensionsSave, flushPerspectiveLayersSave]
+  )
 
   // Flush any pending layer edits when the editor closes or the character changes.
   useEffect(() => () => {
@@ -1800,79 +1763,22 @@ export default function CharacterEditorPage() {
   }, [addPersona, character, close, creatingPersona, fields.description, fields.personality, name, openDrawer, setSelectedPersonaId, t, updatePersona])
 
   const [showExportMenu, setShowExportMenu] = useState(false)
-  const [exporting, setExporting] = useState(false)
+  const [exportingCard, setExportingCard] = useState(false)
+  const { exporting: exportingCharx, exportCharx } = useCharxExport()
+  const exporting = exportingCard || exportingCharx
   const [headerActionMenuPosition, setHeaderActionMenuPosition] = useState<ContextMenuPos | null>(null)
   const exportMenuRef = useRef<HTMLDivElement>(null)
-  const activeCharxExportRef = useRef<{
-    exportId: string
-    characterId: string
-    characterName: string
-    toastId: string
-  } | null>(null)
-
-  useEffect(() => {
-    return wsClient.on(EventType.CHARACTER_EXPORT_PROGRESS, (payload: CharxExportProgress) => {
-      const active = activeCharxExportRef.current
-      if (!active || payload.exportId !== active.exportId || payload.characterId !== active.characterId) return
-
-      if (payload.phase === 'collecting_assets') {
-        toast.update(active.toastId, {
-          message: t('characterEditor.exportAssetsProgress', {
-            completed: payload.completed ?? 0,
-            total: payload.total ?? 0,
-          }),
-        })
-        return
-      }
-      if (payload.phase === 'compressing') {
-        toast.update(active.toastId, { message: t('characterEditor.exportCompressing') })
-        return
-      }
-      if (payload.phase === 'complete') {
-        toast.dismiss(active.toastId)
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.success(t('characterEditor.exportSuccess', { name: active.characterName, format: 'CHARX' }))
-        return
-      }
-      if (payload.phase === 'failed') {
-        toast.dismiss(active.toastId)
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.error(t('characterEditor.exportFailed', { error: payload.error || t('characterEditor.unknownError') }))
-      }
-    })
-  }, [t])
-
-  const handleExport = useCallback(async (format: 'json' | 'png' | 'charx') => {
+  const charxExportTrigger = useRef<HTMLButtonElement | null>(null)
+  const handleExport = useCallback(async (format: 'json' | 'png') => {
     if (!editingCharacterId || !character) return
-    setExporting(true)
+    setExportingCard(true)
     setShowExportMenu(false)
-    const formatLabel = format === 'charx' ? 'CHARX' : format === 'png' ? 'PNG' : 'JSON'
+    const formatLabel = format === 'png' ? 'PNG' : 'JSON'
     const toastId = toast.info(t('characterEditor.preparingExport', { format: formatLabel }), {
       title: t('characterEditor.exporting'),
-      duration: format === 'charx' ? 0 : 60_000,
+      duration: 60_000,
       dismissible: false,
     })
-
-    if (format === 'charx') {
-      const exportId = uuidv7()
-      activeCharxExportRef.current = {
-        exportId,
-        characterId: editingCharacterId,
-        characterName: character.name,
-        toastId,
-      }
-      try {
-        charactersApi.downloadCharxExport(editingCharacterId, exportId, character.name)
-      } catch (err) {
-        activeCharxExportRef.current = null
-        setExporting(false)
-        toast.dismiss(toastId)
-        toast.error(t('characterEditor.exportFailed', { error: err instanceof Error ? err.message : t('characterEditor.unknownError') }))
-      }
-      return
-    }
 
     try {
       await charactersApi.exportCharacter(editingCharacterId, format, character.name)
@@ -1883,9 +1789,16 @@ export default function CharacterEditorPage() {
       toast.dismiss(toastId)
       toast.error(t('characterEditor.exportFailed', { error: err instanceof Error ? err.message : t('characterEditor.unknownError') }))
     } finally {
-      setExporting(false)
+      setExportingCard(false)
     }
   }, [editingCharacterId, character, t])
+
+  function openCharxExportModal(trigger: HTMLButtonElement | null) {
+    charxExportTrigger.current = trigger
+    setHeaderActionMenuPosition(null)
+    setShowExportMenu(false)
+    setCharxExportCharacterId(editingCharacterId)
+  }
 
   const headerActionMenuItems: ContextMenuEntry[] = [
     {
@@ -1943,10 +1856,7 @@ export default function CharacterEditorPage() {
       label: t('characterEditor.exportCharx'),
       icon: <Download size={14} />,
       disabled: exporting,
-      onClick: () => {
-        setHeaderActionMenuPosition(null)
-        void handleExport('charx')
-      },
+      onClick: () => openCharxExportModal(charxExportTrigger.current),
     },
     { key: 'duplicate-divider', type: 'divider' },
     {
@@ -2069,7 +1979,7 @@ export default function CharacterEditorPage() {
                   <input
                     ref={cardReplaceFileRef}
                     type="file"
-                    accept=".json,application/json,.png,image/png"
+                    accept=".json,application/json,.png,image/png,.charx,.jpg,.jpeg"
                     className={styles.hiddenInput}
                     onChange={handleReplaceCard}
                   />
@@ -2138,7 +2048,9 @@ export default function CharacterEditorPage() {
                         <div className={styles.exportDropdown}>
                           <button onClick={() => handleExport('json')}>{t('characterEditor.exportJson')}</button>
                           <button onClick={() => handleExport('png')}>{t('characterEditor.exportPng')}</button>
-                          <button onClick={() => handleExport('charx')}>{t('characterEditor.exportCharx')}</button>
+                          <button onClick={() => openCharxExportModal(exportMenuRef.current?.querySelector('button') ?? null)}>
+                            {t('characterEditor.exportCharx')}
+                          </button>
                         </div>
                       )}
                     </div>
@@ -2159,6 +2071,7 @@ export default function CharacterEditorPage() {
                       size="icon"
                       variant="ghost"
                       onClick={(e) => {
+                        charxExportTrigger.current = e.currentTarget
                         const rect = e.currentTarget.getBoundingClientRect()
                         setHeaderActionMenuPosition((position) => position ? null : { x: rect.right, y: rect.bottom + 4 })
                       }}
@@ -2184,6 +2097,7 @@ export default function CharacterEditorPage() {
                       activeTab === tab.id && styles.tabActive,
                   )}
                     onClick={() => setActiveTab(tab.id)}
+                    disabled={extracting}
                 >
                  {tab.label}
                 </button>
@@ -2522,6 +2436,8 @@ export default function CharacterEditorPage() {
                         </div>
                       </div>
                       <AlternateAvatarManager
+                        key={editingCharacterId}
+                        characterId={editingCharacterId!}
                         primaryImageId={character?.image_id || null}
                         alternates={(workingExtensions.alternate_avatars || []) as AlternateAvatarEntry[]}
                         onChange={handleAlternateAvatarsChange}
@@ -2530,6 +2446,7 @@ export default function CharacterEditorPage() {
                         greetingCount={1 + alternateGreetings.length}
                         onBindingsChange={handleAvatarBindingsChange}
                         openCropFlow={openAltAvatarCropFlow}
+                        onGalleryCropComplete={handleAltAvatarCropComplete}
                         activeChatAvatarId={activeChatId ? activeChatAvatarId : undefined}
                         onAvatarSelect={activeChatId ? handleAvatarSelect : undefined}
                         uploadProgress={altAvatarUploadProgress}
@@ -2614,7 +2531,7 @@ export default function CharacterEditorPage() {
                   )}
 
                   {activeTab === 'expressions' && character && (
-                    <ExpressionEditorTab characterId={character.id} chubSourcePath={chubSourcePath} />
+                    <ExpressionEditorTab key={character.id} characterId={character.id} chubSourcePath={chubSourcePath} />
                   )}
 
                   {activeTab === 'voice' && (
@@ -2830,7 +2747,10 @@ export default function CharacterEditorPage() {
                       <button
                         type="button"
                         className={styles.extensionGuideButton}
-                        onClick={() => setGuideOpen(true)}
+                        onClick={(event) => {
+                          const { guide, title } = activeExtensionTab
+                          if (guide) openGuide({ ...guide, kind: 'markdown' }, title, event.currentTarget)
+                        }}
                         aria-label={`Open guide for ${activeExtensionTab.title}`}
                         title="Open guide"
                       >
@@ -2854,6 +2774,18 @@ export default function CharacterEditorPage() {
 
     <ImageCropModal {...cropModalProps} />
     <ImageCropModal {...altAvatarCropProps} />
+    {showCharxExportModal && character && (
+      <CharxExportModal
+        onClose={() => {
+          setCharxExportCharacterId(null)
+          charxExportTrigger.current?.focus()
+        }}
+        onExport={(images) => {
+          setCharxExportCharacterId(null)
+          void exportCharx(character.id, character.name, images)
+        }}
+      />
+    )}
     <ContextMenu
       position={galleryContextMenu?.pos ?? null}
       items={galleryContextMenuItems}
@@ -2878,17 +2810,6 @@ export default function CharacterEditorPage() {
         }}
       />
     )}
-    {activeExtensionTab?.guide && (
-  <GuideViewer
-    isOpen={guideOpen}
-    onClose={() => setGuideOpen(false)}
-    guide={{
-      kind: 'markdown',
-      ...activeExtensionTab.guide,
-    }}
-    title={activeExtensionTab.title}
-  />
-)}
 
     {character && (
       <CharacterTokenReportModal
@@ -2896,6 +2817,17 @@ export default function CharacterEditorPage() {
         onClose={() => setShowTokenReport(false)}
         characterName={name || character.name}
         items={tokenReportItems}
+      />
+    )}
+
+    {character && (
+      <CardUpdateModal
+        isOpen={!!pendingCardUpdate}
+        file={pendingCardUpdate?.file ?? null}
+        preview={pendingCardUpdate?.preview ?? null}
+        initialTargetCharacter={character}
+        onApplied={handleCardUpdateApplied}
+        onClose={() => setPendingCardUpdate(null)}
       />
     )}
 

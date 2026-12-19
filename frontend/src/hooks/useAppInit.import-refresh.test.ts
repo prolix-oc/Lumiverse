@@ -1,7 +1,10 @@
+import { uuidv4 } from "../lib/uuid";
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
 import { subscribeImportedDataRefresh } from '@/lib/import-data-events'
 
 const flush = mock(async () => {})
+const reload = mock(() => {})
+mock.module('@/lib/import-data-reload', () => ({ reloadImportedData: reload, takeImportReloadReceipt: () => null }))
 const fetchBootstrap = mock()
 const fetchLanding = mock()
 const listLoadouts = mock(async () => [{ id: 'restored-loadout' }])
@@ -34,9 +37,10 @@ beforeEach(() => {
     setRegexScripts: (data: unknown) => { state.regexScripts = data },
     setLandingRecentChats: (data: unknown) => { state.landingRecentChats = data },
     setCouncilSettings: (data: unknown) => { state.councilSettings = data }, setCouncilPersistenceTarget() {},
-    hydrateCouncilTools() {},
+    setAvailableCouncilTools() {},
   }
   flush.mockReset().mockResolvedValue(undefined)
+  reload.mockReset()
   loadSettings.mockClear()
   fetchBootstrap.mockReset().mockResolvedValue({ payload: {
     startupSettings: {}, llm: { connections: page([{ id: 'restored-connection' }]), providers: [] },
@@ -53,49 +57,42 @@ beforeEach(() => {
 })
 afterEach(() => unsubscribe?.())
 
-test('rehydrates already-loaded data once for WebSocket and polling completion', async () => {
+test('restarts every data view once after pending settings commit for duplicate completion signals', async () => {
   const refreshed = mock(() => {})
   unsubscribe = subscribeImportedDataRefresh(refreshed)
   let finishFlush!: () => void
   flush.mockImplementationOnce(() => new Promise<void>((resolve) => { finishFlush = resolve }))
-  const jobId = crypto.randomUUID()
+  const jobId = uuidv4()
   const first = refreshAppDataAfterImport(jobId)
   expect(refreshAppDataAfterImport(jobId)).toBe(first)
   expect(fetchBootstrap).not.toHaveBeenCalled()
+  expect(reload).not.toHaveBeenCalled()
   finishFlush()
   await first
-  expect(loadSettings).toHaveBeenCalledTimes(1)
-  expect(fetchBootstrap).toHaveBeenCalledTimes(1)
-  expect(refreshed).toHaveBeenCalledTimes(1)
-  expect(state).toMatchObject({
-    charactersLoaded: false, packsWithItems: {}, loomRegistry: {},
-    profiles: [{ id: 'restored-connection' }], decisionProfiles: [{ id: 'restored-decision' }],
-    sttProfiles: [{ id: 'restored-stt' }], ttsProfiles: [{ id: 'restored-tts' }],
-    imageGenProfiles: [{ id: 'restored-imagegen' }], packs: [{ id: 'restored-pack' }],
-    personas: [{ id: 'restored-persona' }], regexScripts: [{ id: 'restored-regex' }],
-    loadouts: [{ id: 'restored-loadout' }], landingRecentChats: { data: [{ id: 'restored-chat' }] },
-  })
+  expect(reload).toHaveBeenCalledTimes(1)
+  expect(fetchBootstrap).not.toHaveBeenCalled()
+  expect(refreshed).not.toHaveBeenCalled()
 })
 
 test('discarding an old-user response cannot hydrate the next signed-in account', async () => {
   let finish!: (value: any) => void
-  fetchBootstrap.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
-  const payload = (await fetchLanding()).payload
+  flush.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
   const refreshed = mock(() => {})
   unsubscribe = subscribeImportedDataRefresh(refreshed)
-  const refresh = refreshAppDataAfterImport(crypto.randomUUID())
+  const refresh = refreshAppDataAfterImport(uuidv4())
   await Bun.sleep(0)
   state.user = { id: 'other-owner' }
-  finish({ payload, errors: {} })
+  finish(undefined)
   await refresh
   expect(state.profiles).toBeUndefined()
   expect(refreshed).not.toHaveBeenCalled()
+  expect(reload).not.toHaveBeenCalled()
 })
 
 test('a failed settings flush can be retried for the same completed job', async () => {
   flush.mockRejectedValueOnce(new Error('offline'))
-  const jobId = crypto.randomUUID()
+  const jobId = uuidv4()
   await expect(refreshAppDataAfterImport(jobId)).rejects.toThrow('offline')
   await refreshAppDataAfterImport(jobId)
-  expect(state.profiles).toEqual([{ id: 'restored-connection' }])
+  expect(reload).toHaveBeenCalledTimes(1)
 })

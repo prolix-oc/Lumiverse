@@ -2,7 +2,7 @@ import type { ComfyUIObjectInfo } from "./comfyui-discovery";
 
 export type ComfyUIWorkflowFieldOptions = Record<string, string[]>;
 
-function extractFieldOptions(fieldSchema: unknown): string[] {
+export function extractComfyUIFieldOptions(fieldSchema: unknown): string[] {
   if (!Array.isArray(fieldSchema)) return [];
 
   if (Array.isArray(fieldSchema[0])) {
@@ -52,7 +52,7 @@ export function buildComfyUIWorkflowFieldOptions(
     for (const [fieldName, schema] of Object.entries(declaredFields)) {
       if (isLinkedWorkflowInput(inputs[fieldName])) continue;
 
-      const options = extractFieldOptions(schema);
+      const options = extractComfyUIFieldOptions(schema);
       if (options.length === 0) continue;
 
       fieldOptions[`${nodeId}:${fieldName}`] = options;

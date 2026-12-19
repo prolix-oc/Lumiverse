@@ -1,7 +1,9 @@
+import { uuidv4 } from "../utils/uuid";
 import { getDb } from "../db/connection";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { getProvider } from "../llm/registry";
+import { NANOGPT_API_BASE_URL } from "../llm/providers/nanogpt";
 import { env } from "../env";
 import * as settingsSvc from "./settings.service";
 import * as secretsSvc from "./secrets.service";
@@ -140,9 +142,11 @@ export function connectionSecretKey(id: string): string {
 /** Resolve effective API URL, accounting for provider-specific metadata flags. */
 export function resolveEffectiveApiUrl(profile: { provider: string; api_url?: string | null; metadata?: Record<string, any> | null }): string {
   const url = (profile.api_url || "").trim();
-  if (profile.provider === "nanogpt" && profile.metadata?.use_subscription_api) {
-    if (!url) return "https://nano-gpt.com/api/subscription/v1";
-    return url.replace("/api/v1", "/api/subscription/v1");
+  if (profile.provider === "nanogpt") {
+    const baseUrl = url || NANOGPT_API_BASE_URL;
+    return profile.metadata?.use_subscription_api
+      ? baseUrl.replace("/api/v1", "/api/subscription/v1")
+      : baseUrl;
   }
   if (profile.provider === "zai") {
     return resolveZaiApiUrl(url, profile.metadata?.use_coding_plan_endpoint === true);
@@ -168,17 +172,17 @@ export function resolveEffectiveApiUrl(profile: { provider: string; api_url?: st
 }
 
 export function resolveNanoGptSubscriptionUsageUrl(profile: { api_url?: string | null }): string {
-  const fallback = "https://nano-gpt.com/api/subscription/v1/usage";
-  const rawUrl = (profile.api_url || "").trim() || "https://nano-gpt.com/api/v1";
+  const path = "/api/subscription/v1/usage";
+  const rawUrl = profile.api_url?.trim() || NANOGPT_API_BASE_URL;
 
   try {
     const url = new URL(rawUrl);
-    url.pathname = "/api/subscription/v1/usage";
+    url.pathname = path;
     url.search = "";
     url.hash = "";
     return url.toString();
   } catch {
-    return fallback;
+    return new URL(path, NANOGPT_API_BASE_URL).toString();
   }
 }
 
@@ -457,7 +461,7 @@ export function resolveEditAndSendConnectionId(
 }
 
 export async function createConnection(userId: string, input: CreateConnectionProfileInput): Promise<ConnectionProfile> {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const now = Math.floor(Date.now() / 1000);
 
   if (input.is_default) {
@@ -484,6 +488,7 @@ export async function createConnection(userId: string, input: CreateConnectionPr
       now, now
     );
 
+  eventBus.emit(EventType.CONNECTION_ORGANIZATION_CHANGED, { kind: 'llm' }, userId);
   return getConnection(userId, id)!;
 }
 
@@ -532,7 +537,7 @@ export async function duplicateConnection(userId: string, id: string): Promise<C
   const existing = getConnection(userId, id);
   if (!existing) return null;
 
-  const newId = crypto.randomUUID();
+  const newId = uuidv4();
   const now = Math.floor(Date.now() / 1000);
 
   // Strip reasoningBindings from metadata copy to avoid bound state conflicts
@@ -567,13 +572,14 @@ export async function duplicateConnection(userId: string, id: string): Promise<C
     );
 
   const profile = getConnection(userId, newId)!;
-  eventBus.emit(EventType.CONNECTION_PROFILE_LOADED, { id: newId, profile }, userId);
+  eventBus.emit(EventType.CONNECTION_PROFILE_LOADED, { id: newId, profile, duplicatedFromId: id }, userId);
   return profile;
 }
 
 export async function deleteConnection(userId: string, id: string): Promise<boolean> {
   const deleted = getDb().query("DELETE FROM connection_profiles WHERE id = ? AND user_id = ?").run(id, userId).changes > 0;
   if (deleted) {
+    eventBus.emit(EventType.CONNECTION_ORGANIZATION_CHANGED, { kind: 'llm' }, userId);
     // Cleanup the connection's secret
     secretsSvc.deleteSecret(userId, connectionSecretKey(id));
     await settingsSvc.deleteSettingAsync(userId, `presetProfile:connection:${id}`);

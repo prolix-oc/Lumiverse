@@ -1,5 +1,6 @@
 import * as embeddingsSvc from "./embeddings.service";
 import { getDb } from "../db/connection";
+import { isInferenceSchedulingEnabled, withInferenceLease } from "./inference-scheduler";
 import { scheduleChatMemoryRefresh } from "./chat-memory-cache.service";
 import {
   canUseChatChunkVectorizationSubprocess,
@@ -20,6 +21,7 @@ import {
   isWorldBookEntryVectorEligible,
   worldBookVectorSettingsFingerprint,
 } from "./world-book-vector-state";
+import { worldBookVectorRetryEligibleSql } from "./world-book-vector-retry";
 import { loadWorldBookVectorSettings } from "./world-book-vector-settings.service";
 
 interface VectorizationJob {
@@ -85,7 +87,8 @@ function nextProcessDelayMs(jobs: Array<Pick<VectorizationJob, "type" | "queuedA
 }
 
 function shouldProcessWorldBookVectorizationJob(row: any, job: VectorizationJob | undefined): boolean {
-  return normalizeWorldBookVectorIndexStatus(row) !== "indexed" || job?.supersedesIndexed === true;
+  return row.retry_eligible !== 0 &&
+    (normalizeWorldBookVectorIndexStatus(row) !== "indexed" || job?.supersedesIndexed === true);
 }
 
 function rowToWorldBookEntry(row: any): WorldBookEntry {
@@ -164,7 +167,9 @@ class VectorizationQueue {
     const delayMs = nextProcessDelayMs(this.queue, Date.now());
     this.processingTimer = setTimeout(() => {
       this.processingTimer = null;
-      this.processQueue();
+      void this.processQueue().catch((err) => {
+        console.error("[vectorization] Queue processing failed:", err);
+      });
     }, delayMs);
   }
 
@@ -214,6 +219,7 @@ class VectorizationQueue {
       }
     } finally {
       this.processing = false;
+      if (this.queue.length > 0 && !this.processingTimer) this.scheduleProcessing();
     }
   }
 
@@ -251,7 +257,22 @@ class VectorizationQueue {
       let result: ChatChunkVectorizationBatchResult;
       if (canUseChatChunkVectorizationSubprocess()) {
         try {
-          result = await processChatChunkVectorizationBatchInSubprocess(tasks);
+          // The subprocess performs the embedding HTTP call, so lease the
+          // batch from the host while it runs. One dispatch is bounded by the
+          // queue's batch size, which keeps interactive preemption responsive.
+          result = await withInferenceLease(
+            {
+              userId: jobs[0].userId,
+              endpoint: isInferenceSchedulingEnabled(jobs[0].userId)
+                ? embeddingsSvc.resolvePrimaryEmbeddingEndpoint(jobs[0].userId)
+                : null,
+              requestClass: "bulk",
+              purpose: "chat-chunk-vectorization",
+            },
+            (lease) => processChatChunkVectorizationBatchInSubprocess(tasks, {
+              signal: lease.signal,
+            }),
+          );
         } catch (err) {
           if (!isChatChunkVectorizationSubprocessStartupError(err)) throw err;
           warnChatChunkVectorizationFallback();
@@ -278,6 +299,12 @@ class VectorizationQueue {
         console.info(`[vectorization] Processed ${result.processedCount} chunk(s)`);
       }
     } catch (err) {
+      // Preemption is deliberate, not a failure: requeue at the same priority
+      // so interactive traffic can use the model without decaying this work.
+      if ((err as { code?: string } | null)?.code === "INFERENCE_PREEMPTED") {
+        for (const job of jobs) this.add(job);
+        return;
+      }
       console.warn("[vectorization] Chunk batch failed, requeueing with lower priority", err);
       for (const job of jobs) {
         if (job.priority > 0) {
@@ -294,7 +321,7 @@ class VectorizationQueue {
     const placeholders = entryIds.map(() => "?").join(", ");
     const rows = getDb()
       .query(`
-        SELECT e.*, wb.name AS world_book_name
+        SELECT e.*, wb.name AS world_book_name, ${worldBookVectorRetryEligibleSql("e")} AS retry_eligible
         FROM world_book_entries e
         JOIN world_books wb ON wb.id = e.world_book_id
         WHERE wb.user_id = ?
@@ -305,12 +332,12 @@ class VectorizationQueue {
 
     const jobsByEntryId = new Map(jobs.map((job) => [job.worldBookEntryId, job] as const));
     const rowsToProcess = rows.filter((row) => shouldProcessWorldBookVectorizationJob(row, jobsByEntryId.get(String(row.id))));
-    if (rowsToProcess.length === 0) return;
+    if (rows.length === 0) return;
 
     const entries = rowsToProcess.map(rowToWorldBookEntry);
-    const settingsFingerprint = worldBookVectorSettingsFingerprint(loadWorldBookVectorSettings(jobs[0].userId));
+    const userId = jobs[0].userId;
     const bookCounts = new Map<string, number>();
-    for (const row of rowsToProcess) {
+    for (const row of rows) {
       const name = String(row.world_book_name || "Untitled world book");
       bookCounts.set(name, (bookCounts.get(name) ?? 0) + 1);
     }
@@ -318,32 +345,45 @@ class VectorizationQueue {
     const bookLabel = bookParts.length === 1
       ? bookParts[0]
       : `${bookParts.slice(0, 5).join(", ")}${bookParts.length > 5 ? `, +${bookParts.length - 5} more books` : ""}`;
-    let configFingerprint: string | null = null;
-    try {
-      const cfg = await embeddingsSvc.getEmbeddingConfig(jobs[0].userId);
-      configFingerprint = embeddingsSvc.getWorldBookVectorWriteFingerprint(cfg);
-      await embeddingsSvc.reindexWorldBookEntries(jobs[0].userId, entries, {
-        batchSize: Math.max(1, Math.min(cfg.batch_size, entries.length, 200)),
-        force: true,
-        optimizeAfter: false,
-        rebuildVectorIndex: false,
-      });
-      console.info(`[vectorization] Processed ${entries.length} world book entr${entries.length === 1 ? "y" : "ies"} for ${bookParts.length === 1 ? bookLabel : `multiple books: ${bookLabel}`}`);
-    } catch (err) {
-      const errorMsg = String(err instanceof Error ? err.message : err);
-      console.warn("[vectorization] World book batch failed, marked as error:", errorMsg);
-      if (configFingerprint) {
-        await embeddingsSvc.markWorldBookEntriesVectorErrorIfCurrent(
-          jobs[0].userId,
-          entries.filter(isWorldBookEntryVectorEligible),
-          errorMsg,
-          settingsFingerprint,
-          configFingerprint,
-        );
-      } else {
-        console.warn("[vectorization] Skipped world-book error-state update because the job config fingerprint was unavailable");
+    let indexed = 0;
+    let failed = 0;
+    let deferred = entryIds.length - entries.length;
+    let removed = 0;
+    if (entries.length > 0) {
+      const settingsFingerprint = worldBookVectorSettingsFingerprint(loadWorldBookVectorSettings(userId));
+      let configFingerprint: string | undefined;
+      try {
+        configFingerprint = embeddingsSvc.getWorldBookReindexConfigFingerprint(userId);
+        const result = await embeddingsSvc.reindexWorldBookEntries(userId, entries, {
+          force: true,
+          optimizeAfter: false,
+          rebuildVectorIndex: false,
+          background: true,
+        });
+        ({ indexed, failed, removed } = result);
+        deferred += result.deferred;
+      } catch (err) {
+        console.warn("[vectorization] World-book reindex failed:", err);
+        if (configFingerprint) {
+          try {
+            failed = await embeddingsSvc.markWorldBookEntriesVectorErrorIfCurrent(
+              userId,
+              entries.filter(isWorldBookEntryVectorEligible),
+              err,
+              settingsFingerprint,
+              configFingerprint,
+              true,
+            );
+          } catch (stateError) {
+            console.warn("[vectorization] Failed to record world-book indexing error:", stateError);
+          }
+        }
+        deferred += entries.length - failed;
       }
     }
+    console[failed > 0 ? "warn" : "info"](
+      `[vectorization] World book indexing for ${bookLabel}: indexed ${indexed}, failed ${failed}, deferred ${deferred}, removed ${removed}`,
+    );
   }
 
   getStatus() {
@@ -437,47 +477,46 @@ export function queueWorldBookEntryVectorization(
   });
 }
 
-function sweepWorldBookVectorizationQueue() {
-  void (async () => {
-    try {
-      const users = getDb().query(
-        `SELECT DISTINCT wb.user_id as user_id
+async function sweepWorldBookVectorizationQueue() {
+  try {
+    const users = getDb().query(
+      `SELECT DISTINCT wb.user_id AS user_id
+       FROM world_book_entries e
+       JOIN world_books wb ON wb.id = e.world_book_id
+       WHERE e.vectorized = 1`
+    ).all() as Array<{ user_id: string }>;
+
+    for (const { user_id: userId } of users) {
+      const cfg = await embeddingsSvc.getEmbeddingConfig(userId);
+      if (!cfg.enabled || !cfg.vectorize_world_books || !cfg.has_api_key) continue;
+
+      const rows = getDb().query(
+        `SELECT e.id
          FROM world_book_entries e
          JOIN world_books wb ON wb.id = e.world_book_id
-         WHERE e.vectorized = 1`
-      ).all() as Array<{ user_id: string }>;
+         WHERE wb.user_id = ?
+           AND e.vectorized = 1
+           AND e.disabled = 0
+           AND length(trim(e.content)) > 0
+           AND e.vector_index_status IN ('pending', 'error', 'not_enabled')
+           AND ${worldBookVectorRetryEligibleSql("e")}
+         ORDER BY CASE e.vector_index_status
+           WHEN 'pending' THEN 0
+           WHEN 'error' THEN 1
+           ELSE 2
+         END,
+         COALESCE(e.vector_indexed_at, 0) ASC,
+         e.updated_at ASC
+         LIMIT ?`
+      ).all(userId, WORLD_BOOK_SWEEP_LIMIT_PER_USER) as Array<{ id: string }>;
 
-      for (const { user_id: userId } of users) {
-        const cfg = await embeddingsSvc.getEmbeddingConfig(userId);
-        if (!cfg.enabled || !cfg.vectorize_world_books || !cfg.has_api_key) continue;
-
-        const rows = getDb().query(
-          `SELECT e.id
-           FROM world_book_entries e
-           JOIN world_books wb ON wb.id = e.world_book_id
-           WHERE wb.user_id = ?
-             AND e.vectorized = 1
-             AND e.disabled = 0
-             AND length(trim(e.content)) > 0
-             AND e.vector_index_status IN ('pending', 'error', 'not_enabled')
-           ORDER BY CASE e.vector_index_status
-             WHEN 'pending' THEN 0
-             WHEN 'error' THEN 1
-             ELSE 2
-           END,
-           COALESCE(e.vector_indexed_at, 0) ASC,
-           e.updated_at ASC
-           LIMIT ?`
-        ).all(userId, WORLD_BOOK_SWEEP_LIMIT_PER_USER) as Array<{ id: string }>;
-
-        for (const row of rows) {
-          queueWorldBookEntryVectorization(userId, row.id, 2);
-        }
+      for (const row of rows) {
+        queueWorldBookEntryVectorization(userId, row.id, 2);
       }
-    } catch (err) {
-      console.warn("[vectorization] World book sweep failed:", err);
     }
-  })();
+  } catch (err) {
+    console.warn("[vectorization] World book sweep failed:", err);
+  }
 }
 
 export function getQueueStatus() {
@@ -485,6 +524,7 @@ export function getQueueStatus() {
 }
 
 export const __test__ = {
+  sweepWorldBookVectorizationQueue,
   mergeVectorizationJobs,
   shouldProcessWorldBookVectorizationJob,
   WORLD_BOOK_VECTOR_SETTLE_MS,
@@ -511,7 +551,13 @@ let _worldBookSweepTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startVectorizationQueueMaintenance(): void {
   if (!_queryCacheCleanupTimer) {
-    _queryCacheCleanupTimer = setInterval(cleanupQueryCache, 3600_000);
+    _queryCacheCleanupTimer = setInterval(() => {
+      try {
+        cleanupQueryCache();
+      } catch (err) {
+        console.error("[vectorization] query cache cleanup failed:", err);
+      }
+    }, 3600_000);
   }
   if (!_worldBookSweepTimer) {
     _worldBookSweepTimer = setInterval(sweepWorldBookVectorizationQueue, WORLD_BOOK_SWEEP_INTERVAL_MS);
@@ -519,7 +565,7 @@ export function startVectorizationQueueMaintenance(): void {
 
   // Kick off a passive startup scan so pre-existing pending entries don't have to
   // wait for the first interval tick before being picked up.
-  sweepWorldBookVectorizationQueue();
+  void sweepWorldBookVectorizationQueue();
 }
 
 export function stopQueryCacheCleanup(): void {
@@ -536,6 +582,6 @@ export function stopWorldBookVectorizationSweep(): void {
   }
 }
 
-export function stopChatChunkVectorizationWorker(): void {
-  shutdownChatChunkVectorizationSubprocess();
+export function stopChatChunkVectorizationWorker(): Promise<void> {
+  return shutdownChatChunkVectorizationSubprocess();
 }

@@ -14,18 +14,20 @@
   "selectCategory": "Sélectionnez une catégorie de paramètres",
   "promptVariables": {
     "title": "Configurer les variables d'invite",
-    "subtitle": "Les valeurs définies ici sont remplacées par des blocs prédéfinis via {{token}}.",
+    "subtitle": "Les valeurs définies ici sont substituées dans les blocs de préréglage via {{token}}.",
     "tokenExample": "{{var::name}}",
     "empty": "Aucun bloc activé ne définit de variables d'invite. Ajoutez-en dans l'éditeur de blocs pour les configurer ici.",
     "untitledBlock": "Bloc sans titre",
-    "variableCount_one": "variable {{count}}",
-    "variableCount_other": "Variables {{count}}",
+    "variableCount_one": "{{count}} variable",
+    "variableCount_other": "{{count}} variables",
+    "placementSummary": "Placement : {{role}} · {{position}}",
+    "placementSummaryWithDepth": "Placement : {{role}} · {{position}} · profondeur {{depth}}",
     "resetAll": "Tout réinitialiser",
     "saving": "Sauvegarde…",
     "resetToDefault": "Réinitialiser les valeurs par défaut"
   },
   "voicePicker": {
-    "useDefault": "Utiliser le son par défaut",
+    "useDefault": "Utiliser la voix par défaut",
     "ariaLabel": "Voix",
     "connection": "Connexion",
     "selectConnection": "Sélectionnez une connexion…",
@@ -37,9 +39,43 @@
     "searchVoices": "Rechercher des voix…",
     "loading": "Chargement…",
     "noVoices": "Aucune voix disponible — utiliser la connexion par défaut",
-    "connectionDefault": "Connection par défaut",
-    "connectionAria": "{{label}} connexion",
-    "voiceAria": "{{label}} voix"
+    "connectionDefault": "Connexion par défaut",
+    "connectionAria": "Connexion {{label}}",
+    "voiceAria": "Voix {{label}}",
+    "voiceLibrary": "Bibliothèque de voix"
+  },
+  "voiceLibrary": {
+    "title": "Bibliothèque de voix ElevenLabs",
+    "hint": "Parcourez les voix de la communauté et utilisez-en une directement. Les voix de la bibliothèque nécessitent un forfait ElevenLabs payant pour l'utilisation de l'API.",
+    "search": "Rechercher des voix par nom ou description…",
+    "clearSearch": "Effacer la recherche de voix",
+    "language": "Langue",
+    "searchLanguages": "Rechercher des langues…",
+    "allLanguages": "Toutes les langues",
+    "gender": "Genre",
+    "allGenders": "Tous les genres",
+    "female": "Féminin",
+    "male": "Masculin",
+    "neutral": "Neutre",
+    "sort": "Trier par",
+    "trending": "Tendances",
+    "latest": "Plus récentes",
+    "mostUsers": "Plus d'utilisateurs",
+    "mostUsed": "Plus utilisées",
+    "loading": "Chargement des voix…",
+    "empty": "Aucune voix ne correspond à votre recherche. Essayez une autre recherche ou effacez les filtres.",
+    "loadFailed": "Impossible de charger la bibliothèque de voix.",
+    "retry": "Réessayer",
+    "selected": "Sélectionnée",
+    "creditMultiplier": "{{rate}}× crédits",
+    "liveModeration": "Modération en direct",
+    "noticePeriod_one": "Préavis de {{count}} jour",
+    "noticePeriod_other": "Préavis de {{count}} jours",
+    "preview": "Aperçu",
+    "previewAria": "Aperçu de {{name}}",
+    "useVoice": "Utiliser la voix",
+    "useVoiceAria": "Utiliser {{name}}",
+    "close": "Fermer"
   },
   "folderDropdown": {
     "noFolder": "Aucun dossier",
@@ -53,7 +89,7 @@
     "cancelRename": "Annuler le renommage"
   },
   "imageLightbox": {
-    "loadFailed": "Échec du chargement image",
+    "loadFailed": "Échec du chargement de l'image",
     "copyImage": "Copier l'image",
     "downloadImage": "Télécharger l'image",
     "deleteImage": "Supprimer l'image",
@@ -72,23 +108,27 @@
     "perPage": "par page",
     "previousPage": "Page précédente",
     "nextPage": "Page suivante",
-    "total": "{{count}} total"
+    "total": "{{count}} au total"
   },
   "toast": {
     "dismiss": "Rejeter"
   },
   "imageCrop": {
+    "failed": "Impossible de recadrer cette image. Essayez une image plus petite ou une animation plus courte.",
     "zoom": "Zoom",
     "cropping": "Recadrage...",
     "confirm": "Confirmer"
   },
   "searchableSelect": {
+    "recentlyUsed": "Récemment utilisées",
+    "selectedCount": "{{count}} éléments sélectionnés",
     "placeholder": "Sélectionner…",
     "searchPlaceholder": "Recherche…",
     "emptyMessage": "Aucune option disponible",
     "noResultsMessage": "Aucune correspondance",
     "uncategorized": "Non classé",
-    "clear": "Aucun"
+    "clear": "Aucun",
+    "clearSearch": "Effacer la recherche"
   },
   "expandedTextEditor": {
     "collapseEditor": "Réduire l'éditeur",
@@ -97,7 +137,19 @@
     "insertMacro": "Insérer une macro",
     "previewMarkdown": "Aperçu Markdown",
     "editMarkdown": "Modifier le Markdown",
-    "searchMacros": "Rechercher des macros..."
+    "searchMacros": "Rechercher des macros...",
+    "clearMacroSearch": "Effacer la recherche de macros",
+    "find": "Rechercher",
+    "findAndReplace": "Rechercher et remplacer",
+    "findPlaceholder": "Rechercher dans ce champ…",
+    "clearFind": "Effacer le texte recherché",
+    "previousMatch": "Correspondance précédente",
+    "nextMatch": "Correspondance suivante",
+    "closeFind": "Fermer les contrôles de recherche",
+    "replacePlaceholder": "Remplacer par…",
+    "replaceWith": "Remplacer par",
+    "replace": "Remplacer",
+    "replaceAll": "Tout remplacer"
   },
   "spindle": {
     "systemAudio": {

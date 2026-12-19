@@ -17,6 +17,7 @@ These are always available:
 - **Input Bar Actions** — register actions in the chat input bar Extras popover
 - **Variables** — read/write local (chat-scoped) and global (cross-chat) variables
 - **Logging** — write to the server console
+- **UUIDs** — generate UUID v4 or v7 strings through the backend
 - **Toast Notifications** — show success/warning/error/info toasts in the frontend UI
 - **Frontend <-> Backend messaging** — relay messages between your modules
 
@@ -28,7 +29,8 @@ These are always available:
 | `"system_audio"` | Privileged, frontend-only: a spectrum and loudness of the audio the device is playing through `ctx.systemAudio` (never samples). The host asks the user on every start and shows an indicator while it runs. Needs a native desktop adapter. Never auto-granted. See [System audio](../frontend-api/system-audio.md). |
 | `"screen_recording"` | Privileged worker-only requests for bounded desktop video or an explicitly armed replay buffer. Never auto-granted; does not authorize silent recording. |
 | `"generation"` | Fire LLM generations (raw, quiet, batch) on behalf of the user. Also grants access to list/inspect connection profiles and list their models. |
-| `"decisions"` | Inspect saved Decision model connections and evaluate typed Choice, Score, and Noul questions through OpenRouter or TypeSafe. See [Decision models](../backend-api/decisions.md). |
+| `"decisions"` | Inspect saved Decision model connections and evaluate typed Choice, Score, and Noul questions through OpenRouter, NanoGPT, or TypeSafe. See [Decision models](../backend-api/decisions.md). |
+| `"embeddings"` | List the user's embedding connections and embed text with them. See [Embeddings](../backend-api/embeddings.md). |
 | `"interceptor"` | Register a pre-generation interceptor that can modify the prompt before it reaches the LLM |
 | `"tools"` | Register LLM tools (function calling). Council-eligible tools appear in the Council tools list and can be assigned to members for pre-generation analysis |
 | `"cors_proxy"` | Make HTTP requests through the Lumiverse server (bypass CORS) |
@@ -133,6 +135,8 @@ spindle.registerInterceptor(async (messages, ctx) => { ... })
 Use `spindle.permissions.onChanged()` to respond when a user grants or revokes a permission at runtime. This is the core mechanism for building extensions that activate features on the fly:
 
 The notification is delivered only to the worker for the extension whose grant changed. Other extensions do not receive it, so handlers can safely assume the event is scoped to their own extension.
+
+Revoking a grant removes its registered interceptors, context or message processors, tools, or providers. Revoking `app_manipulation` clears the extension's theme and chat style overrides. Register the affected capabilities again when the grant returns. Existing generation and regex-script subscriptions resume delivery when their grant returns.
 
 ```ts
 spindle.permissions.onChanged(({ permission, granted, allGranted }) => {

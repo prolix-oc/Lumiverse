@@ -80,6 +80,7 @@ process.on("message", (message) => {
     }
   })();
 });
+process.once("disconnect", () => process.exit(0));
 
 void initialized.then(
   () => send({ type: "ready" }),

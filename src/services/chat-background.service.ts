@@ -62,10 +62,13 @@ export function trackChatBackgroundTask(
     chatBackgroundTasks.set(key, tasks);
   }
   tasks.add(task);
-  task.finally(() => {
+  const cleanup = () => {
     tasks!.delete(task);
     if (tasks!.size === 0) chatBackgroundTasks.delete(key);
-  });
+  };
+  // Attach both handlers so a rejected task never leaves an unobserved
+  // rejection on the promise returned by .finally().
+  void task.then(cleanup, cleanup);
 }
 
 /** Abort the chat's background controller and wait for pending tasks'

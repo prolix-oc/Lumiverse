@@ -28,7 +28,8 @@ app.post("/import", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json();
   try {
-    const pack = svc.importPack(userId, body);
+    // Classification is set by the caller, not by the contents of a pack file.
+    const pack = svc.importPack(userId, body, { isCustom: c.req.query("is_custom") === "true" });
     return c.json(pack, 201);
   } catch (err: any) {
     return c.json({ error: err.message || "Import failed" }, 400);

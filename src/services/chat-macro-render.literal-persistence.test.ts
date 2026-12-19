@@ -14,6 +14,29 @@ import { createRegexScript } from "./regex-scripts.service";
 import { captureMessageLiterals } from "../macros/message-literals";
 import { resolveAndSanitizeForVectorization } from "./vectorization-content.service";
 
+test("regexInstalled applies the regex to an explicit empty argument", async () => {
+  const db = initDatabase(":memory:");
+  try {
+    db.run("PRAGMA foreign_keys = OFF");
+    db.run(await Bun.file(join(import.meta.dir, "../db/baseline.sql")).text());
+    initMacros();
+    const userId = "regex-empty-input-user";
+    const character = createCharacter(userId, { name: "Reviewer" });
+    const chat = createChat(userId, { character_id: character.id });
+    const env = buildEnv({ character, chat, messages: [], persona: null, generationType: "normal", userId });
+    const script = createRegexScript(userId, {
+      name: "Empty input", script_id: "empty_input", find_regex: "^$", replace_string: "[empty]",
+    });
+    expect(typeof script).toBe("object");
+    expect(await resolveRenderedMessageContent("{{regexInstalled::empty_input}}", env)).toBe("true");
+    expect(await resolveRenderedMessageContent("{{regexInstalled::empty_input::}}", env)).toBe("[empty]");
+    expect(await resolveRenderedMessageContent("{{regexInstalled::empty_input::{{@missing}}}}", env)).toBe("[empty]");
+    expect(await resolveRenderedMessageContent("{{regexInstalled::missing::}}", env)).toBe("");
+  } finally {
+    closeDatabase();
+  }
+});
+
 test("persisted JSON reads stay inert in legacy and preset history and quoted messages", async () => {
   const db = initDatabase(":memory:");
   try {

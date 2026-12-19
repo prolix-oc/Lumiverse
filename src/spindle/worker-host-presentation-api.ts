@@ -14,6 +14,7 @@ import * as councilSettingsSvc from "../services/council/council-settings.servic
 import { buildCouncilMemberContext } from "../services/council/tool-runtime";
 import * as packsSvc from "../services/packs.service";
 import { validateCssValue } from "./css-value-validation";
+import { openPresentationRequest } from "./presentation-requests";
 
 const FULL_THEME_SENTINEL_KEYS = ["--lumiverse-primary", "--lumiverse-bg", "--lumiverse-text", "--lumiverse-border", "--lumiverse-fill", "--lcs-glass-bg"] as const;
 const FULL_THEME_MIN_KEYS = 40;
@@ -52,6 +53,7 @@ export type WorkerHostPresentationApiContext = {
 
 /** Owns frontend/presentation-facing Spindle APIs and their per-user style state. */
 export class WorkerHostPresentationApi {
+  private readonly pendingInteractions = new Map<string, () => void>();
   private chatStyleModes = new Map<string, Map<string, "bounded" | "extension-relaxed">>();
   constructor(private readonly context: WorkerHostPresentationApiContext) {}
   private get extensionId(): string { return this.context.extensionId; }
@@ -182,6 +184,27 @@ export class WorkerHostPresentationApi {
   }
 
   // ─── Logging ─────────────────────────────────────────────────────────
+
+  async handleLiveActivity(message: import("./live-activities-contract").LiveActivityWorkerMessage): Promise<void> {
+    try {
+      if (!this.hasPermission("push_notification")) throw new Error(`${PERMISSION_DENIED_PREFIX} push_notification — Push notification permission not granted`);
+      const userId = this.resolveEffectiveUserId(message.userId);
+      if (!userId) throw new Error("userId is required for operator-scoped extensions");
+      this.enforceScopedUser(userId);
+      const service = await import("../services/spindle-live-activities.service");
+      let result: unknown;
+      switch (message.operation) {
+        case "status": result = service.spindleLiveActivityStatus(userId); break;
+        case "start": result = await service.startSpindleLiveActivity(this.extensionId, this.manifest.name, userId, message.input as import("./live-activities-contract").LiveActivityStartInput); break;
+        case "update": result = await service.updateSpindleLiveActivity(this.extensionId, userId, message.id ?? "", message.input); break;
+        case "end": result = service.endSpindleLiveActivity(this.extensionId, userId, message.id ?? ""); break;
+        default: throw new Error("Unknown Live Activity operation");
+      }
+      this.postToWorker({ type: "response", requestId: message.requestId, result });
+    } catch (error) {
+      this.postToWorker({ type: "response", requestId: message.requestId, error: error instanceof Error ? error.message : "Live Activity request failed" });
+    }
+  }
 
   async handlePushSend(
     requestId: string,
@@ -389,242 +412,103 @@ export class WorkerHostPresentationApi {
     }
   }
 
-  handleTextEditorOpen(
-    requestId: string,
-    title?: string,
-    value?: string,
-    placeholder?: string,
-    userId?: string,
-    callerEditorRequestId?: string,
+  private interactionKey(userId: string, event: EventType, id: string): string {
+    return JSON.stringify([userId, event, id]);
+  }
+
+  private resolveInteractionUser(userId?: string): string {
+    const resolved = this.resolveEffectiveUserId(userId);
+    if (!resolved) throw new Error("userId is required for operator-scoped extensions");
+    this.enforceScopedUser(resolved);
+    return resolved;
+  }
+
+  private openInteraction(
+    requestId: string, userId: string | undefined, openEvent: EventType, resultEvent: EventType,
+    payload: Record<string, unknown>, formatResult: (result: Record<string, unknown> | null) => unknown,
+    callerId = requestId,
   ): void {
     try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      const editorRequestId = callerEditorRequestId
-        ? `spindle-editor:${this.extensionId}:${callerEditorRequestId}`
-        : `spindle-editor:${this.extensionId}:${requestId}`;
-
-      // Listen for the result from the frontend
-      const unsub = eventBus.on(EventType.SPINDLE_TEXT_EDITOR_RESULT, (msg) => {
-        if (msg.payload?.requestId !== editorRequestId) return;
-        unsub();
-        this.postToWorker({
-          type: "response",
-          requestId,
-          result: {
-            text: msg.payload.text ?? value ?? "",
-            cancelled: !!msg.payload.cancelled,
-          },
-        });
+      const resolved = this.resolveInteractionUser(userId);
+      const key = this.interactionKey(resolved, resultEvent, callerId);
+      if (this.pendingInteractions.has(key)) throw new Error("This interaction is already pending");
+      let completed = false;
+      const cancel = openPresentationRequest({
+        userId: resolved,
+        openEvent,
+        resultEvent,
+        payload: { extensionId: this.extensionId, extensionName: this.manifest.name, ...payload },
+        onResult: result => {
+          completed = true;
+          this.pendingInteractions.delete(key);
+          this.postToWorker({ type: "response", requestId, result: formatResult(result) });
+        },
       });
-
-      // Send the open request to the user's frontend
-      eventBus.emit(
-        EventType.SPINDLE_TEXT_EDITOR_OPEN,
-        {
-          requestId: editorRequestId,
-          extensionId: this.extensionId,
-          title: title ?? "Edit Text",
-          value: value ?? "",
-          placeholder: placeholder ?? "",
-        },
-        resolvedUserId,
-      );
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
+      if (!completed) this.pendingInteractions.set(key, cancel);
+    } catch (error) {
+      this.postToWorker({ type: "response", requestId, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  handleTextEditorClose(
-    requestId: string,
-    editorRequestId: string,
-    userId?: string,
-  ): void {
+  private closeInteraction(requestId: string, userId: string | undefined, resultEvent: EventType, callerId: string): void {
     try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      eventBus.emit(
-        EventType.SPINDLE_TEXT_EDITOR_RESULT,
-        {
-          requestId: `spindle-editor:${this.extensionId}:${editorRequestId}`,
-          cancelled: true,
-        },
-        resolvedUserId,
-      );
-
+      const resolved = this.resolveInteractionUser(userId);
+      this.pendingInteractions.get(this.interactionKey(resolved, resultEvent, callerId))?.();
       this.postToWorker({ type: "response", requestId, result: undefined });
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
+    } catch (error) {
+      this.postToWorker({ type: "response", requestId, error: error instanceof Error ? error.message : String(error) });
     }
   }
 
-  // ─── Modal (free tier) ──────────────────────────────────────────────
+  disposeInteractions(): void {
+    for (const cancel of this.pendingInteractions.values()) cancel();
+  }
+
+  handleTextEditorOpen(
+    requestId: string, title?: string, value?: string, placeholder?: string, userId?: string, callerEditorRequestId?: string,
+  ): void {
+    this.openInteraction(requestId, userId, EventType.SPINDLE_TEXT_EDITOR_OPEN, EventType.SPINDLE_TEXT_EDITOR_RESULT,
+      { title: title ?? "Edit Text", value: value ?? "", placeholder: placeholder ?? "" },
+      result => ({ text: typeof result?.text === "string" ? result.text : value ?? "", cancelled: result?.cancelled !== false }),
+      callerEditorRequestId);
+  }
+
+  handleTextEditorClose(requestId: string, editorRequestId: string, userId?: string): void {
+    this.closeInteraction(requestId, userId, EventType.SPINDLE_TEXT_EDITOR_RESULT, editorRequestId);
+  }
 
   handleModalOpen(
-    requestId: string,
-    title: string,
-    items: any[],
-    width?: number,
-    maxHeight?: number,
-    persistent?: boolean,
-    userId?: string,
-    callerModalRequestId?: string,
+    requestId: string, title: string, items: any[], width?: number, maxHeight?: number, persistent?: boolean,
+    userId?: string, callerModalRequestId?: string,
   ): void {
-    try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      const modalRequestId = callerModalRequestId
-        ? `spindle-modal:${this.extensionId}:${callerModalRequestId}`
-        : `spindle-modal:${this.extensionId}:${requestId}`;
-
-      const unsub = eventBus.on(EventType.SPINDLE_MODAL_RESULT, (msg) => {
-        if (msg.payload?.requestId !== modalRequestId) return;
-        unsub();
-        this.postToWorker({
-          type: "response",
-          requestId,
-          result: { dismissedBy: msg.payload.dismissedBy ?? "user" },
-        });
-      });
-
-      eventBus.emit(
-        EventType.SPINDLE_MODAL_OPEN,
-        {
-          requestId: modalRequestId,
-          extensionId: this.extensionId,
-          extensionName: this.manifest.name,
-          title,
-          items,
-          width,
-          maxHeight,
-          persistent: persistent ?? false,
-        },
-        resolvedUserId,
-      );
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
-    }
+    this.openInteraction(requestId, userId, EventType.SPINDLE_MODAL_OPEN, EventType.SPINDLE_MODAL_RESULT,
+      { title, items, width, maxHeight, persistent: persistent ?? false },
+      result => ({ dismissedBy: result?.dismissedBy ?? "extension" }), callerModalRequestId);
   }
 
-  handleModalClose(
-    requestId: string,
-    openRequestId: string,
-    userId?: string,
-  ): void {
-    try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      const modalRequestId = `spindle-modal:${this.extensionId}:${openRequestId}`;
-
-      eventBus.emit(
-        EventType.SPINDLE_MODAL_RESULT,
-        { requestId: modalRequestId, dismissedBy: "extension" },
-        resolvedUserId,
-      );
-
-      this.postToWorker({ type: "response", requestId, result: undefined });
-      } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
-    }
+  handleModalClose(requestId: string, openRequestId: string, userId?: string): void {
+    this.closeInteraction(requestId, userId, EventType.SPINDLE_MODAL_RESULT, openRequestId);
   }
 
   handleConfirmOpen(
-    requestId: string,
-    title: string,
-    message: string,
-    variant?: string,
-    confirmLabel?: string,
-    cancelLabel?: string,
-    userId?: string,
+    requestId: string, title: string, message: string, variant?: string, confirmLabel?: string,
+    cancelLabel?: string, userId?: string,
   ): void {
-    try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      const confirmRequestId = `spindle-confirm:${this.extensionId}:${requestId}`;
-
-      const unsub = eventBus.on(EventType.SPINDLE_CONFIRM_RESULT, (msg) => {
-        if (msg.payload?.requestId !== confirmRequestId) return;
-        unsub();
-        this.postToWorker({
-          type: "response",
-          requestId,
-          result: { confirmed: !!msg.payload.confirmed },
-        });
-      });
-
-      eventBus.emit(
-        EventType.SPINDLE_CONFIRM_OPEN,
-        {
-          requestId: confirmRequestId,
-          extensionId: this.extensionId,
-          extensionName: this.manifest.name,
-          title,
-          message,
-          variant: variant ?? "info",
-          confirmLabel: confirmLabel ?? "Confirm",
-          cancelLabel: cancelLabel ?? "Cancel",
-        },
-        resolvedUserId,
-      );
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
-    }
+    this.openInteraction(requestId, userId, EventType.SPINDLE_CONFIRM_OPEN, EventType.SPINDLE_CONFIRM_RESULT,
+      { title, message, variant: variant ?? "info", confirmLabel: confirmLabel ?? "Confirm", cancelLabel: cancelLabel ?? "Cancel" },
+      result => ({ confirmed: result?.confirmed === true }));
   }
 
   handleInputPromptOpen(
-    requestId: string,
-    title: string,
-    message?: string,
-    placeholder?: string,
-    defaultValue?: string,
-    submitLabel?: string,
-    cancelLabel?: string,
-    multiline?: boolean,
-    userId?: string,
+    requestId: string, title: string, message?: string, placeholder?: string, defaultValue?: string,
+    submitLabel?: string, cancelLabel?: string, multiline?: boolean, userId?: string,
   ): void {
-    try {
-      const resolvedUserId = this.resolveEffectiveUserId(userId);
-      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
-
-      const promptRequestId = `spindle-input-prompt:${this.extensionId}:${requestId}`;
-
-      const unsub = eventBus.on(EventType.SPINDLE_INPUT_PROMPT_RESULT, (msg) => {
-        if (msg.payload?.requestId !== promptRequestId) return;
-        unsub();
-        this.postToWorker({
-          type: "response",
-          requestId,
-          result: {
-            value: msg.payload.cancelled ? null : (msg.payload.value ?? null),
-            cancelled: !!msg.payload.cancelled,
-          },
-        });
+    this.openInteraction(requestId, userId, EventType.SPINDLE_INPUT_PROMPT_OPEN, EventType.SPINDLE_INPUT_PROMPT_RESULT,
+      { title, message, placeholder, defaultValue, submitLabel, cancelLabel, multiline: multiline === true },
+      result => {
+        const value = result?.cancelled === false && typeof result.value === "string" ? result.value : null;
+        return { value, cancelled: value === null };
       });
-
-      eventBus.emit(
-        EventType.SPINDLE_INPUT_PROMPT_OPEN,
-        {
-          requestId: promptRequestId,
-          extensionId: this.extensionId,
-          extensionName: this.manifest.name,
-          title,
-          message,
-          placeholder,
-          defaultValue,
-          submitLabel: submitLabel ?? "Submit",
-          cancelLabel: cancelLabel ?? "Cancel",
-          multiline: !!multiline,
-        },
-        resolvedUserId,
-      );
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
-    }
   }
 
   // ─── Macro Resolution (free tier) ───────────────────────────────────
@@ -1031,7 +915,10 @@ export class WorkerHostPresentationApi {
     }
 
     try {
-      const result = await colorExtractionSvc.extractColorsFromImage(imageId);
+      const resolvedUserId = this.resolveEffectiveUserId(userId);
+      if (!resolvedUserId) throw new Error("userId is required for operator-scoped extensions");
+      this.enforceScopedUser(resolvedUserId);
+      const result = await colorExtractionSvc.extractColorsFromImage(resolvedUserId, imageId);
       this.postToWorker({ type: "response", requestId, result });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message || "Color extraction failed" });
@@ -1069,7 +956,7 @@ export class WorkerHostPresentationApi {
     }
   }
 
-  /** Called on worker shutdown to clean up theme overrides. */
+  /** Clear published overrides when the worker shuts down or loses app manipulation. */
   clearThemeOverrides(): void {
     if (this.themeOverrides.size > 0) {
       for (const userId of this.themeOverrides.keys()) {

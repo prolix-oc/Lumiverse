@@ -1,3 +1,4 @@
+import { uuidv4 } from "../../utils/uuid";
 // Streaming user-data import.
 //
 // Reads a .lvbak (ZIP) archive entry-by-entry, validates each entry, and
@@ -9,7 +10,7 @@
 // progress flows over the WebSocket EventBus.
 
 import { createHash } from "node:crypto";
-import { createInflateRaw, inflateRawSync } from "node:zlib";
+import { createInflateRaw, crc32, inflateRawSync } from "node:zlib";
 import {
   decryptSecret,
   lookupConsumedTicket,
@@ -22,7 +23,6 @@ import {
 import { putSecret } from "../secrets.service";
 import {
   closeSync,
-  constants as fsConstants,
   copyFileSync,
   createReadStream,
   existsSync,
@@ -41,6 +41,8 @@ import { env } from "../../env";
 import { eventBus } from "../../ws/bus";
 import { EventType } from "../../ws/events";
 import { getEmbeddingConfig } from "../embeddings.service";
+import { getResolvedVectorStoreConfig } from "../vector-store-config.service";
+import { loadLanceDb } from "../../lancedb-preflight";
 import { detectAudioFormat } from "../notification-sounds.service";
 import {
   parseManifest,
@@ -57,19 +59,20 @@ import {
 } from "./table-registry";
 import { sanitizeEntry, safeJoin, SanitizeError, type SanitizedEntry } from "./sanitize";
 import { markConnectionSecretRestored } from "./connection-secret-restore";
+import { assertExtensionRestoreTemporaryFile, extensionStorageDestination } from "./extension-storage";
+import { MAX_ACCOUNT_ARCHIVE_BYTES, MAX_SETTING_VALUE_FILE_BYTES } from "./archive-limits";
+import { loadImportJob, recentImportJobIds, saveImportJob } from "./import-job-store";
+import { listenForAndroidImportCancellation, notifyAndroidImport } from "../../runtime/android-import";
 
 // ---------------------------------------------------------------------------
 // Tunables / safety caps
 // ---------------------------------------------------------------------------
 
-/** Reject archives whose total decompressed size exceeds this cap. */
+/** Default expansion cap for extension/selected ZIP extraction, not account restores. */
 export const MAX_DECOMPRESSED_BYTES = 20 * 1024 * 1024 * 1024; // 20 GB
 
 /** Keep a small reserve for SQLite journals and normal server operation. */
 const IMPORT_DISK_HEADROOM_BYTES = 64 * 1024 * 1024;
-
-/** Reject archives over this compressed size at upload time. */
-export const MAX_COMPRESSED_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB
 
 /**
  * ZIP32 archives and format-1 ZIP64 archives predate a trustworthy record
@@ -92,6 +95,9 @@ const MAX_ENTRIES = 500_000;
 
 /** Apply DB rows in batches of this size, one transaction per batch. */
 const ROW_BATCH = 200;
+
+/** Bound retained serialized row data as well as row count. Larger rows run alone. */
+const ROW_BATCH_BYTES = 8 * 1024 * 1024;
 
 /** Yield to the event loop between batches. */
 const YIELD_INTERVAL_MS = 0;
@@ -127,7 +133,17 @@ export type ImportJobStatus =
   | "running"
   | "complete"
   | "failed"
+  | "interrupted"
   | "cancelled";
+
+export interface ImportProgress {
+  phase: string;
+  table?: string;
+  processed?: number;
+  total?: number;
+  bytesProcessed?: number;
+  bytesTotal?: number;
+}
 
 export interface ImportJob {
   jobId: string;
@@ -143,6 +159,11 @@ export interface ImportJob {
   fileSummary: Record<string, number>;
   /** Most recent error message if status === 'failed'. */
   error: string | null;
+  /** Latest progress snapshot, also available when WebSocket delivery is interrupted. */
+  progress: ImportProgress | null;
+  /** A resumed restore replays safely from its retained archive. */
+  resuming?: boolean;
+  interrupted?: boolean;
   /** Abort controller — exposed for cancel endpoint. */
   abort: AbortController;
   /**
@@ -165,13 +186,24 @@ export interface ImportJob {
 const JOBS: Map<string, ImportJob> = new Map();
 const USER_RUNNING: Map<string, string> = new Map(); // userId -> jobId
 const USER_UPLOAD_RESERVATIONS: Map<string, string> = new Map();
+const UPLOAD_ABORTS = new Map<string, AbortController>();
+const LAST_SAVED = new WeakMap<ImportJob, { at: number; status: string; phase?: string; table?: string }>();
 let globalImportSlot: string | null = null;
 
-export function getJob(jobId: string): ImportJob | undefined {
-  return JOBS.get(jobId);
+export function getJob(jobId: string, userId?: string): ImportJob | undefined {
+  let job = JOBS.get(jobId);
+  if (!job && userId) {
+    const stored = loadImportJob(userId, jobId);
+    if (stored) {
+      job = { ...stored, abort: new AbortController() };
+      JOBS.set(jobId, job);
+    }
+  }
+  return userId && job?.userId !== userId ? undefined : job;
 }
 
 export function listJobsForUser(userId: string): ImportJob[] {
+  for (const jobId of recentImportJobIds(userId)) getJob(jobId, userId);
   return [...JOBS.values()].filter((j) => j.userId === userId);
 }
 
@@ -186,15 +218,20 @@ export function isUserImportRunning(userId: string): boolean {
  */
 export function reserveImportUpload(userId: string): string | null {
   if (isUserImportRunning(userId) || globalImportSlot !== null) return null;
-  const jobId = crypto.randomUUID();
+  const jobId = uuidv4();
   USER_UPLOAD_RESERVATIONS.set(userId, jobId);
+  UPLOAD_ABORTS.set(jobId, new AbortController());
   globalImportSlot = jobId;
+  notifyAndroidImport({ jobId, status: "uploading", phase: "uploading" });
   return jobId;
 }
 
 export function releaseImportUpload(userId: string, jobId: string): void {
   if (USER_UPLOAD_RESERVATIONS.get(userId) === jobId) {
     USER_UPLOAD_RESERVATIONS.delete(userId);
+    const cancelled = UPLOAD_ABORTS.get(jobId)?.signal.aborted;
+    UPLOAD_ABORTS.delete(jobId);
+    notifyAndroidImport({ jobId, status: cancelled ? "cancelled" : "failed" });
   }
   if (globalImportSlot === jobId) globalImportSlot = null;
 }
@@ -203,6 +240,7 @@ export function releaseImportUpload(userId: string, jobId: string): void {
 function claimImportReservation(userId: string, jobId: string): void {
   if (USER_UPLOAD_RESERVATIONS.get(userId) === jobId) {
     USER_UPLOAD_RESERVATIONS.delete(userId);
+    UPLOAD_ABORTS.delete(jobId);
   }
 }
 
@@ -212,7 +250,11 @@ function releaseGlobalImportSlot(jobId: string): void {
 
 export function cancelJob(jobId: string): boolean {
   const job = JOBS.get(jobId);
-  if (!job) return false;
+  if (!job) {
+    const upload = UPLOAD_ABORTS.get(jobId);
+    upload?.abort();
+    return !!upload;
+  }
   if (
     job.status !== "running" &&
     job.status !== "queued" &&
@@ -230,11 +272,28 @@ export function cancelJob(jobId: string): boolean {
 // Entry point
 // ---------------------------------------------------------------------------
 
-/**
- * Errors thrown while staging or verifying an uploaded archive. The HTTP
- * route maps these onto specific 4xx codes (415 for the wrong format, 422
- * for a wrong/incompatible manifest, 413 for size).
- */
+export function importUploadSignal(jobId: string): AbortSignal | undefined {
+  return UPLOAD_ABORTS.get(jobId)?.signal;
+}
+
+/** Preserve recoverable state before normal shutdown closes SQLite or the IPC pipe. */
+export function interruptActiveImports(): void {
+  for (const job of JOBS.values()) {
+    if (!["queued", "running", "awaiting_ticket"].includes(job.status)) continue;
+    job.interrupted = true;
+    job.status = "interrupted";
+    job.finishedAt = Math.floor(Date.now() / 1000);
+    job.error = "The local server stopped during this import. Resume to continue from the saved archive.";
+    try { saveImportJob(job); }
+    catch (error) { console.warn("[Import] Could not save interrupted job:", error); }
+    job.abort.abort(new Error(job.error));
+  }
+  for (const upload of UPLOAD_ABORTS.values()) upload.abort();
+}
+
+listenForAndroidImportCancellation(cancelJob);
+
+/** Upload/validation errors mapped by the HTTP route to specific 4xx responses. */
 export class ArchiveValidationError extends Error {
   constructor(public code: "not_zip" | "size" | "no_manifest" | "bad_manifest", message: string) {
     super(message);
@@ -267,12 +326,14 @@ export async function persistUploadedArchive(
   userId: string,
   body: ReadableStream<Uint8Array>,
   declaredSize: number | null,
-  jobId: string = crypto.randomUUID(),
+  jobId: string = uuidv4(),
+  signal?: AbortSignal,
 ): Promise<{ path: string; jobId: string }> {
-  if (declaredSize !== null && declaredSize > MAX_COMPRESSED_BYTES) {
+  signal?.throwIfAborted();
+  if (declaredSize !== null && (!Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
     throw new ArchiveValidationError(
       "size",
-      `archive exceeds ${MAX_COMPRESSED_BYTES / (1024 * 1024 * 1024)} GB cap`,
+      "archive size exceeds the supported integer range",
     );
   }
   const dir = join(env.dataDir, "imports", userId, jobId);
@@ -284,11 +345,14 @@ export async function persistUploadedArchive(
   // intermediate runtime-owned queue to grow under slow Android storage.
   const fd = openSync(path, "w");
   const reader = body.getReader();
+  const abortUpload = () => { void reader.cancel(signal?.reason).catch(() => {}); };
+  signal?.addEventListener("abort", abortUpload, { once: true });
   const header = new Uint8Array(4);
   let headerBytes = 0;
   let magicChecked = false;
   let total = 0;
   let fdClosed = false;
+  let lastUploadProgress = 0;
 
   const closeFd = (ignoreError = false) => {
     if (fdClosed) return;
@@ -313,19 +377,24 @@ export async function persistUploadedArchive(
 
   const writeChunk = (chunk: Uint8Array) => {
     if (chunk.byteLength === 0) return;
-    if (total + chunk.byteLength > MAX_COMPRESSED_BYTES) {
+    if (chunk.byteLength > MAX_ACCOUNT_ARCHIVE_BYTES - total) {
       throw new ArchiveValidationError(
         "size",
-        `archive exceeds compressed size cap (${total + chunk.byteLength} bytes)`,
+        "archive size exceeds the supported integer range",
       );
     }
     writeAllSync(fd, chunk);
     total += chunk.byteLength;
+    if (signal && Date.now() - lastUploadProgress >= 500) {
+      lastUploadProgress = Date.now();
+      notifyAndroidImport({ jobId, status: "uploading", phase: "uploading", bytesProcessed: total, bytesTotal: declaredSize ?? undefined });
+    }
   };
 
   try {
     while (true) {
       const { value, done } = await reader.read();
+      signal?.throwIfAborted();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
 
@@ -365,7 +434,9 @@ export async function persistUploadedArchive(
     // Stop accepting network data immediately on validation/write failure,
     // then remove the partial archive after its fd has actually closed.
     try {
-      await reader.cancel(err);
+      // Cancellation closes reads immediately; a stalled source's cleanup
+      // promise must not prevent releasing the fd or deleting partial data.
+      void reader.cancel(err).catch(() => {});
     } catch {
       /* ignore */
     }
@@ -373,24 +444,13 @@ export async function persistUploadedArchive(
     throw err;
   } finally {
     try {
+      signal?.removeEventListener("abort", abortUpload);
       reader.releaseLock();
     } catch {
       /* ignore */
     }
   }
 
-  const stat = statSync(path);
-  if (stat.size > MAX_COMPRESSED_BYTES) {
-    try {
-      unlinkSync(path);
-    } catch {
-      /* ignore */
-    }
-    throw new ArchiveValidationError(
-      "size",
-      `archive exceeds compressed size cap (${stat.size} bytes)`,
-    );
-  }
   return { path, jobId };
 }
 
@@ -637,13 +697,13 @@ interface CentralDirectoryInfo {
 }
 
 /** Locate and validate the central directory without reading it as one blob. */
-async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirectoryInfo> {
+async function locateCentralDirectory(file: Bun.BunFile, archiveOffset = 0): Promise<CentralDirectoryInfo> {
   const size = file.size;
-  if (size < EOCD_MIN_BYTES) {
+  if (!isSafeZipNumber(archiveOffset) || size - archiveOffset < EOCD_MIN_BYTES) {
     throw new ArchiveValidationError("not_zip", "archive is too small to contain a ZIP EOCD record");
   }
 
-  const tailWindow = Math.min(size, EOCD_MIN_BYTES + ZIP_COMMENT_MAX);
+  const tailWindow = Math.min(size - archiveOffset, EOCD_MIN_BYTES + ZIP_COMMENT_MAX);
   const tail = await readBytes(file, size - tailWindow, size);
   let eocdOffsetInTail = -1;
   for (let i = tail.length - EOCD_MIN_BYTES; i >= 0; i--) {
@@ -675,7 +735,7 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
     cdSize === 0xffffffff || cdOffset === 0xffffffff || totalEntries === 0xffff;
 
   if (eocdNeedsZip64) {
-    if (eocdFileOffset < ZIP64_EOCD_LOCATOR_BYTES) {
+    if (eocdFileOffset - archiveOffset < ZIP64_EOCD_LOCATOR_BYTES) {
       throw new ArchiveValidationError("not_zip", "ZIP64 End-of-Central-Directory locator truncated");
     }
     const locatorFileOffset = eocdFileOffset - ZIP64_EOCD_LOCATOR_BYTES;
@@ -693,8 +753,8 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
     if (locatorView.getUint32(0, true) !== ZIP64_EOCD_LOCATOR_SIG) {
       throw new ArchiveValidationError("not_zip", "ZIP64 EOCD sentinel detected but locator not found");
     }
-    const zip64EocdOffset = Number(locatorView.getBigUint64(8, true));
-    if (!isSafeZipNumber(zip64EocdOffset)) {
+    const zip64EocdOffset = archiveOffset + Number(locatorView.getBigUint64(8, true));
+    if (!isSafeZipNumber(zip64EocdOffset) || zip64EocdOffset > locatorFileOffset - ZIP64_EOCD_RECORD_BYTES) {
       throw new ArchiveValidationError("not_zip", "ZIP64 EOCD record offset is unsafe");
     }
     const zip64EocdBytes = await readBytes(
@@ -720,10 +780,10 @@ async function locateCentralDirectory(file: Bun.BunFile): Promise<CentralDirecto
   if (totalEntries > MAX_ENTRIES) {
     throw new ArchiveValidationError("size", `archive contains too many entries (>${MAX_ENTRIES})`);
   }
-  if (cdSize > size || cdOffset > size - cdSize) {
+  if (cdSize > size - archiveOffset || cdOffset > size - archiveOffset - cdSize) {
     throw new ArchiveValidationError("not_zip", "central directory extends past end of file");
   }
-  return { size, cdOffset, cdSize, totalEntries };
+  return { size, cdOffset: archiveOffset + cdOffset, cdSize, totalEntries };
 }
 
 /**
@@ -842,6 +902,7 @@ export function startImport(opts: {
   userId: string;
   archivePath: string;
   jobId: string;
+  resuming?: boolean;
 }): ImportJob {
   const existingJobId = USER_RUNNING.get(opts.userId);
   const reservation = USER_UPLOAD_RESERVATIONS.get(opts.userId);
@@ -871,12 +932,15 @@ export function startImport(opts: {
     summary: {},
     fileSummary: {},
     error: null,
+    progress: null,
+    resuming: opts.resuming ?? false,
     abort: new AbortController(),
     ticketGate,
     ticketResolver,
     ticketReused: false,
     secretsRestored: 0,
   };
+  saveImportJob(job);
   JOBS.set(job.jobId, job);
   USER_RUNNING.set(job.userId, job.jobId);
   globalImportSlot = job.jobId;
@@ -887,11 +951,29 @@ export function startImport(opts: {
   return job;
 }
 
+export function resumeImport(userId: string, jobId: string): ImportJob {
+  const job = getJob(jobId, userId);
+  if (!job || job.status !== "interrupted") throw new Error("this import cannot be resumed");
+  if (!existsSync(job.archivePath)) throw new Error("saved archive is unavailable; select the backup again");
+  return startImport({ userId, jobId, archivePath: job.archivePath, resuming: true });
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
 function emit(job: ImportJob, type: EventType, payload: Record<string, any>): void {
+  if (type === EventType.USER_IMPORT_PROGRESS && typeof payload.phase === "string") {
+    job.progress = { ...payload, phase: payload.phase };
+  }
+  const previous = LAST_SAVED.get(job);
+  if (!previous || Date.now() - previous.at >= 1000 || previous.status !== job.status || previous.phase !== job.progress?.phase || previous.table !== job.progress?.table) {
+    try {
+      saveImportJob(job);
+      LAST_SAVED.set(job, { at: Date.now(), status: job.status, phase: job.progress?.phase, table: job.progress?.table });
+    } catch (error) { console.warn("[user-data import] could not save recovery state:", error); }
+  }
+  notifyAndroidImport({ jobId: job.jobId, status: job.status, ...job.progress });
   try {
     eventBus.emit(type, { jobId: job.jobId, ...payload }, job.userId);
   } catch {
@@ -947,7 +1029,7 @@ function ensureDir(dir: string): void {
 interface BufferedTextEntry {
   kind: "text";
   table: string;
-  origin: "database" | "lancedb";
+  origin: "database" | "lancedb" | "setting-value";
   // Stored on disk to keep memory bounded.
   stagingPath: string;
   byteSize: number;
@@ -981,26 +1063,10 @@ function writeAllSync(fd: number, chunk: Uint8Array): void {
   }
 }
 
-// ZIP uses the IEEE CRC-32 polynomial. Keep the running state inverted so
-// chunks can be fed to it without allocating one concatenated entry buffer.
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let n = 0; n < table.length; n++) {
-    let value = n;
-    for (let bit = 0; bit < 8; bit++) {
-      value = (value & 1) === 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-    }
-    table[n] = value >>> 0;
-  }
-  return table;
-})();
-
+// Keep the historical inverted running state, but checksum each fixed-size
+// chunk natively. A JavaScript byte loop is costly for multi-GB phone restores.
 function updateCrc32(state: number, bytes: Uint8Array): number {
-  let next = state;
-  for (const byte of bytes) {
-    next = (CRC32_TABLE[(next ^ byte) & 0xff] ^ (next >>> 8)) >>> 0;
-  }
-  return next;
+  return (crc32(bytes, (state ^ 0xffffffff) >>> 0) ^ 0xffffffff) >>> 0;
 }
 
 function finishCrc32(state: number): number {
@@ -1156,6 +1222,7 @@ function readCappedTextFile(path: string, maxBytes: number, label: string): stri
 }
 
 function entryTextLimit(entry: BufferedTextEntry): number | null {
+  if (entry.origin === "setting-value") return MAX_SETTING_VALUE_FILE_BYTES;
   switch (entry.table) {
     case "__manifest__":
       return MAX_MANIFEST_BYTES;
@@ -1172,13 +1239,16 @@ function assertExtractionDiskCapacity(
   stagingDir: string,
   stagedBytes: number,
   binaryBytes: number,
+  stagedEntries = 0,
 ): void {
   try {
     const fs = statfsSync(stagingDir);
-    // Binary files are staged first and copied into their final locations
-    // before staging is removed, so their bytes are briefly present twice.
-    const required = BigInt(stagedBytes) + BigInt(binaryBytes) + BigInt(IMPORT_DISK_HEADROOM_BYTES);
-    const available = BigInt(fs.bavail) * BigInt(fs.bsize);
+    const blockSize = BigInt(fs.bsize);
+    // Allow for partially filled blocks when a ZIP contains many small files.
+    const blockPadding = BigInt(stagedEntries) * (blockSize - 1n);
+    // Account restore briefly stores binary files in both staging and final locations.
+    const required = BigInt(stagedBytes) + BigInt(binaryBytes) + blockPadding + BigInt(IMPORT_DISK_HEADROOM_BYTES);
+    const available = BigInt(fs.bavail) * blockSize;
     if (available < required) {
       throw new Error(
         `insufficient free disk for import (need ${required} bytes, have ${available} bytes)`,
@@ -1200,6 +1270,7 @@ function getLocalDataOffset(
   archiveFd: number,
   archiveSize: number,
   entry: CentralDirEntry,
+  archiveOffset = 0,
 ): number {
   if ((entry.flags & 0x1) !== 0) {
     throw new ArchiveValidationError("not_zip", `encrypted ZIP entries are not supported (${entry.name})`);
@@ -1207,10 +1278,11 @@ function getLocalDataOffset(
   if (entry.compression !== 0 && entry.compression !== 8) {
     throw new ArchiveValidationError("not_zip", `unsupported ZIP compression method ${entry.compression}`);
   }
-  if (entry.localHeaderOffset > archiveSize - 30) {
+  const localHeaderOffset = archiveOffset + entry.localHeaderOffset;
+  if (localHeaderOffset > archiveSize - 30) {
     throw new ArchiveValidationError("not_zip", `local file header is truncated for ${entry.name}`);
   }
-  const header = readExactSync(archiveFd, entry.localHeaderOffset, 30);
+  const header = readExactSync(archiveFd, localHeaderOffset, 30);
   const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
   if (view.getUint32(0, true) !== LFH_SIG) {
     throw new ArchiveValidationError("not_zip", `local file header signature invalid for ${entry.name}`);
@@ -1222,11 +1294,11 @@ function getLocalDataOffset(
   }
   const nameLen = view.getUint16(26, true);
   const extraLen = view.getUint16(28, true);
-  const dataStart = entry.localHeaderOffset + 30 + nameLen + extraLen;
+  const dataStart = localHeaderOffset + 30 + nameLen + extraLen;
   if (!isSafeZipNumber(dataStart) || dataStart > archiveSize - entry.compressedSize) {
     throw new ArchiveValidationError("not_zip", `entry data extends past end of archive (${entry.name})`);
   }
-  const localName = new TextDecoder().decode(readExactSync(archiveFd, entry.localHeaderOffset + 30, nameLen));
+  const localName = new TextDecoder().decode(readExactSync(archiveFd, localHeaderOffset + 30, nameLen));
   if (localName !== entry.name) {
     throw new ArchiveValidationError("not_zip", `local file name disagrees with directory for ${entry.name}`);
   }
@@ -1237,10 +1309,10 @@ async function copyStoredEntry(
   archiveFd: number,
   dataStart: number,
   compressedSize: number,
+  buffer: Uint8Array,
   onChunk: (chunk: Uint8Array) => void,
   signal: AbortSignal,
 ): Promise<void> {
-  const buffer = new Uint8Array(ARCHIVE_READ_BYTES);
   let offset = 0;
   let bytesSinceYield = 0;
   while (offset < compressedSize) {
@@ -1265,6 +1337,7 @@ async function inflateEntry(
   onChunk: (chunk: Uint8Array) => void,
   signal: AbortSignal,
 ): Promise<void> {
+  signal.throwIfAborted();
   if (compressedSize === 0) {
     // Empty entries are valid when their central-directory output size is
     // also zero; the caller validates that exact size after this returns.
@@ -1276,13 +1349,22 @@ async function inflateEntry(
     highWaterMark: ARCHIVE_READ_BYTES,
   });
   const inflater = createInflateRaw({ chunkSize: INFLATE_OUTPUT_BYTES });
-  source.pipe(inflater);
+  // pipe() does not forward source errors. Without this, a read failure can
+  // leave the iterator waiting forever. Cancellation must also wake a read.
+  source.on("error", (error) => inflater.destroy(error));
+  const abort = () => {
+    source.destroy();
+    inflater.destroy(signal.reason instanceof Error ? signal.reason : new Error("import cancelled"));
+  };
+  signal.addEventListener("abort", abort, { once: true });
   try {
+    source.pipe(inflater);
     for await (const chunk of inflater) {
       if (signal.aborted) throw signal.reason ?? new Error("import cancelled");
       onChunk(chunk as Uint8Array);
     }
   } finally {
+    signal.removeEventListener("abort", abort);
     source.destroy();
     inflater.destroy();
   }
@@ -1295,14 +1377,19 @@ export interface SelectedZipExtractionResult {
 
 export interface SelectedZipExtractionOptions {
   archivePath: string;
+  /** Byte offset of an embedded ZIP with offsets relative to its own start. */
+  archiveOffset?: number;
   destinationDir: string;
   /** Return a relative output path for entries to extract, or null to skip. */
-  selectEntry(name: string): string | null;
+  selectEntry(name: string, uncompressedSize: number): string | null;
   /** Validate state accumulated by selectEntry before extraction starts. */
   validateSelection?(): void;
   /** Legacy CL bundles can repeat a shared gallery path. Every copy must be byte-identical. */
   allowIdenticalDuplicate?(name: string): boolean;
   maxDecompressedBytes?: number;
+  maxCompressedBytes?: number;
+  maxEntries?: number;
+  maxCentralDirectoryBytes?: number;
   signal?: AbortSignal;
 }
 
@@ -1357,13 +1444,22 @@ export async function extractSelectedZipEntries(
 
   ensureDir(options.destinationDir);
   const archive = Bun.file(options.archivePath);
-  const { size: archiveSize, cdOffset, cdSize, totalEntries } = await locateCentralDirectory(archive);
+  const { cdOffset, cdSize, totalEntries } = await locateCentralDirectory(archive, options.archiveOffset);
+  if (totalEntries > (options.maxEntries ?? MAX_ENTRIES)) {
+    throw new ArchiveValidationError("size", "ZIP contains too many entries");
+  }
+  if (cdSize > (options.maxCentralDirectoryBytes ?? Infinity)) {
+    throw new ArchiveValidationError("size", "ZIP central directory is too large");
+  }
+  const signal = options.signal ?? new AbortController().signal;
   const selectedByName = new Map<string, SelectedZipEntry>();
   const selectedTargets = new Set<string>();
   let declaredBytes = 0;
+  let compressedBytes = 0;
 
   for await (const entry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
-    const relativePath = options.selectEntry(entry.name);
+    signal.throwIfAborted();
+    const relativePath = options.selectEntry(entry.name, entry.uncompressedSize);
     if (relativePath === null) continue;
     const previous = selectedByName.get(entry.name);
     if (previous && !options.allowIdenticalDuplicate?.(entry.name)) {
@@ -1396,8 +1492,12 @@ export async function extractSelectedZipEntries(
         `selected ZIP data exceeds decompressed size cap (${maxDecompressedBytes} bytes)`,
       );
     }
+    if (entry.compressedSize > (options.maxCompressedBytes ?? Infinity) - compressedBytes) {
+      throw new ArchiveValidationError("size", "selected ZIP data exceeds compressed size cap");
+    }
 
     declaredBytes += entry.uncompressedSize;
+    compressedBytes += entry.compressedSize;
     selectedTargets.add(outputPath);
     selectedByName.set(entry.name, { relativePath, outputPath, isDirectory });
   }
@@ -1407,13 +1507,13 @@ export async function extractSelectedZipEntries(
   if (selectedByName.size === 0) {
     return { selectedEntries: 0, decompressedBytes: 0 };
   }
-  assertExtractionDiskCapacity(options.destinationDir, declaredBytes, 0);
+  assertExtractionDiskCapacity(options.destinationDir, declaredBytes, 0, selectedTargets.size);
 
-  const signal = options.signal ?? new AbortController().signal;
   const archiveFd = openSync(options.archivePath, "r");
+  const storedEntryBuffer = new Uint8Array(ARCHIVE_READ_BYTES);
   let decompressedBytes = 0;
   let extractedEntries = 0;
-  const extractedHashes = new Map<string, string>();
+  const extractedHashes = options.allowIdenticalDuplicate ? new Map<string, string>() : null;
   try {
     for await (const centralEntry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
       const selected = selectedByName.get(centralEntry.name);
@@ -1427,10 +1527,10 @@ export async function extractSelectedZipEntries(
       }
 
       ensureDir(dirname(selected.outputPath));
-      const dataStart = getLocalDataOffset(archiveFd, archiveSize, centralEntry);
-      const previousHash = extractedHashes.get(centralEntry.name);
+      const dataStart = getLocalDataOffset(archiveFd, cdOffset, centralEntry, options.archiveOffset);
+      const previousHash = extractedHashes?.get(centralEntry.name);
       const outputFd = previousHash === undefined ? openSync(selected.outputPath, "wx") : null;
-      const contentHash = createHash("sha256");
+      const contentHash = extractedHashes ? createHash("sha256") : null;
       let entryBytes = 0;
       let crcState = 0xffffffff;
       let complete = false;
@@ -1442,8 +1542,14 @@ export async function extractSelectedZipEntries(
               `selected ZIP data exceeds decompressed size cap (${maxDecompressedBytes} bytes)`,
             );
           }
+          if (chunk.byteLength > centralEntry.uncompressedSize - entryBytes) {
+            throw new ArchiveValidationError(
+              "not_zip",
+              `entry size disagrees with central directory (${centralEntry.name})`,
+            );
+          }
           if (outputFd !== null) writeAllSync(outputFd, chunk);
-          contentHash.update(chunk);
+          contentHash?.update(chunk);
           crcState = updateCrc32(crcState, chunk);
           entryBytes += chunk.byteLength;
           decompressedBytes += chunk.byteLength;
@@ -1453,6 +1559,7 @@ export async function extractSelectedZipEntries(
             archiveFd,
             dataStart,
             centralEntry.compressedSize,
+            storedEntryBuffer,
             onChunk,
             signal,
           );
@@ -1478,11 +1585,13 @@ export async function extractSelectedZipEntries(
             `entry CRC32 disagrees with central directory (${centralEntry.name})`,
           );
         }
-        const hash = contentHash.digest("hex");
-        if (previousHash !== undefined && previousHash !== hash) {
-          throw new ArchiveValidationError("not_zip", `duplicate ZIP entry contains different data: ${centralEntry.name}`);
+        if (extractedHashes && contentHash) {
+          const hash = contentHash.digest("hex");
+          if (previousHash !== undefined && previousHash !== hash) {
+            throw new ArchiveValidationError("not_zip", `duplicate ZIP entry contains different data: ${centralEntry.name}`);
+          }
+          extractedHashes.set(centralEntry.name, hash);
         }
-        extractedHashes.set(centralEntry.name, hash);
         complete = true;
         extractedEntries++;
       } finally {
@@ -1531,20 +1640,52 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
   let declaredDecompressedBytes = 0;
   let declaredBinaryBytes = 0;
   for await (const entry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
-    // Validate every name before allocating any staging files, and reject a
-    // declared expansion beyond the global cap before decompression begins.
+    job.abort.signal.throwIfAborted();
+    // Validate every name before allocating any staging files, and reject
+    // unsafe aggregate sizes before decompression begins. Account archives
+    // use available disk space rather than a fixed total-byte quota.
     const descriptor = sanitizeEntry(entry.name);
-    if (entry.uncompressedSize > MAX_DECOMPRESSED_BYTES - declaredDecompressedBytes) {
-      throw new Error(`archive exceeds decompressed size cap (${MAX_DECOMPRESSED_BYTES} bytes)`);
+    if (descriptor.bucket === "extension-storage" && verifiedManifest.schemaVersion < 4) {
+      throw new Error("extension storage requires archive schema 4");
+    }
+    if (descriptor.bucket === "extension-storage" && !verifiedManifest.includeExtensionData) {
+      throw new Error("extension storage is not declared in the archive manifest");
+    }
+    if (descriptor.kind === "setting-value") {
+      if (verifiedManifest.schemaVersion < 3) throw new Error("settings-values/ requires archive schema 3");
+      if (entry.uncompressedSize > MAX_SETTING_VALUE_FILE_BYTES) {
+        throw new Error(`${entry.name} exceeds ${MAX_SETTING_VALUE_FILE_BYTES} bytes`);
+      }
+    }
+    if (entry.uncompressedSize > MAX_ACCOUNT_ARCHIVE_BYTES - declaredDecompressedBytes) {
+      throw new Error("archive expansion exceeds the supported integer range");
     }
     declaredDecompressedBytes += entry.uncompressedSize;
     if (descriptor.kind === "files") declaredBinaryBytes += entry.uncompressedSize;
   }
   assertExtractionDiskCapacity(stagingDir, declaredDecompressedBytes, declaredBinaryBytes);
 
+  let entriesExtracted = 0;
+  let lastProgressAt = 0;
+  const reportExtraction = (force = false) => {
+    const now = Date.now();
+    if (!force && now - lastProgressAt < 250) return;
+    lastProgressAt = now;
+    emit(job, EventType.USER_IMPORT_PROGRESS, {
+      phase: "extracting",
+      processed: entriesExtracted,
+      total: totalEntries,
+      bytesProcessed: buf.totalDecompressed,
+      bytesTotal: declaredDecompressedBytes,
+    });
+  };
+  reportExtraction(true);
+
   const archiveFd = openSync(job.archivePath, "r");
+  const storedEntryBuffer = new Uint8Array(ARCHIVE_READ_BYTES);
   const journalFd = openSync(binaryJournalPath, "w");
   const encoder = new TextEncoder();
+  const settingValueNames = new Set<string>();
 
   try {
     for await (const centralEntry of scanCentralDirectory(archive, cdOffset, cdSize, totalEntries)) {
@@ -1585,6 +1726,19 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
             byteSize: 0,
           };
           break;
+        case "setting-value":
+          if (settingValueNames.has(descriptor.inner)) {
+            throw new Error(`duplicate settings value entry: ${centralEntry.name}`);
+          }
+          settingValueNames.add(descriptor.inner);
+          entry = {
+            kind: "text",
+            table: descriptor.inner,
+            origin: "setting-value",
+            stagingPath,
+            byteSize: 0,
+          };
+          break;
         case "files":
           entry = {
             kind: "binary",
@@ -1609,8 +1763,8 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
       let crcState = 0xffffffff;
       try {
         const onChunk = (chunk: Uint8Array) => {
-          if (buf.totalDecompressed + chunk.byteLength > MAX_DECOMPRESSED_BYTES) {
-            throw new Error(`archive exceeds decompressed size cap (${MAX_DECOMPRESSED_BYTES} bytes)`);
+          if (chunk.byteLength > MAX_ACCOUNT_ARCHIVE_BYTES - buf.totalDecompressed) {
+            throw new Error("archive expansion exceeds the supported integer range");
           }
           if (textLimit !== null && entry.byteSize + chunk.byteLength > textLimit) {
             throw new Error(`${centralEntry.name} exceeds ${textLimit} bytes`);
@@ -1619,12 +1773,14 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
           crcState = updateCrc32(crcState, chunk);
           entry.byteSize += chunk.byteLength;
           buf.totalDecompressed += chunk.byteLength;
+          reportExtraction();
         };
         if (centralEntry.compression === 0) {
           await copyStoredEntry(
             archiveFd,
             dataStart,
             centralEntry.compressedSize,
+            storedEntryBuffer,
             onChunk,
             job.abort.signal,
           );
@@ -1686,6 +1842,8 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
       } else {
         buf.entries.push(entry);
       }
+      entriesExtracted++;
+      reportExtraction();
 
       if ((buf.entryCount & 15) === 0) await yieldAndCheck(job.abort.signal);
     }
@@ -1693,6 +1851,7 @@ async function extractArchive(job: ImportJob): Promise<ImportBuffer> {
     closeSync(journalFd);
     closeSync(archiveFd);
   }
+  reportExtraction(true);
 
   // Find and parse the manifest. If absent the archive is invalid.
   const manifestEntry = buf.entries.find((e) => e.table === "__manifest__");
@@ -1741,6 +1900,8 @@ interface ApplyContext {
   job: ImportJob;
   /** Per-record cap selected from the archive manifest after extraction. */
   ndjsonLineBytes: number;
+  /** Only validated, extracted setting payloads may be referenced by a row. */
+  settingValueEntries: Map<string, BufferedTextEntry>;
 }
 
 /**
@@ -1761,13 +1922,13 @@ function ndjsonLineLimitForManifest(manifest: ArchiveManifest | null): number {
 }
 
 /**
- * Read an NDJSON file line-by-line, yielding parsed objects. Enforces the
- * per-line size cap.
+ * Read an NDJSON file line-by-line, yielding parsed objects with their source
+ * byte counts so consumers can bound batches without serializing them again.
  */
 async function* readNdjson(
   path: string,
   maxLineBytes: number = NDJSON_MAX_RECORD_BYTES,
-): AsyncGenerator<Record<string, any>> {
+): AsyncGenerator<{ value: Record<string, any>; byteLength: number }> {
   const decoder = new TextDecoder();
   const buffer = new Uint8Array(ARCHIVE_READ_BYTES);
   const fragments: Uint8Array[] = [];
@@ -1784,7 +1945,7 @@ async function* readNdjson(
     fragments.push(chunk.slice());
     lineBytes += chunk.byteLength;
   };
-  const consumeLine = (): Record<string, any> | null => {
+  const consumeLine = (): { value: Record<string, any>; byteLength: number } | null => {
     if (lineBytes === 0) return null;
     const bytes = new Uint8Array(lineBytes);
     let offset = 0;
@@ -1795,7 +1956,7 @@ async function* readNdjson(
     fragments.length = 0;
     lineBytes = 0;
     const line = decoder.decode(bytes);
-    return line.trim().length > 0 ? JSON.parse(line) : null;
+    return line.trim().length > 0 ? { value: JSON.parse(line), byteLength: bytes.byteLength } : null;
   };
 
   try {
@@ -1927,7 +2088,7 @@ async function applySettingsTable(
   let skipped = 0;
   let lineCount = 0;
 
-  for await (const raw of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
+  for await (const { value: raw } of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
     if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error("import cancelled");
     const key = typeof raw.key === "string" ? raw.key : null;
     if (!key) continue;
@@ -1936,7 +2097,24 @@ async function applySettingsTable(
       continue;
     }
 
-    const importedValueText = typeof raw.value === "string" ? raw.value : JSON.stringify(raw.value);
+    let importedValueText: string;
+    if (raw.valueFile !== undefined) {
+      if ((ctx.job.manifest?.schemaVersion ?? 0) < 3 || typeof raw.valueFile !== "string" || raw.value !== null) {
+        throw new Error(`Invalid external value reference for setting ${JSON.stringify(key)}`);
+      }
+      const descriptor = sanitizeEntry(raw.valueFile);
+      if (descriptor.kind !== "setting-value" || raw.valueFile !== `settings-values/${descriptor.inner}`) {
+        throw new Error(`Invalid external value path for setting ${JSON.stringify(key)}`);
+      }
+      const entry = ctx.settingValueEntries.get(raw.valueFile);
+      if (!entry) throw new Error(`Missing external value for setting ${JSON.stringify(key)}: ${raw.valueFile}`);
+      // Extraction has already checked the byte cap and CRC. Read directly to
+      // text without retaining a second, full-size UTF-8 byte buffer in JS.
+      importedValueText = await Bun.file(entry.stagingPath).text();
+      ctx.signal.throwIfAborted();
+    } else {
+      importedValueText = typeof raw.value === "string" ? raw.value : JSON.stringify(raw.value);
+    }
     const updatedAt = Math.floor(Date.now() / 1000);
 
     const outcome = await retryImportWrite(() => db.transaction(() => {
@@ -1945,6 +2123,7 @@ async function applySettingsTable(
         insertStmt.run(key, importedValueText, ctx.userId, updatedAt);
         return "imported";
       } else {
+        if (existing.value === importedValueText) return "skipped";
         // Both rows present — attempt a deep merge.
         let importedValue: unknown;
         let existingValue: unknown;
@@ -1975,7 +2154,7 @@ async function applySettingsTable(
     else skipped++;
 
     lineCount++;
-    if (lineCount % ROW_BATCH === 0) {
+    if (lineCount % ROW_BATCH === 0 || raw.valueFile !== undefined) {
       emit(ctx.job, EventType.USER_IMPORT_PROGRESS, {
         phase: "table",
         table: "settings",
@@ -2034,6 +2213,10 @@ async function applyTable(
 
   const db = getDb();
   let batch: Record<string, any>[] = [];
+  let batchBytes = 0;
+  const ownedWeaverSession = table === "weaver_people"
+    ? db.query("SELECT 1 FROM weaver_sessions WHERE id = ? AND user_id = ?")
+    : null;
   const inserts = new Map<string, { columns: string[]; statement: ReturnType<typeof db.prepare> }>();
 
   const getInsert = (row: Record<string, any>) => {
@@ -2064,6 +2247,11 @@ async function applyTable(
       let imported = 0;
       let skipped = 0;
       for (const row of rows) {
+        if (ownedWeaverSession && (typeof row.session_id !== "string"
+          || !ownedWeaverSession.get(row.session_id, ctx.userId))) {
+          skipped++;
+          continue;
+        }
         const insert = getInsert(row);
         if (!insert) {
           skipped++;
@@ -2084,11 +2272,18 @@ async function applyTable(
     imported += committed.imported;
     skipped += committed.skipped;
     batch = [];
+    batchBytes = 0;
   };
 
   let lineCount = 0;
-  for await (const raw of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
+  const flushBatch = async () => {
+    await commitBatch();
+    emit(ctx.job, EventType.USER_IMPORT_PROGRESS, { phase: "table", table, processed: lineCount });
+    await yieldAndCheck(ctx.signal);
+  };
+  for await (const { value: raw, byteLength } of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
     if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error("import cancelled");
+    if (batch.length > 0 && batchBytes + byteLength > ROW_BATCH_BYTES) await flushBatch();
 
     // Defensive filter for the settings table.
     if (table === "settings" && typeof raw.key === "string" && isSecretSettingKey(raw.key)) {
@@ -2109,17 +2304,10 @@ async function applyTable(
     if (columnSet.has("has_api_key")) filtered.has_api_key = 0;
 
     batch.push(filtered);
+    batchBytes += byteLength;
     lineCount++;
 
-    if (batch.length >= ROW_BATCH) {
-      await commitBatch();
-      emit(ctx.job, EventType.USER_IMPORT_PROGRESS, {
-        phase: "table",
-        table,
-        processed: lineCount,
-      });
-      await yieldAndCheck(ctx.signal);
-    }
+    if (batch.length >= ROW_BATCH || batchBytes >= ROW_BATCH_BYTES) await flushBatch();
   }
   await commitBatch();
 
@@ -2189,9 +2377,12 @@ async function applyBinary(
         return safeJoin(join(env.dataDir, "theme-assets", ctx.userId), entry.inner);
       case "notification-sounds":
         return safeJoin(join(env.dataDir, "notification-sounds", ctx.userId), entry.inner);
+      case "extension-storage":
+        return extensionStorageDestination(ctx.userId, entry.inner);
     }
   })();
   if (!dest) return false;
+  if (existsSync(dest)) return false;
   ensureDir(dirname(dest));
 
   if (entry.bucket === "notification-sounds") {
@@ -2216,9 +2407,20 @@ async function applyBinary(
 
   try {
     // Keep this a filesystem copy instead of Bun.write(Bun.file(...)) so a
-    // large staged binary never re-enters Bun's Blob pipeline. EXCL makes the
-    // non-destructive merge atomic if another request creates the file first.
-    copyFileSync(entry.stagingPath, dest, fsConstants.COPYFILE_EXCL);
+    // large staged binary never re-enters Bun's Blob pipeline. Publish only
+    // a complete copy; a killed process can leave a private temporary file,
+    // which resume overwrites. Android forbids hard links in app storage.
+    const temporary = join(dirname(dest), `.lv-restore-${ctx.job.jobId}.tmp`);
+    try {
+      if (entry.bucket === "extension-storage") assertExtensionRestoreTemporaryFile(temporary);
+      copyFileSync(entry.stagingPath, temporary);
+      // Imports hold the single writer slot. Keep the existence check and
+      // rename synchronous so another application request cannot interleave.
+      if (existsSync(dest)) return false;
+      renameSync(temporary, dest);
+    } finally {
+      try { unlinkSync(temporary); } catch { /* a crash may leave it for recovery */ }
+    }
   } catch (err: any) {
     if (err?.code === "EEXIST") return false;
     throw err;
@@ -2250,10 +2452,11 @@ async function applyLancedbVectors(
     /* ignore */
   }
 
-  if (!embeddingConfigsMatch(archiveCfg, currentCfg)) {
+  const vectorStoreProvider = getResolvedVectorStoreConfig().provider;
+  if (vectorStoreProvider !== "lancedb" || !embeddingConfigsMatch(archiveCfg, currentCfg)) {
     emit(ctx.job, EventType.USER_IMPORT_PROGRESS, {
       phase: "lancedb_skipped",
-      reason: "embedding config mismatch",
+      reason: vectorStoreProvider !== "lancedb" ? "external vector store configured" : "embedding config mismatch",
       archive: archiveCfg,
       current: currentCfg,
     });
@@ -2290,7 +2493,7 @@ async function applyLancedbVectors(
   // Lazy import LanceDB only when we actually have vectors to restore.
   let lance: any;
   try {
-    lance = await import("@lancedb/lancedb");
+    lance = await loadLanceDb();
   } catch {
     return;
   }
@@ -2316,8 +2519,32 @@ async function applyLancedbVectors(
     }
 
     const batch: any[] = [];
+    let batchBytes = 0;
     let restored = 0;
-    for await (const row of readNdjson(entry.stagingPath, ctx.ndjsonLineBytes)) {
+    const commitBatch = async () => {
+      if (ctx.job.resuming) {
+        // Replay must preserve existing vectors, including batches committed
+        // just before a process stopped. Match the account as well as the ID.
+        await table.mergeInsert(["id", "user_id"]).whenNotMatchedInsertAll().execute(batch);
+      } else {
+        await table.add(batch);
+      }
+      restored += batch.length;
+      batch.length = 0;
+      batchBytes = 0;
+      await yieldAndCheck(ctx.signal);
+    };
+    for await (const { value: row, byteLength } of readNdjson(entry.stagingPath, ctx.ndjsonLineBytes)) {
+      ctx.signal.throwIfAborted();
+      if (batch.length > 0 && batchBytes + byteLength > ROW_BATCH_BYTES) {
+        try {
+          await commitBatch();
+        } catch (err) {
+          if (ctx.signal.aborted) throw err;
+          console.warn(`[user-data import] LanceDB add failed for ${tableName}:`, err);
+          break;
+        }
+      }
       let vector: Float32Array | null = null;
       if (typeof row.vector_b64 === "string" && row.vector_b64.length > 0) {
         const bytes = Buffer.from(row.vector_b64, "base64");
@@ -2331,22 +2558,20 @@ async function applyLancedbVectors(
       }
       const { vector_b64: _drop, ...rest } = row;
       batch.push({ ...rest, user_id: ctx.userId, vector });
-      if (batch.length >= 256) {
+      batchBytes += byteLength;
+      if (batch.length >= 256 || batchBytes >= ROW_BATCH_BYTES) {
         try {
-          await table.add(batch);
+          await commitBatch();
         } catch (err) {
+          if (ctx.signal.aborted) throw err;
           console.warn(`[user-data import] LanceDB add failed for ${tableName}:`, err);
           break;
         }
-        restored += batch.length;
-        batch.length = 0;
-        await yieldAndCheck(ctx.signal);
       }
     }
     if (batch.length > 0) {
       try {
-        await table.add(batch);
-        restored += batch.length;
+        await commitBatch();
       } catch (err) {
         console.warn(`[user-data import] LanceDB final add failed for ${tableName}:`, err);
       }
@@ -2464,7 +2689,7 @@ async function applySecrets(
 ): Promise<{ restored: number; skipped: number }> {
   let restored = 0;
   let skipped = 0;
-  for await (const raw of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
+  for await (const { value: raw } of readNdjson(stagingPath, ctx.ndjsonLineBytes)) {
     if (ctx.signal.aborted) throw ctx.signal.reason ?? new Error("import cancelled");
     const entry = raw as Partial<EncryptedSecretEntry>;
     if (
@@ -2564,6 +2789,7 @@ async function runImportJob(job: ImportJob): Promise<void> {
     signal: job.abort.signal,
     job,
     ndjsonLineBytes: NDJSON_MAX_RECORD_BYTES,
+    settingValueEntries: new Map(),
   };
   emit(job, EventType.USER_IMPORT_PROGRESS, { phase: "start" });
 
@@ -2579,6 +2805,9 @@ async function runImportJob(job: ImportJob): Promise<void> {
     const buf = await extractArchive(job);
     job.manifest = buf.manifest;
     ctx.ndjsonLineBytes = ndjsonLineLimitForManifest(job.manifest);
+    for (const entry of buf.entries) {
+      if (entry.origin === "setting-value") ctx.settingValueEntries.set(`settings-values/${entry.table}`, entry);
+    }
     emit(job, EventType.USER_IMPORT_PROGRESS, { phase: "extracted", entries: buf.entryCount });
 
     // Surface the list of secret keys the archive carries (read from
@@ -2640,7 +2869,7 @@ async function runImportJob(job: ImportJob): Promise<void> {
     // library/avatar requests must never see a restored row with a missing file.
     emit(job, EventType.USER_IMPORT_PROGRESS, { phase: "files", total: buf.binaryEntryCount });
     let filesDone = 0;
-    for await (const raw of readNdjson(buf.binaryJournalPath)) {
+    for await (const { value: raw } of readNdjson(buf.binaryJournalPath)) {
       if (job.abort.signal.aborted) throw job.abort.signal.reason ?? new Error("cancelled");
       const entry = raw as Partial<BufferedBinaryEntry>;
       if (
@@ -2735,7 +2964,7 @@ async function runImportJob(job: ImportJob): Promise<void> {
     });
   } catch (err: any) {
     if (job.abort.signal.aborted) {
-      job.status = "cancelled";
+      job.status = job.interrupted ? "interrupted" : "cancelled";
     } else {
       job.status = "failed";
       job.error = String(err?.message || err);

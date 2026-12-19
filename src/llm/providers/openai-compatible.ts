@@ -1,4 +1,6 @@
+import { uuidv4 } from "../../utils/uuid";
 import { describeGenerationStop } from "../generation-stop";
+import { omitDisabledPenalties } from "../generation-parameters";
 import { incompleteStream, readProviderSse, throwIfProviderError } from "../provider-sse";
 import type { LlmProvider } from "../provider";
 import type { ProviderCapabilities } from "../param-schema";
@@ -38,6 +40,12 @@ export class ReasoningDetailsAccumulator {
       this.seen = true;
       const rec = d as Record<string, unknown>;
       const idx = typeof rec.index === "number" ? rec.index : this.order++;
+      // Gemini checkpoints are complete opaque snapshots, even when a later
+      // checkpoint reuses the same index. Concatenating their data corrupts it.
+      if (rec.id === "gemini-continuation" && typeof rec.data === "string") {
+        this.byIndex.set(idx, { ...rec });
+        continue;
+      }
       let existing = this.byIndex.get(idx);
       if (!existing) {
         existing = {};
@@ -75,6 +83,13 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
   abstract readonly displayName: string;
   abstract readonly defaultUrl: string;
   abstract readonly capabilities: ProviderCapabilities;
+
+  protected readReasoningText(fields?: { reasoning?: unknown; reasoning_content?: unknown } | null): string | undefined {
+    const reasoning = fields?.reasoning;
+    if (typeof reasoning === "string" && reasoning.length > 0) return reasoning;
+    const reasoningContent = fields?.reasoning_content;
+    if (typeof reasoningContent === "string" && reasoningContent.length > 0) return reasoningContent;
+  }
 
   protected splitMirroredReasoning(
     content: unknown,
@@ -152,11 +167,12 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, GENERATE_OPERATION, res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, GENERATE_OPERATION, res, request.signal);
 
     const data = (await readJsonWithAbort<any>(res, request.signal)) as any;
     throwIfProviderError(data, this.displayName, GENERATE_OPERATION);
@@ -174,13 +190,13 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
       ? rawToolCalls.map((tc: any) => ({
           name: tc.function?.name || tc.name || "",
           args: typeof tc.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc.function?.arguments ?? {}),
-          call_id: tc.id || crypto.randomUUID(),
+          call_id: tc.id || uuidv4(),
         }))
       : undefined;
 
     const normalized = this.splitMirroredReasoning(
       choice?.message?.content || refusal,
-      choice?.message?.reasoning || choice?.message?.reasoning_content,
+      this.readReasoningText(choice?.message),
     );
 
     // OpenRouter (and some routed providers) return normalized `reasoning_details`
@@ -225,13 +241,13 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.headers(apiKey),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
-    if (!res.ok) await throwProviderResponseError(this.displayName, STREAM_OPERATION, res);
+    if (!res.ok) await throwProviderResponseError(this.displayName, STREAM_OPERATION, res, request.signal);
 
-    let reasoningKey: "reasoning" | "reasoning_content" | null = null;
     const toolCallBuffer: { id: string; name: string; argsJson: string }[] = [];
     const reasoningDetails = new ReasoningDetailsAccumulator();
     let finishReason: string | undefined;
@@ -252,6 +268,7 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
       if (typeof delta?.refusal === "string") refusal += delta.refusal;
 
       for (const tc of (delta?.tool_calls ?? [])) {
+        request.onResponseActivity?.();
         const idx = tc.index ?? toolCallBuffer.length;
         if (!toolCallBuffer[idx]) toolCallBuffer[idx] = { id: tc.id ?? "", name: "", argsJson: "" };
         if (tc.id && !toolCallBuffer[idx].id) toolCallBuffer[idx].id = tc.id;
@@ -259,12 +276,8 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
         if (tc.function?.arguments) toolCallBuffer[idx].argsJson += tc.function.arguments;
       }
       reasoningDetails.push(delta?.reasoning_details);
-      if (!reasoningKey) {
-        if (delta?.reasoning !== undefined) reasoningKey = "reasoning";
-        else if (delta?.reasoning_content !== undefined) reasoningKey = "reasoning_content";
-      }
       const normalized = this.splitMirroredReasoning(
-        delta?.content || delta?.refusal, reasoningKey ? delta?.[reasoningKey] : undefined,
+        delta?.content || delta?.refusal, this.readReasoningText(delta),
       );
       const usage = parsed.usage ? {
         prompt_tokens: parsed.usage.prompt_tokens || 0,
@@ -289,7 +302,7 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
     // failure instead of throwing a JSON parse error or reporting tool_calls.
     const toolCalls = !failed && toolCallBuffer.length > 0
       ? toolCallBuffer.filter(Boolean).map(tc => ({
-          name: tc.name, args: JSON.parse(tc.argsJson || "{}"), call_id: tc.id || crypto.randomUUID(),
+          name: tc.name, args: JSON.parse(tc.argsJson || "{}"), call_id: tc.id || uuidv4(),
         }))
       : undefined;
     yield {
@@ -458,16 +471,21 @@ export abstract class OpenAICompatibleProvider implements LlmProvider {
   }
 
   /** Keys that are internal to Lumiverse and should never be sent to any provider API. */
-  protected static readonly INTERNAL_PARAMS = new Set(["max_context_length", "_include_usage", "use_responses_api", "_nanogpt"]);
+  protected static readonly INTERNAL_PARAMS = new Set(["max_context_length", "_include_usage", "use_responses_api", "_nanogpt", "_zai_tool_stream"]);
+
+  /** Serialize once with the same message expansion rules used on the wire. */
+  serializeMessages(messages: LlmMessage[]): any[] {
+    return messages.flatMap((message) => this.flattenForChat(message));
+  }
 
   /** Build the request body using capabilities as the parameter allowlist. */
   protected buildBody(request: GenerationRequest, stream: boolean): any {
-    const params = request.parameters || {};
+    const params = omitDisabledPenalties(request.parameters);
     const allowed = this.capabilities.parameters;
 
     const body: any = {
       model: request.model,
-      messages: request.messages.flatMap((m) => this.flattenForChat(m)),
+      messages: this.serializeMessages(request.messages),
       stream,
     };
 

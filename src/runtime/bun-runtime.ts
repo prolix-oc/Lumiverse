@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { delimiter, dirname, join, resolve, win32 } from "node:path";
 
-export const MINIMUM_BUN_VERSION = "1.4.4";
+export const MINIMUM_BUN_VERSION = "1.5.0";
 export const BUN_EXECUTABLE_ENV = "LUMIVERSE_BUN_EXECUTABLE";
+const RUNTIME_INSTALL_TIMEOUT_MS = 120_000;
 
 interface RuntimeEnvironment {
   [key: string]: string | undefined;
@@ -25,21 +26,24 @@ export function meetsBunVersion(value: string, minimum: string): boolean {
   return true;
 }
 
+export function bunVersionFromManifest(contents: string): string {
+  const manifest = JSON.parse(contents) as {
+    engines?: { bun?: unknown };
+    packageManager?: unknown;
+  };
+  const engine = typeof manifest.engines?.bun === "string" ? manifest.engines.bun : "";
+  const engineMatch = engine.match(/(\d+\.\d+\.\d+)/);
+  const manager = typeof manifest.packageManager === "string" ? manifest.packageManager : "";
+  const managerMatch = manager.match(/^bun@(\d+\.\d+\.\d+)/);
+  const declared = engineMatch?.[1] || managerMatch?.[1];
+  // The destination manifest may raise the floor for an older runner.
+  return declared && meetsBunVersion(declared, MINIMUM_BUN_VERSION) ? declared : MINIMUM_BUN_VERSION;
+}
+
 /** Read the floor at use time so a long-running runner notices pulled updates. */
 export function requiredBunVersion(projectRoot: string): string {
   try {
-    const manifest = JSON.parse(readFileSync(join(projectRoot, "package.json"), "utf8")) as {
-      engines?: { bun?: unknown };
-      packageManager?: unknown;
-    };
-    const engine = typeof manifest.engines?.bun === "string" ? manifest.engines.bun : "";
-    const engineMatch = engine.match(/(\d+\.\d+\.\d+)/);
-    const manager = typeof manifest.packageManager === "string" ? manifest.packageManager : "";
-    const managerMatch = manager.match(/^bun@(\d+\.\d+\.\d+)/);
-    const declared = engineMatch?.[1] || managerMatch?.[1];
-    // A pulled manifest can raise the floor for an older runner, but an old
-    // or partially updated manifest cannot lower this runtime's safety floor.
-    if (declared && meetsBunVersion(declared, MINIMUM_BUN_VERSION)) return declared;
+    return bunVersionFromManifest(readFileSync(join(projectRoot, "package.json"), "utf8"));
   } catch {
     // The compiled-in floor still gives a useful failure when the manifest is
     // temporarily unreadable during a checkout operation.
@@ -86,6 +90,7 @@ async function probeVersion(executable: string): Promise<string | null> {
   try {
     const proc = Bun.spawn({
       cmd: [executable, "--version"],
+      timeout: 10_000,
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -94,7 +99,8 @@ async function probeVersion(executable: string): Promise<string | null> {
       new Response(proc.stdout).text(),
       proc.exited,
     ]);
-    return exitCode === 0 ? output.trim().split(/\s+/)[0] ?? null : null;
+    const version = output.trim();
+    return exitCode === 0 && /^\d+\.\d+\.\d+(?:[-+]\S+)?$/.test(version) ? version : null;
   } catch {
     return null;
   }
@@ -118,45 +124,61 @@ async function installWindowsRuntime(
   minimum: string,
 ): Promise<void> {
   const installer = join(projectRoot, "scripts", "install-bun-runtime.ps1");
+  // Rebuild the module path at Windows PowerShell startup so the installer
+  // can use its own Archive module even when Bun was started from PowerShell 7.
+  const installerEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"),
+  );
+  await runRuntimeInstaller([
+    "powershell.exe",
+    "-NoLogo",
+    "-NoProfile",
+    "-NonInteractive",
+    "-ExecutionPolicy", "Bypass",
+    "-File", installer,
+    "-InstallRoot", installRoot,
+    "-MinimumVersion", minimum,
+  ], projectRoot, installerEnv);
+}
+
+async function installUnixRuntime(projectRoot: string, installRoot: string, minimum: string): Promise<void> {
+  // Isolate the official installer's shell configuration in the staging directory.
+  await runRuntimeInstaller([
+    "bash", "-o", "pipefail", "-c",
+    'curl -fsSL --max-time 30 https://bun.sh/install | bash -s -- "$1"',
+    "install-bun", `bun-v${minimum}`,
+  ], projectRoot, {
+    ...process.env,
+    BUN_INSTALL: installRoot,
+    HOME: installRoot,
+    XDG_CONFIG_HOME: installRoot,
+    SHELL: "/bin/sh",
+  });
+}
+
+async function runRuntimeInstaller(cmd: string[], projectRoot: string, env: RuntimeEnvironment): Promise<void> {
   const proc = Bun.spawn({
-    cmd: [
-      "powershell.exe",
-      "-NoLogo",
-      "-NoProfile",
-      "-ExecutionPolicy", "Bypass",
-      "-File", installer,
-      "-InstallRoot", installRoot,
-      "-MinimumVersion", minimum,
-    ],
+    cmd,
     cwd: projectRoot,
-    stdin: "inherit",
-    stdout: "inherit",
+    env,
+    timeout: RUNTIME_INSTALL_TIMEOUT_MS,
+    stdin: "ignore",
+    stdout: "ignore",
     stderr: "inherit",
   });
   const exitCode = await proc.exited;
   if (exitCode !== 0) throw new Error(`Bun runtime installer exited with code ${exitCode}`);
 }
 
-/**
- * Return a runtime that satisfies the checkout's current engine floor.
- *
- * Windows uses a versioned side-by-side install because the runner itself may
- * be holding the user's normal bun.exe open. That also avoids the npm Bun
- * shim problem where `bun upgrade` updates a temporary executable while the
- * shell continues to resolve an older ~/.bun copy.
- */
-export async function ensureBunRuntime(
-  projectRoot: string,
-  target: NodeJS.Platform = process.platform,
-  env: RuntimeEnvironment = process.env,
-): Promise<string> {
-  const minimum = requiredBunVersion(projectRoot);
+/** Validate the destination's runtime without changing the running server's environment. */
+export async function prepareBunRuntime(projectRoot: string, minimum: string): Promise<string> {
+  const target = process.platform;
+  const env = process.env;
 
   // A packaged release owns its pinned runtime. Never replace it through the
   // Windows side-by-side installer or select a separate system runtime.
   if (env.LUMIVERSE_BUNDLE_ID) {
     if (!meetsBunVersion(Bun.version, minimum)) throw new Error(`This server bundle requires Bun >= ${minimum}. Download a newer server artifact.`);
-    process.env[BUN_EXECUTABLE_ENV] = process.execPath;
     return process.execPath;
   }
 
@@ -164,12 +186,17 @@ export async function ensureBunRuntime(
   // grun/proot. The raw process.execPath is not executable by Android itself,
   // so probing it would incorrectly report a working Bun as too old.
   if (canTrustCurrentBunRuntime(Bun.version, minimum, target)) {
-    process.env[BUN_EXECUTABLE_ENV] = process.execPath;
     return process.execPath;
   }
 
+  if (env.LUMIVERSE_IS_TERMUX === "true") {
+    throw new Error(`Bun ${Bun.version} is too old. Lumiverse requires Bun >= ${minimum}. Run ./start.sh --upgrade-bun in Termux.`);
+  }
+
   const configured = env[BUN_EXECUTABLE_ENV];
-  const localRoot = windowsRuntimeRoot(minimum, env, projectRoot);
+  const localRoot = target === "win32"
+    ? windowsRuntimeRoot(minimum, env, projectRoot)
+    : join(projectRoot, "data", ".bun-runtime", `bun-${minimum}`);
   const localRuntime = runtimePath(localRoot, target);
   const candidates = [configured, process.execPath, localRuntime].filter(
     (candidate, index, all): candidate is string => Boolean(candidate) && all.indexOf(candidate) === index,
@@ -177,35 +204,59 @@ export async function ensureBunRuntime(
 
   for (const candidate of candidates) {
     const version = await probeVersion(candidate);
-    if (version && meetsBunVersion(version, minimum)) {
-      process.env[BUN_EXECUTABLE_ENV] = candidate;
-      return candidate;
+    if (version && meetsBunVersion(version, minimum)) return candidate;
+  }
+
+  if (target !== "win32" && target !== "linux" && target !== "darwin") {
+    throw new Error(`Bun ${Bun.version} is too old. Install Bun >= ${minimum} and restart Lumiverse.`);
+  }
+
+  // Populate a sibling staging directory first. The live Bun may be locked on
+  // Windows, and two checkouts may share the same versioned Windows cache.
+  console.warn(`[runtime] Installing Bun ${minimum} for Lumiverse...`);
+  const parent = dirname(localRoot);
+  let staging: string | undefined;
+  try {
+    mkdirSync(parent, { recursive: true });
+    staging = mkdtempSync(join(parent, `.bun-${minimum}-`));
+    const install = target === "win32" ? installWindowsRuntime : installUnixRuntime;
+    await install(projectRoot, staging, minimum);
+    const stagedRuntime = runtimePath(staging, target);
+    const version = await probeVersion(stagedRuntime);
+    if (!version || !meetsBunVersion(version, minimum)) throw new Error("the installed executable failed its version check");
+    mkdirSync(dirname(localRuntime), { recursive: true });
+    try {
+      renameSync(stagedRuntime, localRuntime);
+    } catch (error) {
+      const concurrentVersion = await probeVersion(localRuntime);
+      if (!concurrentVersion || !meetsBunVersion(concurrentVersion, minimum)) throw error;
+    }
+    return localRuntime;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Unable to prepare Bun ${minimum} for Lumiverse: ${message}`, { cause: error });
+  } finally {
+    if (staging) {
+      try { rmSync(staging, { recursive: true, force: true }); } catch {}
     }
   }
+}
 
-  if (target !== "win32") {
-    throw new Error(`Bun ${Bun.version} is too old — Lumiverse requires Bun >= ${minimum}. Run ./start.sh to upgrade.`);
-  }
-
-  console.warn(`[startup] Bun ${Bun.version} is below the required ${minimum}; installing the supported Windows runtime...`);
-  await installWindowsRuntime(projectRoot, localRoot, minimum);
-  const installedVersion = await probeVersion(localRuntime);
-  if (!installedVersion || !meetsBunVersion(installedVersion, minimum)) {
-    throw new Error(`The installed Bun runtime does not satisfy the required version ${minimum}.`);
-  }
-  process.env[BUN_EXECUTABLE_ENV] = localRuntime;
-  return localRuntime;
+export async function ensureBunRuntime(projectRoot: string, minimum = requiredBunVersion(projectRoot)): Promise<string> {
+  const executable = await prepareBunRuntime(projectRoot, minimum);
+  process.env[BUN_EXECUTABLE_ENV] = executable;
+  return executable;
 }
 
 /** Re-run a directly launched script under the validated runtime and proxy it. */
 export async function bootstrapBunRuntime(projectRoot: string): Promise<void> {
-  const executable = await ensureBunRuntime(projectRoot);
+  const minimum = requiredBunVersion(projectRoot);
+  const executable = await ensureBunRuntime(projectRoot, minimum);
   const normalize = (path: string): string => process.platform === "win32"
     ? win32.normalize(path).toLowerCase()
     : resolve(path);
-  if (normalize(executable) === normalize(process.execPath)) return;
+  if (normalize(executable) === normalize(process.execPath) && meetsBunVersion(Bun.version, minimum)) return;
 
-  const minimum = requiredBunVersion(projectRoot);
   console.log(`[startup] Restarting Lumiverse with Bun >= ${minimum}...`);
   const child = Bun.spawn({
     cmd: [executable, ...process.argv.slice(1)],

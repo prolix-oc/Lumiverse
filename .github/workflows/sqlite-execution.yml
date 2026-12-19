@@ -3,7 +3,11 @@ name: SQLite execution regression tests
 on:
   pull_request:
     paths:
+      - 'src/auth/**'
       - 'src/db/**'
+      - 'src/utils/bun-cmd.ts'
+      - 'src/utils/subprocess-messages.ts'
+      - 'src/runtime/bun-runtime.ts'
       - 'src/services/**'
       - 'src/routes/**'
       - 'src/app.ts'
@@ -33,14 +37,18 @@ jobs:
       - name: Test contention, responsiveness, interruption, and cleanup
         run: >-
           bun test --isolate
+          src/auth/startup.test.ts
           src/db/connection.test.ts
           src/db/execution.test.ts
           src/db/execution-transport.test.ts
           src/db/checkpoint-diagnostics.test.ts
           src/db/image-reference-index.test.ts
           src/db/migrate.baseline-sync.test.ts
+          src/db/migrate.test.ts
           src/db/maintenance.test.ts
           src/db/maintenance-scheduler.test.ts
+          src/db/swipe-variable-state.test.ts
+          src/services/chats.service.test.ts
           src/services/database-execution.test.ts
           src/services/async-database-callers.test.ts
           src/services/tokenizer-seed.test.ts
@@ -57,3 +65,27 @@ jobs:
           src/services/characters-bulk-tags.test.ts
           src/services/world-books-delete.test.ts
           src/services/user-data/export-locks.test.ts
+
+  swipe-variables:
+    name: Swipe variables (Bun ${{ matrix.bun-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux links Bun's SQLite: 1.4.4 uses 3.53.4; 1.4.5 uses 3.54.1,
+        # which strips JSON subtypes from scalar subqueries (issue #547).
+        bun-version: [1.4.4, 1.4.5, 1.5.0]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ matrix.bun-version }}
+      - run: bun install --frozen-lockfile
+      - name: Test swipe checkpoints and native and extension generation
+        run: >-
+          bun test --isolate
+          src/utils/variable-checkpoint.test.ts
+          src/db/swipe-variable-state.test.ts
+          src/services/chats.service.test.ts
+          src/services/generate.service.provider-outcomes.test.ts
+          src/spindle/message-generation.test.ts

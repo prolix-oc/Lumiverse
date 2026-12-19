@@ -155,7 +155,8 @@ function applyWidgetValuesFromNodeInputs(
     if (!input.widget || typeof input.widget !== "object") continue;
     if (widgetIndex >= node.widgets_values.length) break;
 
-    inputs[fieldName] = node.widgets_values[widgetIndex];
+    // A linked widget still occupies a slot in widgets_values.
+    if (!Object.hasOwn(inputs, fieldName)) inputs[fieldName] = node.widgets_values[widgetIndex];
     assignedWidgetFieldNames.add(fieldName);
     widgetIndex += 1;
 

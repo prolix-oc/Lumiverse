@@ -2,6 +2,8 @@
 
 A small full-stack example that generates character-scoped images, stores them with extension ownership tags, and renders a thumbnail gallery using `spindle.images.list()`.
 
+This example builds an extension's own gallery. To add an image to the character card's built-in gallery, request `characters` as well and [link the saved image with `spindle.characters.addToGallery()`](../backend-api/characters.md#add-an-image-to-a-card).
+
 ## `spindle.json`
 
 ```json

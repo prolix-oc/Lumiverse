@@ -20,6 +20,11 @@ Lumiverse can speak assistant replies aloud using a configurable text-to-speech 
 
 Once a connection exists, open **Settings → Voice & Speech** and turn on **Enable text-to-speech**. Playback uses the TTS connection marked as default unless you select another connection from the dropdown. Narration and speech use that connection's saved voice unless you set a narrator, character, or chat voice override.
 
+That enable switch controls chat reading. Extensions such as Desk Companion use
+their own speech setting and require the **Media** permission. Their spoken
+replies can play while chat reading is disabled, using your configured TTS
+connections and shared volume and speed.
+
 ---
 
 ## Providers
@@ -50,7 +55,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 
 - **API key:** Required (sent as `xi-api-key`).
 - **Default URL:** `https://api.elevenlabs.io`.
-- **Voices:** Fetched live from your ElevenLabs account, including any custom voices you've created.
+- **Voices:** Fetched live from your ElevenLabs account, including any custom voices you've created. Click **Voice Library** in the connection form or any ElevenLabs voice picker to browse community voices in a modal. Search, filter by language or gender, sort, preview a voice, then click **Use voice**. Library voices can be used directly without saving them to your ElevenLabs account. API use requires a paid ElevenLabs plan; voices with a credit multiplier show it beside their name. See [ElevenLabs' Voice Library guide](https://elevenlabs.io/docs/eleven-creative/voices/voice-library).
 - **Models:** Eleven v3 (Most Expressive), Eleven Multilingual v2, Eleven Flash v2.5 (Low Latency).
 - **Parameters:**
 
@@ -167,6 +172,18 @@ The segments tagged _Skip_ are dropped before the request hits the provider, whi
 
 !!! tip "Mismatched delimiters fall back gracefully"
     An unmatched `*` or `"` is treated as plain text rather than swallowing the rest of the message. You can mix styles freely without breaking detection.
+
+### Custom spoken tags
+
+Under **Settings → Voice & Speech → Text-to-Speech**, add the tag names your presets wrap dialogue or narration in. For example, add `copper` to include the dialogue inside `<copper:whisper>"Keep quiet."</copper>`. The base name covers every modifier and accepts either closing form, such as `</copper>` or `</copper:whisper>`. Paste several names separated by spaces, commas, semicolons, or line breaks.
+
+Tag wrappers are removed before the usual Speech Detection rules are applied. Unlisted custom blocks, including blocks with modifiers, are skipped as metadata. Nested metadata is still skipped unless its own tag is listed. **Copy all** saves the list to the clipboard so you can paste it back later.
+
+### Ignored tags
+
+Add tag names under **Ignored tags** to keep whole blocks out of TTS, contents included. This is useful for trackers and status blocks that presets write in square brackets. Each name matches `[[name]]…[[/name]]`, `[name]…[/name]` and `<name>…</name>`, plus every modifier, so `state` also covers `[[state:world]]`. Nested blocks go with their parent, so adding `internal_states` drops an entire `[[internal_states]]` tracker. If a reply cuts off before the closing tag, everything after the opening tag is skipped. An ignored name takes priority over spoken tags and built-in formatting tags. HTML comments such as `<!-- GFX_START -->` are always skipped.
+
+Long tag lists collapse after a few rows. Use **Show all** to see the whole list.
 
 ---
 

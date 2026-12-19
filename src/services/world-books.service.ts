@@ -1,8 +1,10 @@
+import { uuidv4 } from "../utils/uuid";
 import { readDatabaseRows } from "../db/queries";
 import { executeDatabaseOperation, type DatabaseExecutionError } from "../db/execution";
 import { getDb } from "../db/connection";
 import type { SQLQueryBindings } from "bun:sqlite";
-import { zipSync, strToU8 } from "fflate";
+import { Readable } from "node:stream";
+import { appendZipEntry, streamZip } from "../utils/zip-download";
 import type {
   WorldBook, WorldBookEntry,
   CreateWorldBookInput, UpdateWorldBookInput,
@@ -16,13 +18,15 @@ import type {
   WorldBookEntryOrganizationSummary,
 } from "../types/world-book";
 import type { PaginationParams, PaginatedResult } from "../types/pagination";
-import { paginatedQuery } from "./pagination";
+import type { LorebookEntryToggle, LorebookSummary } from "../shared/lorebook-controls";
+import { paginatedQuery, paginatedQueryAsync } from "./pagination";
 import * as embeddingsSvc from "./embeddings.service";
 import * as vectorizationQueue from "./vectorization-queue.service";
 import {
   desiredWorldBookVectorIndexStatus,
   isWorldBookEntryVectorEligible,
 } from "./world-book-vector-state";
+import { worldBookVectorRetryEligibleSql } from "./world-book-vector-retry";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { yieldToEventLoop } from "../llm/stream-utils";
@@ -142,7 +146,7 @@ function readEntryById(userId: string, entryId: string): WorldBookEntry | null {
   return getEntry(userId, entryId);
 }
 
-function emitWorldBookChanged(userId: string, id: string): void {
+export function emitWorldBookChanged(userId: string, id: string): void {
   const worldBook = getWorldBook(userId, id);
   if (!worldBook) return;
   eventBus.emit(EventType.WORLD_BOOK_CHANGED, { id, worldBook }, userId);
@@ -835,11 +839,11 @@ export function materializeCharacterBookEntriesForRuntime(
     const wiMarker = normalizeEntryWiMarker(input.wi_marker);
     const wiMarkerSide = normalizeEntryWiMarkerSide(input.wi_marker_side);
     return {
-      id: typeof raw.id === "string" && raw.id ? raw.id : crypto.randomUUID(),
+      id: typeof raw.id === "string" && raw.id ? raw.id : uuidv4(),
       world_book_id: worldBookId,
       folder: "",
       tags: [],
-      uid: typeof raw.uid === "string" && raw.uid ? raw.uid : crypto.randomUUID(),
+      uid: typeof raw.uid === "string" && raw.uid ? raw.uid : uuidv4(),
       outlet_name: outletName,
       wi_marker: wiMarker,
       wi_marker_side: wiMarkerSide,
@@ -910,14 +914,71 @@ function setEntriesPendingReindex(entries: WorldBookEntry[]): void {
   }
 }
 
-function deleteWorldBookVectorsAndMaybeRequeue(userId: string, entry: WorldBookEntry, requeue: boolean): void {
+function worldBookEntryMayHaveVectors(entry: WorldBookEntry): boolean {
+  return entry.vectorized || entry.vector_index_status !== "not_enabled";
+}
+
+export type WorldBookEntryVectorEffects = Map<string, {
+  previous: WorldBookEntry;
+  resetsVectorIndex: boolean;
+}>;
+
+function deleteWorldBookVectorsAndMaybeRequeue(
+  userId: string,
+  entry: WorldBookEntry,
+  requeue: boolean,
+  deferredDeletes?: string[],
+): void {
   if (requeue && isWorldBookEntryVectorEligible(entry)) {
     vectorizationQueue.queueWorldBookEntryVectorization(userId, entry.id, 4, true);
+    return;
+  }
+  if (deferredDeletes) {
+    deferredDeletes.push(entry.id);
     return;
   }
   void embeddingsSvc.deleteWorldBookEntryEmbeddings(userId, entry.id).catch((err: unknown) => {
     console.warn("[embeddings] Failed to remove world book entry vectors:", err);
   });
+}
+
+// A write per entry overflows the vector store's write lock queue.
+function deleteWorldBookEntryVectorsGrouped(userId: string, entryIds: string[]): void {
+  if (entryIds.length === 0) return;
+  void embeddingsSvc.deleteWorldBookEntryEmbeddingsBeforeSourceDelete(userId, entryIds, () => undefined).catch((err: unknown) => {
+    console.warn("[embeddings] Failed to remove world book entry vectors:", err);
+  });
+}
+
+function applyWorldBookEntryVectorEffects(
+  userId: string,
+  previous: WorldBookEntry,
+  updated: WorldBookEntry,
+  resetsVectorIndex: boolean,
+  deferredDeletes?: string[],
+): void {
+  if (!updated.vectorized) {
+    if (worldBookEntryMayHaveVectors(previous)) {
+      deleteWorldBookVectorsAndMaybeRequeue(userId, updated, false, deferredDeletes);
+    }
+  } else if (resetsVectorIndex) {
+    deleteWorldBookVectorsAndMaybeRequeue(userId, updated, true, deferredDeletes);
+  } else if (
+    (updated.vector_index_status === "pending" || updated.vector_index_status === "not_enabled") &&
+    isWorldBookEntryVectorEligible(updated)
+  ) {
+    vectorizationQueue.queueWorldBookEntryVectorization(userId, updated.id);
+  }
+}
+
+/** Run once after commit, using each entry's original index state and final source state. */
+export function flushWorldBookEntryVectorEffects(userId: string, effects: WorldBookEntryVectorEffects): void {
+  const deferredDeletes: string[] = [];
+  for (const [id, effect] of effects) {
+    const updated = getEntry(userId, id);
+    if (updated) applyWorldBookEntryVectorEffects(userId, effect.previous, updated, effect.resetsVectorIndex, deferredDeletes);
+  }
+  deleteWorldBookEntryVectorsGrouped(userId, deferredDeletes);
 }
 
 function queueReindexForEntries(userId: string, entries: WorldBookEntry[]): void {
@@ -936,7 +997,8 @@ function queueWorldBookEntriesForIndexing(userId: string, worldBookId: string): 
        AND vectorized = 1
        AND disabled = 0
        AND length(trim(content)) > 0
-       AND vector_index_status IN ('pending', 'error', 'not_enabled')`
+       AND vector_index_status IN ('pending', 'error', 'not_enabled')
+       AND ${worldBookVectorRetryEligibleSql("world_book_entries")}`
   ).all(worldBookId) as Array<{ id: string }>;
 
   for (const row of rows) {
@@ -963,6 +1025,60 @@ export function listWorldBooks(userId: string, pagination: PaginationParams): Pa
     [userId],
     pagination,
     rowToBook
+  );
+}
+
+export async function listLorebookCatalog(userId: string, search: string, pagination: PaginationParams): Promise<PaginatedResult<LorebookSummary>> {
+  const match = search.trim();
+  // SQLite's LIKE only folds ASCII case. Preserve case-insensitive matching
+  // for localized book and folder names using the summary columns alone.
+  if (/[^\u0000-\u007f]/u.test(match)) {
+    const needle = match.toLowerCase();
+    const books = await readDatabaseRows<LorebookSummary>(
+      "SELECT id, name, folder FROM world_books WHERE user_id = ? ORDER BY name COLLATE NOCASE, id", [userId],
+    );
+    const matches = books.filter(book => book.name.toLowerCase().includes(needle) || book.folder.toLowerCase().includes(needle));
+    const { limit, offset } = pagination;
+    return { data: matches.slice(offset, offset + limit), total: matches.length, ...pagination };
+  }
+  const filter = match ? " AND (name LIKE ? ESCAPE '\\' OR folder LIKE ? ESCAPE '\\')" : "";
+  const bindings = [userId];
+  if (match) {
+    const pattern = `%${escapeLike(match)}%`;
+    bindings.push(pattern, pattern);
+  }
+  return paginatedQueryAsync<LorebookSummary, LorebookSummary>(
+    `SELECT id, name, folder FROM world_books WHERE user_id = ?${filter} ORDER BY name COLLATE NOCASE, id`,
+    `SELECT COUNT(*) AS count FROM world_books WHERE user_id = ?${filter}`,
+    bindings, pagination, row => row,
+  );
+}
+
+export async function listLorebookSummariesById(userId: string, ids: string[]): Promise<LorebookSummary[]> {
+  const books: LorebookSummary[] = [];
+  for (let i = 0; i < ids.length; i += 400) {
+    const chunk = ids.slice(i, i + 400);
+    books.push(...await readDatabaseRows<LorebookSummary>(
+      `SELECT id, name, folder FROM world_books WHERE user_id = ? AND id IN (${chunk.map(() => "?").join(",")})`,
+      [userId, ...chunk],
+    ));
+  }
+  return books;
+}
+
+export function listLorebookEntryToggles(bookId: string, search: string, pagination: PaginationParams): Promise<PaginatedResult<LorebookEntryToggle>> {
+  const match = search.trim();
+  const filter = match ? " AND (comment LIKE ? ESCAPE '\\' OR key LIKE ? ESCAPE '\\')" : "";
+  const bindings = [bookId];
+  if (match) {
+    const pattern = `%${escapeLike(match)}%`;
+    bindings.push(pattern, pattern);
+  }
+  return paginatedQueryAsync<Omit<LorebookEntryToggle, "disabled"> & { disabled: number }, LorebookEntryToggle>(
+    `SELECT id, COALESCE(NULLIF(comment, ''), json_extract(key, '$[0]'), '') AS comment, disabled, revision
+     FROM world_book_entries WHERE world_book_id = ?${filter} ORDER BY order_value, id`,
+    `SELECT COUNT(*) AS count FROM world_book_entries WHERE world_book_id = ?${filter}`,
+    bindings, pagination, row => ({ ...row, disabled: !!row.disabled }),
   );
 }
 
@@ -1049,7 +1165,7 @@ export function createWorldBook(
   input: CreateWorldBookInput,
   options: CreateWorldBookOptions = {},
 ): WorldBook {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   getDb()
     .query("INSERT INTO world_books (id, user_id, name, description, folder, metadata, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -1253,25 +1369,21 @@ export function bulkUpdateWorldBooksFolder(userId: string, ids: string[], folder
 export function bulkExportWorldBooks(
   userId: string,
   ids: string[],
-  format: WorldBookExportFormat = "lumiverse"
-): { filename: string; bytes: Uint8Array } {
-  const entries: Record<string, Uint8Array> = {};
-  const usedNames = new Set<string>();
-
-  for (const id of dedupeWorldBookIds(ids)) {
-    const payload = exportWorldBook(userId, id, format);
-    if (!payload) continue;
-
-    const bookName = typeof payload.name === "string" ? payload.name : "";
-    const baseName = sanitizeWorldBookExportFilenameBase(bookName, id);
-    const entryName = makeUniqueWorldBookExportEntryName(baseName, usedNames);
-    entries[entryName] = strToU8(JSON.stringify(payload, null, 2));
-  }
-
-  return {
-    filename: buildWorldBooksExportFilename(),
-    bytes: zipSync(entries),
-  };
+  format: WorldBookExportFormat = "lumiverse",
+  signal?: AbortSignal,
+): ReadableStream<Uint8Array> {
+  return streamZip(async (archive, activeSignal) => {
+    const usedNames = new Set<string>();
+    for (const id of dedupeWorldBookIds(ids)) {
+      activeSignal.throwIfAborted();
+      const book = getWorldBook(userId, id);
+      if (!book) continue;
+      const baseName = sanitizeWorldBookExportFilenameBase(book.name, id);
+      const name = makeUniqueWorldBookExportEntryName(baseName, usedNames);
+      const source = Readable.from(streamWorldBookJson(userId, book, format, activeSignal), { objectMode: false });
+      await appendZipEntry(archive, source, { name }, activeSignal);
+    }
+  }, { signal });
 }
 
 function dedupeWorldBookIds(ids: string[]): string[] {
@@ -1294,7 +1406,7 @@ function makeUniqueWorldBookExportEntryName(baseName: string, usedNames: Set<str
   return candidate;
 }
 
-function buildWorldBooksExportFilename(date: Date = new Date()): string {
+export function buildWorldBooksExportFilename(date: Date = new Date()): string {
   const year = date.getFullYear();
   const month = `${date.getMonth() + 1}`.padStart(2, "0");
   const day = `${date.getDate()}`.padStart(2, "0");
@@ -1699,8 +1811,8 @@ export function createEntry(
   if (!book) return null;
 
   validateOrganizationInput(input);
-  const id = crypto.randomUUID();
-  const uid = crypto.randomUUID();
+  const id = uuidv4();
+  const uid = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   const vectorized = !!input.vectorized;
   const vectorIndexState = getPendingVectorIndexState({
@@ -1776,7 +1888,12 @@ export function createEntry(
   return created;
 }
 
-export function updateEntry(userId: string, id: string, input: UpdateWorldBookEntryInput): WorldBookEntry | null {
+export function updateEntry(
+  userId: string,
+  id: string,
+  input: UpdateWorldBookEntryInput,
+  options?: { deferredVectorEffects?: WorldBookEntryVectorEffects },
+): WorldBookEntry | null {
   const expectedRevision = readExpectedRevision(input);
   const existing = getEntry(userId, id);
   if (!existing) return null;
@@ -1868,12 +1985,14 @@ export function updateEntry(userId: string, id: string, input: UpdateWorldBookEn
   const updated = getEntry(userId, id)!;
   if (isOrganizationOnlyMutation(input)) {
     // Organization edits never enqueue, delete or invalidate vectors, in any index state.
-  } else if (!updated.vectorized) {
-    deleteWorldBookVectorsAndMaybeRequeue(userId, updated, false);
-  } else if (shouldResetVectorIndex(input)) {
-    deleteWorldBookVectorsAndMaybeRequeue(userId, updated, true);
-  } else if (updated.vector_index_status !== "indexed" && isWorldBookEntryVectorEligible(updated)) {
-    vectorizationQueue.queueWorldBookEntryVectorization(userId, updated.id);
+  } else if (options?.deferredVectorEffects) {
+    const previousEffect = options.deferredVectorEffects.get(id);
+    options.deferredVectorEffects.set(id, {
+      previous: previousEffect?.previous ?? existing,
+      resetsVectorIndex: !!previousEffect?.resetsVectorIndex || shouldResetVectorIndex(input),
+    });
+  } else {
+    applyWorldBookEntryVectorEffects(userId, existing, updated, shouldResetVectorIndex(input));
   }
   emitWorldBookEntryChanged(userId, id);
   return updated;
@@ -1883,6 +2002,7 @@ export async function deleteEntry(
   userId: string,
   id: string,
   expectedRevision?: number,
+  worldBookId?: string,
 ): Promise<boolean> {
   const parsedExpectedRevision = parseExpectedRevision(
     expectedRevision,
@@ -1890,7 +2010,7 @@ export async function deleteEntry(
   );
   // Verify the entry belongs to a world book owned by this user
   const entry = await getEntryAsync(userId, id);
-  if (!entry) return false;
+  if (!entry || (worldBookId !== undefined && entry.world_book_id !== worldBookId)) return false;
   assertEntryExpectedRevision(entry, parsedExpectedRevision);
 
   const deleted = await embeddingsSvc.deleteWorldBookEntryEmbeddingsBeforeSourceDelete(
@@ -1899,15 +2019,17 @@ export async function deleteEntry(
     async () => {
       const [result] = await executeDatabaseOperation<[{ changes: number }, unknown]>({
         kind: "transaction", statements: [
-          { sql: "DELETE FROM world_book_entries WHERE id = ? AND (? IS NULL OR revision = ?) AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)", bindings: [id, parsedExpectedRevision ?? null, parsedExpectedRevision ?? null, userId] },
+          { sql: "DELETE FROM world_book_entries WHERE id = ? AND world_book_id = ? AND (? IS NULL OR revision = ?) AND world_book_id IN (SELECT id FROM world_books WHERE user_id = ?)", bindings: [id, entry.world_book_id, parsedExpectedRevision ?? null, parsedExpectedRevision ?? null, userId] },
           { sql: "UPDATE world_books SET updated_at = ? WHERE id = ? AND user_id = ? AND changes() > 0", bindings: [Math.floor(Date.now() / 1000), entry.world_book_id, userId] },
         ],
       });
       const removed = result.changes > 0;
       if (!removed) {
-        if (parsedExpectedRevision !== undefined) {
-          const current = await getEntryAsync(userId, id);
-          if (current) {
+        const current = await getEntryAsync(userId, id);
+        if (current) {
+          // The source survived a concurrent edit or move after vector cleanup.
+          queueReindexForEntries(userId, [current]);
+          if (parsedExpectedRevision !== undefined && (worldBookId === undefined || current.world_book_id === worldBookId)) {
             throwEntryRevisionConflict(id, parsedExpectedRevision, current);
           }
         }
@@ -2293,18 +2415,14 @@ export async function bulkOperateEntries(
       touchWorldBook(worldBookId, now);
     })();
 
+    const deferredVectorDeletes: string[] = [];
     for (const mutation of mutations) {
       const updated = getEntry(userId, mutation.entry.id);
       if (!updated) continue;
       if (isOrganizationOnlyMutation(input.fields)) continue;
-      if (!updated.vectorized) {
-        deleteWorldBookVectorsAndMaybeRequeue(userId, updated, false);
-      } else if (mutation.resetsVectorIndex) {
-        deleteWorldBookVectorsAndMaybeRequeue(userId, updated, true);
-      } else if (updated.vector_index_status !== "indexed" && isWorldBookEntryVectorEligible(updated)) {
-        vectorizationQueue.queueWorldBookEntryVectorization(userId, updated.id);
-      }
+      applyWorldBookEntryVectorEffects(userId, mutation.entry, updated, mutation.resetsVectorIndex, deferredVectorDeletes);
     }
+    deleteWorldBookEntryVectorsGrouped(userId, deferredVectorDeletes);
     emitWorldBookChanged(userId, worldBookId);
     return { action: input.action, affected: uniqueIds.length };
   }
@@ -2523,8 +2641,8 @@ function bulkInsertEntries(
     const tx = db.transaction(() => {
       for (let i = start; i < end; i++) {
         const input = inputs[i];
-        const id = crypto.randomUUID();
-        const uid = crypto.randomUUID();
+        const id = uuidv4();
+        const uid = uuidv4();
         const vectorized = options.forceVectorizedOff ? false : !!input.vectorized;
         const vectorIndexState = getPendingVectorIndexState({
           vectorized,
@@ -2610,16 +2728,19 @@ export function importWorldBook(
   const bookName = payload.name || payload.originalName || "Imported World Book";
   const description = payload.description || "";
 
-  const worldBook = createWorldBook(userId, {
-    name: bookName,
-    description,
-    metadata: { source: "import" },
-  });
-
   const rawEntries = normalizeImportedEntries(payload.entries);
   const inputs = rawEntries.map((raw, i) => normalizeImportedEntryInput(raw, i, { format: payload.type === "lumiverse_world_book" ? "lumiverse" : "standard" }));
 
-  const result = bulkInsertEntries(worldBook.id, inputs, { signal: options.signal });
+  // A failed file must roll back both the book and any earlier entry chunks.
+  const { worldBook, result } = getDb().transaction(() => {
+    const worldBook = createWorldBook(userId, {
+      name: bookName,
+      description,
+      metadata: { source: "import" },
+    }, { emitEvent: false });
+    const result = bulkInsertEntries(worldBook.id, inputs, { signal: options.signal });
+    return { worldBook, result };
+  })();
   queueVectorizationsBatch(userId, result.vectorizedIds);
 
   emitWorldBookChanged(userId, worldBook.id);
@@ -2763,29 +2884,53 @@ export function exportWorldBook(
   if (!book) return null;
   const entries = listEntries(userId, worldBookId);
 
-  switch (format) {
-    case "lumiverse":
-      return exportLumiverse(book, entries);
-    case "character_book":
-      return exportCharacterBookFormat(book, entries);
-    case "sillytavern":
-      return exportSillyTavern(book, entries);
-  }
+  const mapped = entries.map((entry, index) => exportBookEntry(entry, index, format));
+  return {
+    ...worldBookExportHeader(book, format),
+    entries: format === "sillytavern" ? Object.fromEntries(mapped.map((entry, index) => [String(index), entry])) : mapped,
+    ...(format === "lumiverse" ? { exported_at: Math.floor(Date.now() / 1000) } : {}),
+  };
 }
 
-function exportLumiverse(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
-  return {
-    version: 1,
-    type: "lumiverse_world_book",
-    name: book.name,
-    description: book.description,
-    metadata: book.metadata,
-    entries: entries.map((entry) => {
-      const { id, world_book_id, vector_index_status, vector_indexed_at, vector_index_error, created_at, updated_at, ...rest } = entry;
-      return rest;
-    }),
-    exported_at: Math.floor(Date.now() / 1000),
-  };
+function worldBookExportHeader(book: WorldBook, format: WorldBookExportFormat) {
+  return format === "lumiverse"
+    ? { version: 1, type: "lumiverse_world_book", name: book.name, description: book.description, metadata: book.metadata }
+    : { name: book.name, description: book.description };
+}
+
+function exportBookEntry(entry: WorldBookEntry, index: number, format: WorldBookExportFormat) {
+  if (format === "character_book") return entryToCharacterBookSpec(entry, index);
+  if (format === "sillytavern") return entryToSillyTavern(entry, index);
+  const { id, world_book_id, vector_index_status, vector_indexed_at, vector_index_error, created_at, updated_at, ...rest } = entry;
+  return rest;
+}
+
+function* streamWorldBookJson(
+  userId: string, book: WorldBook, format: WorldBookExportFormat, signal: AbortSignal,
+): Generator<string> {
+  const keyed = format === "sillytavern";
+  const exportedAt = Math.floor(Date.now() / 1000);
+  const header = JSON.stringify(worldBookExportHeader(book, format), null, 2).slice(0, -2);
+  yield header + ',\n  "entries": ' + (keyed ? "{" : "[");
+  const statement = getDb().prepare("SELECT e.* FROM world_book_entries e JOIN world_books w ON e.world_book_id = w.id WHERE w.id = ? AND w.user_id = ? ORDER BY e.order_value ASC");
+  let index = 0;
+  let chunk = "";
+  try {
+    for (const row of statement.iterate(book.id, userId)) {
+      signal.throwIfAborted();
+      const entry = exportBookEntry(rowToEntry(row), index, format);
+      chunk += (index ? ",\n    " : "\n    ") + (keyed ? '"' + index + '": ' : "") + JSON.stringify(entry, null, 2).replaceAll("\n", "\n    ");
+      index++;
+      if (chunk.length >= 64 * 1024) {
+        yield chunk;
+        chunk = "";
+      }
+    }
+  } finally {
+    statement.finalize();
+  }
+  yield chunk + (index ? "\n  " : "") + (keyed ? "}" : "]") +
+    (format === "lumiverse" ? ',\n  "exported_at": ' + exportedAt : "") + "\n}";
 }
 
 function entryToCharacterBookSpec(entry: WorldBookEntry, index: number): Record<string, any> {
@@ -2833,68 +2978,51 @@ function entryToCharacterBookSpec(entry: WorldBookEntry, index: number): Record<
   };
 }
 
-function exportCharacterBookFormat(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
+function entryToSillyTavern(entry: WorldBookEntry, i: number): Record<string, any> {
   return {
-    name: book.name,
-    description: book.description,
-    entries: entries.map((entry, i) => entryToCharacterBookSpec(entry, i)),
-  };
-}
-
-function exportSillyTavern(book: WorldBook, entries: WorldBookEntry[]): Record<string, any> {
-  return {
-    name: book.name,
-    description: book.description,
-    entries: Object.fromEntries(
-      entries.map((entry, i) => [
-        String(i),
-        {
-          // ST renders rows via data.entries[entry.uid]; use matching numeric IDs.
-          // Legacy aliases must not mask edited canonical values on reimport.
-          ...Object.fromEntries(Object.entries(entry.extensions).filter(([key]) => ![
-            "keys", "secondary_keys", "enabled", "disabled", "insertion_order", "order_value",
-            "case_sensitive", "match_whole_words", "group_override", "group_weight",
-            "scan_depth", "automation_id", "prevent_recursion", "exclude_recursion",
-            "delay_until_recursion", "outlet_name", "role", "folder", "tags", "revision",
-          ].includes(key))),
-          uid: i,
-          key: entry.key,
-          keysecondary: entry.keysecondary,
-          content: entry.content,
-          comment: entry.comment,
-          disable: entry.disabled,
-          order: entry.order_value,
-          position: entry.position,
-          depth: entry.depth,
-          selective: entry.selective,
-          constant: entry.constant,
-          caseSensitive: entry.case_sensitive,
-          matchWholeWords: entry.match_whole_words,
-          role: entry.role === "user" ? 1 : entry.role === "assistant" ? 2 : 0,
-          group: entry.group_name,
-          groupOverride: entry.group_override,
-          groupWeight: entry.group_weight,
-          probability: entry.probability,
-          scanDepth: entry.scan_depth,
-          automationId: entry.automation_id ?? "",
-          selectiveLogic: entry.selective_logic,
-          useProbability: entry.use_probability,
-          use_regex: entry.use_regex,
-          preventRecursion: entry.prevent_recursion,
-          excludeRecursion: entry.exclude_recursion,
-          delayUntilRecursion: entry.delay_until_recursion ? 1 : 0,
-          priority: entry.priority,
-          sticky: entry.sticky,
-          cooldown: entry.cooldown,
-          delay: entry.delay,
-          vectorized: entry.vectorized,
-          outletName: entry.outlet_name ?? "",
-          ...(entry.wi_marker ? { wi_marker: entry.wi_marker } : {}),
-          ...(entry.wi_marker_side ? { wi_marker_side: entry.wi_marker_side } : {}),
-          displayIndex: i,
-        },
-      ])
-    ),
+    // ST renders rows via data.entries[entry.uid]; use matching numeric IDs.
+    // Legacy aliases must not mask edited canonical values on reimport.
+    ...Object.fromEntries(Object.entries(entry.extensions).filter(([key]) => ![
+      "keys", "secondary_keys", "enabled", "disabled", "insertion_order", "order_value",
+      "case_sensitive", "match_whole_words", "group_override", "group_weight",
+      "scan_depth", "automation_id", "prevent_recursion", "exclude_recursion",
+      "delay_until_recursion", "outlet_name", "role", "folder", "tags", "revision",
+    ].includes(key))),
+    uid: i,
+    key: entry.key,
+    keysecondary: entry.keysecondary,
+    content: entry.content,
+    comment: entry.comment,
+    disable: entry.disabled,
+    order: entry.order_value,
+    position: entry.position,
+    depth: entry.depth,
+    selective: entry.selective,
+    constant: entry.constant,
+    caseSensitive: entry.case_sensitive,
+    matchWholeWords: entry.match_whole_words,
+    role: entry.role === "user" ? 1 : entry.role === "assistant" ? 2 : 0,
+    group: entry.group_name,
+    groupOverride: entry.group_override,
+    groupWeight: entry.group_weight,
+    probability: entry.probability,
+    scanDepth: entry.scan_depth,
+    automationId: entry.automation_id ?? "",
+    selectiveLogic: entry.selective_logic,
+    useProbability: entry.use_probability,
+    use_regex: entry.use_regex,
+    preventRecursion: entry.prevent_recursion,
+    excludeRecursion: entry.exclude_recursion,
+    delayUntilRecursion: entry.delay_until_recursion ? 1 : 0,
+    priority: entry.priority,
+    sticky: entry.sticky,
+    cooldown: entry.cooldown,
+    delay: entry.delay,
+    vectorized: entry.vectorized,
+    outletName: entry.outlet_name ?? "",
+    ...(entry.wi_marker ? { wi_marker: entry.wi_marker } : {}),
+    ...(entry.wi_marker_side ? { wi_marker_side: entry.wi_marker_side } : {}),
+    displayIndex: i,
   };
 }
 

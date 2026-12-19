@@ -1,4 +1,6 @@
+import { uuidv4 } from "../utils/uuid";
 import { RingBuffer } from "../utils/ring-buffer";
+import { formatLogArguments } from "../utils/log-format";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { env } from "../env";
@@ -7,7 +9,9 @@ import { getDatabasePath, getDb } from "../db/connection";
 import {
   getDatabaseMaintenanceSettingKey,
   getDatabaseMaintenanceStateSettingKey,
+  getDatabaseMmapSize,
   getDatabaseTuningSettingKey,
+  resolveDatabaseMmapTuning,
   type WalCheckpointMode,
 } from "../db/maintenance";
 import { executeDatabaseOperation, getDatabaseExecutionStatus, runDatabaseMaintenanceAsync } from "../db/execution";
@@ -78,11 +82,16 @@ class OperatorService {
 
   private interceptConsole(): void {
     const origLog = console.log;
+    const origInfo = console.info;
     const origWarn = console.warn;
     const origError = console.error;
 
     console.log = (...args: any[]) => {
       origLog(...args);
+      this.captureEntry("stdout", args);
+    };
+    console.info = (...args: any[]) => {
+      origInfo(...args);
       this.captureEntry("stdout", args);
     };
     console.warn = (...args: any[]) => {
@@ -95,10 +104,8 @@ class OperatorService {
     };
   }
 
-  private captureEntry(source: "stdout" | "stderr", args: any[]): void {
-    const text = args
-      .map((a) => (typeof a === "string" ? a : JSON.stringify(a)))
-      .join(" ");
+  private captureEntry(source: "stdout" | "stderr", args: unknown[]): void {
+    const text = formatLogArguments(args);
     const entry: LogEntry = { timestamp: Date.now(), source, text };
     this.logBuffer.push(entry);
 
@@ -182,7 +189,13 @@ class OperatorService {
     const db = getDb();
     const dbPath = getDatabasePath();
     const snapshot = await executeDatabaseOperation<DatabaseSnapshot>({ kind: "snapshot", userId });
-    const { stats, configuredSettings, maintenanceSettings, maintenanceState, effectiveTuning } = snapshot;
+    const { configuredSettings, maintenanceSettings, maintenanceState } = snapshot;
+    // mmap is connection-local. The executor's guard applies to its own connection.
+    const stats = { ...snapshot.stats, mmapSize: getDatabaseMmapSize(db) };
+    const effectiveTuning = {
+      ...snapshot.effectiveTuning,
+      ...resolveDatabaseMmapTuning(stats, db, configuredSettings),
+    };
     const automaticMaintenance = await getAutomaticDatabaseMaintenanceStatus(db, userId, dbPath, this.busy, snapshot);
 
     return {
@@ -215,7 +228,9 @@ class OperatorService {
     }
   ) {
     return this.runOperation("database-maintenance", async () => {
-      return runDatabaseMaintenanceAsync({
+      const db = getDb();
+      const mmapSizeBefore = getDatabaseMmapSize(db);
+      const result = await runDatabaseMaintenanceAsync({
         userId,
         optimize: options.optimize,
         analyze: options.analyze,
@@ -223,6 +238,17 @@ class OperatorService {
         refreshTuning: options.refreshTuning,
         checkpointMode: options.checkpointMode,
       });
+      const tuning = result.tuning && {
+        ...result.tuning,
+        ...resolveDatabaseMmapTuning(result.statsAfter, db, result.tuning.settings),
+      };
+      if (tuning) db.run(`PRAGMA mmap_size = ${tuning.mmapSizeBytes}`);
+      return {
+        ...result,
+        tuning,
+        statsBefore: { ...result.statsBefore, mmapSize: mmapSizeBefore },
+        statsAfter: { ...result.statsAfter, mmapSize: getDatabaseMmapSize(db) },
+      };
     });
   }
 
@@ -233,7 +259,7 @@ class OperatorService {
       throw new Error("Runner IPC not available");
     }
 
-    const id = crypto.randomUUID();
+    const id = uuidv4();
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pendingRequests.delete(id);

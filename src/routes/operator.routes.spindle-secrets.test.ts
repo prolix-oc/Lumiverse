@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { Hono } from "hono";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { loadAndApplySharpSettings } from "../services/sharp-settings.service";
+import { loadAndApplyDnsSettings } from "../services/dns-settings.service";
+import { loadAndApplyDiskWarningSettings } from "../services/disk-warning-settings.service";
 
 // Keep this route-policy test independent from the optional BetterAuth runtime.
 mock.module("../auth/middleware", () => ({
@@ -25,21 +28,21 @@ const { getSecret, putSecret, SYSTEM_SECRET_PRINCIPAL } = await import("../servi
 
 const USER_ID = "spindle-secrets-route-owner";
 
-function createTestApp(): Hono {
+function createTestApp(userId = USER_ID, role: "owner" | "admin" = "owner"): Hono {
   const app = new Hono();
   app.use("*", async (c, next) => {
     c.set("session", {
-      user: { id: USER_ID, role: "owner" },
-      session: { id: "session-1", userId: USER_ID, token: "test", expiresAt: new Date(Date.now() + 60_000) },
+      user: { id: userId, role },
+      session: { id: "session-1", userId, token: "test", expiresAt: new Date(Date.now() + 60_000) },
     } as never);
-    c.set("userId", USER_ID);
+    c.set("userId", userId);
     await next();
   });
   app.route("/", operatorRoutes);
   return app;
 }
 
-describe("operator /spindle-secrets routes", () => {
+describe("operator settings and secrets", () => {
   beforeEach(async () => {
     closeDatabase();
     initDatabase(":memory:");
@@ -54,6 +57,27 @@ describe("operator /spindle-secrets routes", () => {
 
   afterEach(() => {
     closeDatabase();
+  });
+
+  test("an admin's Operator saves use the settings loaded at startup", async () => {
+    const admin = "later-admin";
+    getDb().query(`INSERT INTO "user" (id, name, email, createdAt, updatedAt, role)
+      VALUES (?, 'Admin', 'admin@example.test', 10, 10, 'admin')`).run(admin);
+    const app = createTestApp(admin, "admin");
+    for (const { route, settings, load } of [
+      { route: "sharp", settings: { webpQuality: 73 }, load: loadAndApplySharpSettings },
+      { route: "dns", settings: { dohFallbackEnabled: true }, load: loadAndApplyDnsSettings },
+      { route: "disk-warning", settings: { minFreeBytesThreshold: 123456789 }, load: loadAndApplyDiskWarningSettings },
+    ]) {
+      const res = await app.request(`/${route}`, {
+        method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(settings),
+      });
+      expect(res.status).toBe(200);
+      expect(load().configuredSettings).toMatchObject(settings);
+    }
+    expect(getDb().query("SELECT user_id FROM settings").all()).toEqual(
+      Array.from({ length: 3 }, () => ({ user_id: USER_ID })),
+    );
   });
 
   test("PUT rejects non-string and empty values with 400 before encrypting", async () => {

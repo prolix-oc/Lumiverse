@@ -36,8 +36,9 @@ function extensionInfo(id: string): ExtensionInfo {
   };
 }
 
-function attachRuntime(host: WorkerHost): HostToWorker[] {
+function attachRuntime(host: WorkerHost, hasToolsPermission = true): HostToWorker[] {
   const posted: HostToWorker[] = [];
+  (host as unknown as { hasPermission(permission: string): boolean }).hasPermission = (permission) => permission === "tools" && hasToolsPermission;
   (host as unknown as { runtime: { mode: string; pid: null; postMessage(message: HostToWorker): void; terminate(): void } }).runtime = {
     mode: "worker",
     pid: null,
@@ -94,6 +95,14 @@ describe("tool invocation user context", () => {
       result: "ok",
     });
     await expect(pending).resolves.toBe("ok");
+  });
+
+  test("requires a live tools grant before delivering the worker request", async () => {
+    const host = new WorkerHost("inst-pocket", manifest("pocket"), extensionInfo("pocket"));
+    const posted = attachRuntime(host, false);
+
+    await expect(host.invokeExtensionTool("example", {}, 1_000, "authenticated-user")).rejects.toThrow("Tools permission not granted");
+    expect(posted).toHaveLength(0);
   });
 
   test("keeps authenticated context wired across both callers, council runtime, host, and worker", async () => {

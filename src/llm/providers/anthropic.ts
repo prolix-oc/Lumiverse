@@ -1,4 +1,5 @@
 import type { LlmProvider } from "../provider";
+import { omitDisabledPenalties } from "../generation-parameters";
 import { COMMON_PARAMS, type ProviderCapabilities } from "../param-schema";
 import { cancelStreamAndCloseConnection, createCooperativeYielder, fetchWithPreflightAbort, readJsonWithAbort, readWithAbort } from "../stream-utils";
 import {
@@ -262,12 +263,14 @@ export class AnthropicProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.requestHeaders(apiKey, request),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
     if (!res.ok) {
-      const rawBody = await readBoundedText(res);
+      const rawBody = await readBoundedText(res, undefined, request.signal);
+      request.signal?.throwIfAborted();
       this.logSystemValidationError(body, rawBody);
       const parsed = parseProviderErrorBody(rawBody);
       throw new ProviderRequestError({
@@ -336,12 +339,14 @@ export class AnthropicProvider implements LlmProvider {
 
     const res = await fetchWithPreflightAbort(url, {
       method: "POST",
+      timeout: request.providerIdleTimeoutMs,
       headers: this.requestHeaders(apiKey, request),
       body: JSON.stringify(body),
     }, request.signal, { observer: request.onProviderRequest, provider: this.name, model: request.model, credentials: [apiKey] });
 
     if (!res.ok) {
-      const rawBody = await readBoundedText(res);
+      const rawBody = await readBoundedText(res, undefined, request.signal);
+      request.signal?.throwIfAborted();
       this.logSystemValidationError(body, rawBody);
       const parsed = parseProviderErrorBody(rawBody);
       throw new ProviderRequestError({
@@ -440,6 +445,7 @@ export class AnthropicProvider implements LlmProvider {
                                 (u.cache_creation_input_tokens || 0);
           } else if (data.type === "content_block_start") {
             if (data.content_block?.type === "tool_use") {
+              request.onResponseActivity?.();
               pendingToolCalls.push({
                 id: data.content_block.id,
                 name: data.content_block.name,
@@ -500,6 +506,7 @@ export class AnthropicProvider implements LlmProvider {
               data.delta?.type === "input_json_delta" &&
               currentToolIdx >= 0
             ) {
+              request.onResponseActivity?.();
               pendingToolCalls[currentToolIdx].inputJson +=
                 data.delta.partial_json;
             }
@@ -849,7 +856,7 @@ export class AnthropicProvider implements LlmProvider {
   ]);
 
   protected buildBody(request: GenerationRequest, stream: boolean): any {
-    const params = request.parameters || {};
+    const params = omitDisabledPenalties(request.parameters);
     const omitSampling = this.omitsSamplingParams(request.model);
     const systemBlocks: Array<Record<string, unknown>> = [];
     const normalizedMessages: Array<{

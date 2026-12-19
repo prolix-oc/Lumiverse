@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import { BUILTIN_TOOLS_MAP } from "./council/builtin-tools";
 import { getSidecarSettings } from "./sidecar-settings.service";
 import * as settingsSvc from "./settings.service";
@@ -19,10 +20,12 @@ import {
 import { buildMacroEnvForChat } from "./chats.service";
 import { getActivatedWorldInfoEntriesForChat, resolveWorldInfoOutlets } from "./prompt-assembly.service";
 import { evaluate as evaluateMacros, registry as macroRegistry } from "../macros";
-import { resizeInsideToWebp } from "../utils/image-pipeline";
+import { readImageMetadata, resizeInsideToWebp } from "../utils/image-pipeline";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
+import { imageInputMechanism } from "../image-gen/image-input";
 import { getImageProvider, getImageProviderList } from "../image-gen/registry";
+import { resolveImageProviderApiUrl } from "../image-gen/provider";
 import { getComfyUIObjectInfo, resolveComfyTarget } from "../image-gen/comfyui-discovery";
 import { normalizeComfyUIWorkflow } from "../image-gen/comfyui-import";
 import { readComfyUIConfig, readComfyUIWorkflowLibrary } from "../image-gen/comfyui-workflow-storage";
@@ -30,6 +33,7 @@ import { patchWorkflow, type ComfyUIPatchValues, type LoraEntry } from "../image
 import { uploadComfyImage } from "../image-gen/providers/comfy-runner";
 import type { ImageParameterSchemaMap } from "../image-gen/param-schema";
 import { rawGenerate } from "./generate.service";
+import { withInferenceLease, withLeaseAbort } from "./inference-scheduler";
 import type { LlmMessage } from "../llm/types";
 import type { ImageGenRequest } from "../image-gen/types";
 import type { Message } from "../types/message";
@@ -54,16 +58,13 @@ export interface LoraPreset {
   base_tags?: string;
 }
 
-async function buildRelayImagePreview(dataUrl: string): Promise<string | undefined> {
-  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
-  if (!match) return undefined;
-  const input = Buffer.from(match[2], "base64");
-
+async function buildRelayImagePreview(input: Buffer): Promise<string | undefined> {
   for (const size of [640, 480, 320]) {
     for (const quality of [75, 60, 45, 30]) {
       try {
         const output = await resizeInsideToWebp(input, size, size, quality, {
           withoutEnlargement: true,
+          autoOrient: true,
         });
         const preview = `data:image/webp;base64,${output.toString("base64")}`;
         if (preview.length <= RELAY_IMAGE_PREVIEW_MAX_CHARS) return preview;
@@ -420,7 +421,7 @@ export async function generateSceneBackground(
   if (existing) {
     existing.controller.abort(new Error("Image generation superseded by a newer request"));
   }
-  const jobId = opts?.clientJobId || crypto.randomUUID();
+  const jobId = opts?.clientJobId || uuidv4();
   activeImageGenerations.set(registryKey, { controller, startedAt: Date.now(), jobId, userId, ownerExtensionIdentifier: opts?.ownerExtensionIdentifier });
 
   try {
@@ -544,14 +545,7 @@ export async function generateSceneBackground(
     // Resolve img2img source images (init image) for providers that accept
     // image input. Reuses the reference-image config surface; SwarmUI/ComfyUI
     // consume the first image, Gemini/OpenRouter/SD API consume all of them.
-    if (
-      connection.provider === "swarmui" ||
-      connection.provider === "comfyui" ||
-      connection.provider === "google_gemini" ||
-      connection.provider === "openrouter" ||
-      connection.provider === "openai" ||
-      connection.provider === "sdapi"
-    ) {
+    if (connection.provider !== "novelai" && connection.provider !== "nanogpt" && imageInputMechanism(connection.provider, connection.model)) {
       const sources = await resolveSourceImages(userId, chatId, params);
       if (opts?.sourceImageId) {
         const image = await imagesSvc.getImageAsync(userId, opts.sourceImageId);
@@ -629,15 +623,24 @@ export async function generateSceneBackground(
       imageId = image.id;
       imageUrl = `/api/v1/image-gen/results/${image.id}`;
       mediaUrl = `/api/v1/images/${image.id}`;
-      const relayPreviewUrl = mediaType === "image" ? await buildRelayImagePreview(response.imageDataUrl) : undefined;
+      // Deferred uploads return before the thumbnail worker fills in dimensions.
+      // Read the actual output header alongside the relay preview, not the
+      // requested provider size. A failed probe must not lose the attachment.
+      const input = mediaType === "image" && (outputTarget === "chat_attachment" || outputTarget === "attach_to_message")
+        ? Buffer.from(response.imageDataUrl.slice(response.imageDataUrl.indexOf(",") + 1), "base64")
+        : null;
+      const [relayPreviewUrl, dimensions] = input ? await Promise.all([
+        buildRelayImagePreview(input),
+        readImageMetadata(input, { autoOrient: true }).catch(() => null),
+      ]) : [];
 
       const newAttachment = {
         type: "image" as const,
         image_id: image.id,
         mime_type: image.mime_type,
         original_filename: image.original_filename,
-        width: image.width ?? undefined,
-        height: image.height ?? undefined,
+        width: dimensions?.width ?? image.width ?? undefined,
+        height: dimensions?.height ?? image.height ?? undefined,
         relay_preview_url: relayPreviewUrl,
       };
       const imageGenMeta = {
@@ -749,41 +752,70 @@ async function runProviderGeneration(
 ): Promise<import("../image-gen/types").ImageGenResponse> {
   if (!provider) throw new Error("Image provider not available");
 
-  // generateStream is optional on the ImageProvider interface; only Comfy/Swarm
-  // implement it today.
-  const stream = (provider as any).generateStream;
-  if (typeof stream === "function") {
-    const iter = stream.call(provider, apiKey, apiUrl, request) as AsyncGenerator<
-      { step?: number; totalSteps?: number; preview?: string; nodeId?: string },
-      import("../image-gen/types").ImageGenResponse,
-      unknown
-    >;
-    let lastStep = 0;
-    let lastTotal = 0;
-    while (true) {
-      const next = await iter.next();
-      if (next.done) {
-        return next.value;
-      }
-      const chunk = next.value;
-      if (typeof chunk.step === "number") lastStep = chunk.step;
-      if (typeof chunk.totalSteps === "number") lastTotal = chunk.totalSteps;
-      eventBus.emit(
-        EventType.IMAGE_GEN_PROGRESS,
-        {
-          assetId: ctx.jobId,
-          chatId: ctx.chatId,
-          step: typeof chunk.step === "number" ? chunk.step : lastStep,
-          totalSteps: typeof chunk.totalSteps === "number" ? chunk.totalSteps : lastTotal,
-          preview: chunk.preview,
-          nodeId: chunk.nodeId,
-        },
-        ctx.userId,
-      );
-    }
-  }
+  // Connections may omit `api_url` and rely on the provider's local default
+  // (ComfyUI 8188, SDAPI 7860, SwarmUI 7801). Resolve it before admission so
+  // those requests are scheduled instead of silently bypassing the queue.
+  const effectiveApiUrl = resolveImageProviderApiUrl(apiUrl, provider);
 
-  return provider.generate(apiKey, apiUrl, request);
+  return withInferenceLease(
+    {
+      userId: ctx.userId,
+      endpoint: effectiveApiUrl,
+      requestClass: "user",
+      purpose: "image-generation",
+      signal: request.signal,
+    },
+    async (lease) => {
+      const leasedRequest: ImageGenRequest = {
+        ...request,
+        signal: withLeaseAbort(request.signal, lease),
+      };
+
+      // generateStream is optional on the ImageProvider interface; only Comfy/Swarm
+      // implement it today.
+      const stream = (provider as any).generateStream;
+      if (typeof stream === "function") {
+        const iter = stream.call(provider, apiKey, effectiveApiUrl, leasedRequest) as AsyncGenerator<
+          { step?: number; totalSteps?: number; preview?: string; nodeId?: string },
+          import("../image-gen/types").ImageGenResponse,
+          unknown
+        >;
+        let lastStep = 0;
+        let lastTotal = 0;
+        try {
+          while (true) {
+            const next = await iter.next();
+            if (next.done) {
+              return next.value;
+            }
+            const chunk = next.value;
+            if (typeof chunk.step === "number") lastStep = chunk.step;
+            if (typeof chunk.totalSteps === "number") lastTotal = chunk.totalSteps;
+            eventBus.emit(
+              EventType.IMAGE_GEN_PROGRESS,
+              {
+                assetId: ctx.jobId,
+                chatId: ctx.chatId,
+                step: typeof chunk.step === "number" ? chunk.step : lastStep,
+                totalSteps: typeof chunk.totalSteps === "number" ? chunk.totalSteps : lastTotal,
+                preview: chunk.preview,
+                nodeId: chunk.nodeId,
+              },
+              ctx.userId,
+            );
+          }
+        } finally {
+          try {
+            await (iter as AsyncGenerator<unknown, unknown, unknown>).return?.(undefined);
+          } catch {
+            /* best-effort */
+          }
+        }
+      }
+
+      return provider.generate(apiKey, effectiveApiUrl, leasedRequest);
+    },
+  );
 }
 
 /**
@@ -2661,7 +2693,7 @@ function sanitizePresetForImport(
   // Parser connection/model/parameters never import — they're bound to the
   // importer's own parser connection profile.
   return {
-    id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : crypto.randomUUID(),
+    id: typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : uuidv4(),
     name,
     mode: entry.mode === "parsed_custom" ? "parsed_custom" : "custom",
     prompt: typeof entry.prompt === "string" ? entry.prompt : "",
@@ -2700,7 +2732,7 @@ function sanitizeLoraPresetForImport(
   }
 
   const preset: LoraPreset = {
-    id: "id" in entry && typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : crypto.randomUUID(),
+    id: "id" in entry && typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : uuidv4(),
     name,
     loras,
   };

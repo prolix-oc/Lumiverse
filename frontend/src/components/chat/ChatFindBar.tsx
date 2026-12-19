@@ -3,19 +3,15 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronUp, Search, X } from 'lucide-react'
 import { messagesApi } from '@/api/chats'
 import type { ChatMessageSearchMatch } from '@/types/api'
+import type { MessageJumpTarget } from './MessageList'
 import styles from './ChatFindBar.module.css'
-
-export interface ChatFindNavigationTarget extends ChatMessageSearchMatch {
-  messageTotal: number
-  requestId: number
-}
 
 interface ChatFindBarProps {
   chatId: string
   open: boolean
   focusRequest: number
   onClose: () => void
-  onNavigate: (target: ChatFindNavigationTarget) => void
+  onNavigate: (target: MessageJumpTarget) => void
   onClearTarget: () => void
   onQueryChange: (query: string) => void
 }
@@ -27,7 +23,6 @@ export default function ChatFindBar({ chatId, open, focusRequest, onClose, onNav
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<ChatMessageSearchMatch[]>([])
   const [matchTotal, setMatchTotal] = useState(0)
-  const [messageTotal, setMessageTotal] = useState(0)
   const [currentIndex, setCurrentIndex] = useState(0)
   const [loading, setLoading] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -35,7 +30,6 @@ export default function ChatFindBar({ chatId, open, focusRequest, onClose, onNav
   const clearResults = useCallback(() => {
     setMatches([])
     setMatchTotal(0)
-    setMessageTotal(0)
     setCurrentIndex(0)
     setLoading(false)
     setFailed(false)
@@ -49,32 +43,30 @@ export default function ChatFindBar({ chatId, open, focusRequest, onClose, onNav
     onClose()
   }, [clearResults, onClose, onQueryChange])
 
-  const navigateTo = useCallback((nextIndex: number, sourceMatches = matches, sourceMessageTotal = messageTotal) => {
-    if (sourceMatches.length === 0) return
-    const normalized = (nextIndex + sourceMatches.length) % sourceMatches.length
+  const navigateTo = useCallback((nextIndex: number) => {
+    if (matches.length === 0) return
+    const normalized = (nextIndex + matches.length) % matches.length
     setCurrentIndex(normalized)
     onNavigate({
-      ...sourceMatches[normalized],
-      messageTotal: sourceMessageTotal,
+      ...matches[normalized],
       requestId: ++navigationRequestRef.current,
     })
-  }, [matches, messageTotal, onNavigate])
+  }, [matches, onNavigate])
 
   useEffect(() => {
     if (!open) {
       setQuery('')
-      onQueryChange('')
-      clearResults()
       return
     }
 
     const frame = requestAnimationFrame(() => inputRef.current?.focus())
     return () => cancelAnimationFrame(frame)
-  }, [clearResults, focusRequest, onQueryChange, open])
+  }, [focusRequest, open])
 
   useEffect(() => {
     const normalizedQuery = query.trim()
-    if (!open || !normalizedQuery) {
+    if (!open) return
+    if (!normalizedQuery) {
       clearResults()
       return
     }
@@ -88,13 +80,11 @@ export default function ChatFindBar({ chatId, open, focusRequest, onClose, onNav
           if (controller.signal.aborted) return
           setMatches(result.data)
           setMatchTotal(result.total)
-          setMessageTotal(result.message_total)
           setCurrentIndex(0)
           setLoading(false)
           if (result.data.length > 0) {
             onNavigate({
               ...result.data[0],
-              messageTotal: result.message_total,
               requestId: ++navigationRequestRef.current,
             })
           } else {
@@ -105,7 +95,6 @@ export default function ChatFindBar({ chatId, open, focusRequest, onClose, onNav
           if (controller.signal.aborted) return
           setMatches([])
           setMatchTotal(0)
-          setMessageTotal(0)
           setCurrentIndex(0)
           setLoading(false)
           setFailed(true)

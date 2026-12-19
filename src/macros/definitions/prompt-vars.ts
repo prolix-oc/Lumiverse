@@ -127,9 +127,10 @@ export function registerPromptVarMacros(): void {
     name: "hasVar",
     category: "state",
     description:
-      "Returns 'true' if the named prompt variable is resolvable (runtime, schema, or default), 'false' otherwise.",
+      "Returns 'true' if a local variable exists or a prompt variable has a configured value or default, 'false' otherwise.",
+    returnType: "boolean",
     args: [{ name: "name", type: "string", description: "Variable name" }],
-    aliases: ["hasPromptVar", "hasPresetVar"],
+    aliases: ["varexists", "hasPromptVar", "hasPresetVar"],
     builtIn: true,
     handler(ctx: MacroExecContext): string {
       const key = resolveKey(ctx);

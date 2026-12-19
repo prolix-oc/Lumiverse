@@ -1,19 +1,20 @@
+import { uuidv4 } from "../utils/uuid";
 import { inflateSync } from "zlib";
-import { unzipSync } from "fflate";
+import { mkdir, mkdtemp } from "node:fs/promises";
+import { join } from "node:path";
+import { env } from "../env";
+import { MAX_PORTABLE_ARCHIVE_BYTES, removeArchiveWorkspace } from "./archive-upload.service";
 import type { CreateCharacterInput } from "../types/character";
-import type { CreateRegexScriptInput, RegexTarget } from "../types/regex-script";
+import type { CreateRegexScriptInput, RegexAction, RegexTarget } from "../types/regex-script";
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const ZIP_SIGNATURE = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const JPEG_SIGNATURE = Buffer.from([0xff, 0xd8, 0xff]);
 const MAX_DECOMPRESSED_SIZE = 100 * 1024 * 1024; // 100 MB (PNG text chunks)
-const MAX_CHARX_SIZE = 1000 * 1024 * 1024; // 1000 MB
-// Cap on the total bytes produced by .charx ZIP decompression. fflate's
-// unzipSync has no built-in output cap, so a 1 KB compressed file with a 4 GB
-// decompressed payload would otherwise OOM the process. Set to 2x the compressed
-// cap so legitimate large Risu cards (many image assets compress ~1:1 since they
-// are already JPEG/PNG/WebP) still import while still bounding zip-bomb damage.
-const MAX_CHARX_DECOMPRESSED_SIZE = 2000 * 1024 * 1024; // 2000 MB
+const MAX_CHARX_ASSET_BYTES = 50 * 1024 * 1024;
+const MAX_CHARX_METADATA_BYTES = 32 * 1024 * 1024;
+const MAX_CHARX_ENTRIES = 4096;
+export const MAX_NON_ARCHIVE_CARD_BYTES = 100 * 1024 * 1024;
 
 /**
  * Typed error for character card import failures, so route handlers can map
@@ -64,22 +65,25 @@ function looksLikeJsonText(header: Uint8Array): boolean {
 
 export async function detectCharacterImportFormat(file: File): Promise<CharacterImportFormat> {
   const nameLower = file.name?.toLowerCase() ?? "";
-  const peekSize = Math.min(file.size, 10_000_000);
-  const header = new Uint8Array(await file.slice(0, peekSize).arrayBuffer());
+  const header = new Uint8Array(await file.slice(0, 1024).arrayBuffer());
+  let format: CharacterImportFormat;
+  if (looksLikePng(header)) format = "png";
+  else if (looksLikeZip(header)) format = "charx";
+  else if (looksLikeJpeg(header)) {
+    const preview = new Uint8Array(await file.slice(0, 10_000_000).arrayBuffer());
+    format = looksLikeJpegZipPolyglot(preview) ? "jpeg_polyglot" : "jpeg";
+  } else if (looksLikeJsonText(header)) format = "json";
+  else if (file.type === "image/png" || nameLower.endsWith(".png")) format = "png";
+  else if (nameLower.endsWith(".charx") || file.type === "application/zip" || file.type === "application/x-zip-compressed") {
+    format = "charx";
+  } else if (nameLower.endsWith(".jpg") || nameLower.endsWith(".jpeg") || file.type === "image/jpeg") format = "jpeg";
+  else if (nameLower.endsWith(".json") || file.type === "application/json" || file.type === "text/json") format = "json";
+  else format = "unknown";
 
-  if (looksLikePng(header)) return "png";
-  if (looksLikeZip(header)) return "charx";
-  if (looksLikeJpeg(header)) return looksLikeJpegZipPolyglot(header) ? "jpeg_polyglot" : "jpeg";
-  if (looksLikeJsonText(header)) return "json";
-
-  if (file.type === "image/png" || nameLower.endsWith(".png")) return "png";
-  if (nameLower.endsWith(".charx") || file.type === "application/zip" || file.type === "application/x-zip-compressed") {
-    return "charx";
+  if (format !== "charx" && format !== "jpeg_polyglot" && file.size > MAX_NON_ARCHIVE_CARD_BYTES) {
+    throw new CharacterImportError("file_too_large", "Character card exceeds 100 MiB");
   }
-  if (/\.jpe?g$/i.test(nameLower) || file.type === "image/jpeg") return "jpeg";
-  if (nameLower.endsWith(".json") || file.type === "application/json" || file.type === "text/json") return "json";
-
-  return "unknown";
+  return format;
 }
 
 /**
@@ -162,7 +166,7 @@ export function extractPngTextChunk(buffer: Buffer, keyword: string): string | n
 
 // ── Image type detection ────────────────────────────────────────────────────
 
-const IMAGE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|avif|bmp|svg)$/i;
+const IMAGE_EXTENSIONS = /\.(png|apng|jpg|jpeg|gif|webp|avif|bmp|svg)$/i;
 
 // ── JPEG+ZIP polyglot detection (RisuAI card format) ─────────────────────────
 
@@ -173,7 +177,7 @@ const IMAGE_EXTENSIONS = /\.(png|jpg|jpeg|gif|webp|avif|bmp|svg)$/i;
  * RisuAI stores character cards as JPEG+ZIP polyglots: a small JPEG preview
  * image is prepended to the ZIP archive. Standard image viewers see the JPEG;
  * ZIP tools read the central directory from the end and see the archive.
- * fflate cannot parse these directly — the JPEG prefix must be stripped first.
+ * ZIP offsets in RisuAI cards are relative to the start of the appended ZIP.
  */
 export function findJpegZipBoundary(data: Uint8Array): number {
   // Must start with JPEG SOI + marker (FF D8 FF)
@@ -340,6 +344,93 @@ export function convertRisuRegexScripts(
 }
 
 /**
+ * SillyTavern's CharacterLibrary extension stores alternate variants under
+ * `extensions.alternate_fields`, keyed by its own `alt_*` names with
+ * `{ title, content }` entries. Lumiverse's native shape is keyed by the field
+ * name with `{ id, label, content }`. This maps one onto the other.
+ *
+ * The original `alt_*` keys are kept for portability; the converted entries are
+ * written alongside them under the native field names.
+ */
+const ST_ALTERNATE_FIELD_MAP: Record<string, string> = {
+  alt_descriptions: "description",
+  alt_personalities: "personality",
+  alt_scenarios: "scenario",
+  alt_example_dialogue: "mes_example",
+  alt_main_prompts: "system_prompt",
+  alt_post_history: "post_history_instructions",
+};
+
+interface AlternateFieldEntry {
+  id: string;
+  label: string;
+  content: string;
+}
+
+/**
+ * Convert one SillyTavern alternate-field list into native entries.
+ * Tolerates the current object shape, the legacy bare-string shape, and an
+ * object that stores the text under `description` instead of `content`.
+ */
+export function convertAlternateEntries(raw: unknown): AlternateFieldEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const converted: AlternateFieldEntry[] = [];
+  for (let index = 0; index < raw.length; index++) {
+    const entry = raw[index];
+    if (entry == null) continue;
+    const item = typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+    const content = typeof entry === "string"
+      ? entry
+      : typeof item.content === "string"
+        ? item.content
+        : typeof item.description === "string"
+          ? item.description
+          : null;
+    // An empty string is a real (if useless) variant; only a missing text field
+    // disqualifies the entry.
+    if (content === null) continue;
+
+    const id = typeof item.id === "string" && item.id.trim() ? item.id : uuidv4();
+    const label = typeof item.title === "string" && item.title.trim()
+      ? item.title
+      : typeof item.label === "string" && item.label.trim()
+        ? item.label
+        : `Alternate ${index + 1}`;
+    converted.push({ id, label: String(label), content });
+  }
+  return converted;
+}
+
+/**
+ * Fold SillyTavern `alt_*` entries into Lumiverse's native alternate-field keys
+ * in place. Existing native entries win on an identical label+content pair, and
+ * unconvertible source keys are left untouched.
+ */
+export function mergeSillyTavernAlternateFields(extensions: Record<string, any>): void {
+  const source = extensions.alternate_fields;
+  if (!source || typeof source !== "object" || Array.isArray(source)) return;
+
+  const normalized: Record<string, any> = { ...source };
+  for (const [sourceKey, targetKey] of Object.entries(ST_ALTERNATE_FIELD_MAP)) {
+    const converted = convertAlternateEntries(source[sourceKey]);
+    if (converted.length === 0) continue;
+
+    const existing: AlternateFieldEntry[] = Array.isArray(normalized[targetKey])
+      ? normalized[targetKey]
+      : [];
+    const seen = new Set(existing.map((entry) => `${entry?.label}\u0000${entry?.content}`));
+    const added = converted.filter((entry) => {
+      const key = `${entry.label}\u0000${entry.content}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    normalized[targetKey] = [...existing, ...added];
+  }
+  extensions.alternate_fields = normalized;
+}
+
+/**
  * Maps raw character card data (V1/V2/V3 spec) to our CreateCharacterInput.
  */
 function mapCardToInput(data: Record<string, any>): CreateCharacterInput {
@@ -370,6 +461,10 @@ function mapCardToInput(data: Record<string, any>): CreateCharacterInput {
 
   if (data.character_book) extensions.character_book = data.character_book;
   if (data.character_version !== undefined) extensions.character_version = data.character_version;
+
+  // Every import path (PNG, JSON, CHARX) funnels through here, so this is the
+  // single place SillyTavern's alternate fields become native equivalents.
+  mergeSillyTavernAlternateFields(extensions);
 
   if (Object.keys(extensions).length > 0) input.extensions = extensions;
 
@@ -474,15 +569,15 @@ export function parseCardJson(json: unknown): CreateCharacterInput {
 const GALLERY_ASSET_RE = /^assets\/(icon|other)\//i;
 
 const MIME_MAP: Record<string, string> = {
-  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg",
+  png: "image/png", apng: "image/apng", jpg: "image/jpeg", jpeg: "image/jpeg",
   gif: "image/gif", webp: "image/webp", avif: "image/avif",
   bmp: "image/bmp", svg: "image/svg+xml",
 };
 
-function imageFileFromBytes(bytes: Uint8Array, path: string): File {
-  const basename = path.split("/").pop() || "image.png";
+function stagedImageFile(source: string, archivePath: string): File {
+  const basename = archivePath.split(/[\\/]/).pop() || "image.png";
   const ext = basename.split(".").pop()?.toLowerCase() || "png";
-  return new File([new Uint8Array(bytes).buffer as ArrayBuffer], basename, { type: MIME_MAP[ext] || "image/png" });
+  return new File([Bun.file(source)], basename, { type: MIME_MAP[ext] || "image/png" });
 }
 
 // ── RisuAI expression heuristic ───────────────────────────────────────────────
@@ -636,6 +731,8 @@ export interface BundledRegexScript {
   name: string;
   find_regex: string;
   replace_string: string;
+  /** Optional for older bundles that predate interactive regex actions. */
+  actions?: RegexAction[];
   flags: string;
   placement: string[];
   scope: string;
@@ -702,75 +799,96 @@ export interface CharxResult {
   polyglotJpegAvatar: File | null;
 }
 
-/**
- * Extracts a character card and optional avatar from a .charx ZIP archive.
- *
- * Per the CCV3 spec, the ZIP must contain `card.json` at the root.
- * Avatar images are searched in `assets/icon/images/` first, then any
- * image file in the archive root or `assets/` tree.
- *
- * Uses fflate with a filter callback to only decompress card.json and
- * image files, skipping all other assets (audio, video, etc.) for speed.
- */
-export async function extractCardFromCharx(file: File): Promise<CharxResult> {
-  const arrayBuf = await file.arrayBuffer();
-  if (arrayBuf.byteLength > MAX_CHARX_SIZE) {
-    throw new CharacterImportError(
-      "file_too_large",
-      `CHARX file too large (${(arrayBuf.byteLength / 1024 / 1024).toFixed(1)} MB, max ${MAX_CHARX_SIZE / 1024 / 1024} MB)`,
-    );
+export interface CharacterCardSource {
+  sourcePath?: string;
+  signal?: AbortSignal;
+}
+
+/** Keep the staged image files alive until the caller has persisted or previewed them. */
+export async function extractCardFromCharx(
+  file: File,
+  options: CharacterCardSource = {},
+): Promise<CharxResult & AsyncDisposable> {
+  if (file.size > MAX_PORTABLE_ARCHIVE_BYTES) {
+    throw new CharacterImportError("file_too_large", "CHARX file exceeds 2 GiB");
   }
 
-  let data = new Uint8Array(arrayBuf);
+  const parent = join(env.dataDir, "charx-extraction");
+  await mkdir(parent, { recursive: true });
+  const directory = await mkdtemp(join(parent, "card-"));
+  try {
+    const result = await extractCharx(file, directory, options);
+    return { ...result, [Symbol.asyncDispose]: () => removeArchiveWorkspace(directory) };
+  } catch (error) {
+    await removeArchiveWorkspace(directory);
+    throw error;
+  }
+}
 
-  // Handle JPEG+ZIP polyglot (e.g., RisuAI card files where a JPEG preview
-  // is prepended to the ZIP archive). fflate cannot parse these directly —
-  // the JPEG prefix must be stripped first.
+async function extractCharx(file: File, directory: string, options: CharacterCardSource): Promise<CharxResult> {
+  const { signal, sourcePath } = options;
+  signal?.throwIfAborted();
+
+  // Embedded ZIP offsets in a JPEG card are relative to the end of its preview.
+  const header = new Uint8Array(await file.slice(0, 3).arrayBuffer());
+  const zipBoundary = looksLikeJpeg(header)
+    ? findJpegZipBoundary(new Uint8Array(await file.slice(0, 10_000_000).arrayBuffer()))
+    : -1;
   let polyglotJpegAvatar: File | null = null;
-  const zipBoundary = findJpegZipBoundary(data);
+  const archivePath = sourcePath ?? join(directory, "archive.zip");
+  if (!sourcePath) await Bun.write(archivePath, file);
   if (zipBoundary > 0) {
-    polyglotJpegAvatar = new File(
-      [data.slice(0, zipBoundary)],
-      "avatar.jpg",
-      { type: "image/jpeg" },
-    );
-    data = data.subarray(zipBoundary);
+    polyglotJpegAvatar = new File([file.slice(0, zipBoundary)], "avatar.jpg", { type: "image/jpeg" });
   }
 
-  // Only decompress card.json, module files, and image files — skip everything else
-  // Track running decompressed size against the cap; throw inside the filter so
-  // fflate aborts before allocating a multi-GB buffer for a zip-bomb payload.
-  let plannedBytes = 0;
-  const unzipped = unzipSync(data, {
-    filter: (entry) => {
-      const wanted =
-        entry.name === "card.json" ||
-        entry.name === "module.risum" ||
-        entry.name === "lumiverse_modules.json" ||
-        IMAGE_EXTENSIONS.test(entry.name);
-      if (!wanted) return false;
-      plannedBytes += entry.originalSize ?? 0;
-      if (plannedBytes > MAX_CHARX_DECOMPRESSED_SIZE) {
-        throw new CharacterImportError(
-          "archive_decompresses_too_large",
-          `CHARX archive decompresses to more than ${MAX_CHARX_DECOMPRESSED_SIZE / 1024 / 1024} MB`,
-        );
-      }
-      return true;
-    },
-  });
-
-  const cardBytes = unzipped["card.json"];
-  if (!cardBytes) {
-    throw new CharacterImportError(
-      "invalid_archive",
-      "CHARX archive does not contain card.json at the root",
-    );
+  const { ArchiveValidationError, extractSelectedZipEntries } = await import("./user-data/import.service");
+  const stagedDir = join(directory, "entries");
+  const metadataNames = new Set(["card.json", "module.risum", "lumiverse_modules.json"]);
+  const entries = new Map<string, string>();
+  try {
+    await extractSelectedZipEntries({
+      archivePath,
+      archiveOffset: Math.max(0, zipBoundary),
+      destinationDir: stagedDir,
+      maxEntries: MAX_CHARX_ENTRIES,
+      maxCentralDirectoryBytes: 8 * 1024 * 1024,
+      maxCompressedBytes: file.size - Math.max(0, zipBoundary),
+      maxDecompressedBytes: MAX_PORTABLE_ARCHIVE_BYTES,
+      signal,
+      selectEntry(name, size) {
+        if (name.length > 1024 || /[\x00-\x1f]/.test(name)) {
+          throw new CharacterImportError("invalid_archive", "CHARX archive contains an invalid entry name");
+        }
+        const isMetadata = metadataNames.has(name);
+        if (!isMetadata && !IMAGE_EXTENSIONS.test(name)) return null;
+        if (size > (isMetadata ? MAX_CHARX_METADATA_BYTES : MAX_CHARX_ASSET_BYTES)) {
+          throw new CharacterImportError("archive_decompresses_too_large",
+            isMetadata ? "CHARX metadata entry exceeds 32 MiB" : "CHARX image exceeds 50 MiB");
+        }
+        const output = String(entries.size);
+        entries.set(name, join(stagedDir, output));
+        return output;
+      },
+      validateSelection() {
+        if (!entries.has("card.json")) {
+          throw new CharacterImportError("invalid_archive", "CHARX archive does not contain card.json at the root");
+        }
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof ArchiveValidationError)) throw error;
+    if (error.code === "size") {
+      throw new CharacterImportError("archive_decompresses_too_large", error.message);
+    }
+    throw new CharacterImportError("invalid_archive", "Invalid CHARX archive");
   }
+  if (!sourcePath) await Bun.file(archivePath).unlink();
+  signal?.throwIfAborted();
 
+  const cardFile = Bun.file(entries.get("card.json")!);
   let json: any;
   try {
-    json = JSON.parse(new TextDecoder().decode(cardBytes));
+    json = JSON.parse(await cardFile.text());
   } catch {
     throw new CharacterImportError(
       "invalid_card",
@@ -785,10 +903,10 @@ export async function extractCardFromCharx(file: File): Promise<CharxResult> {
   // export writes do not guarantee ZIP entry order, so "first icon" is not a
   // stable way to distinguish main.png from an alternate avatar.
   let lumiverseModules: LumiverseModules | null = null;
-  const lumiverseBytes = unzipped["lumiverse_modules.json"];
-  if (lumiverseBytes) {
+  const lumiversePath = entries.get("lumiverse_modules.json");
+  if (lumiversePath) {
     try {
-      const parsed = JSON.parse(new TextDecoder().decode(lumiverseBytes));
+      const parsed = JSON.parse(await Bun.file(lumiversePath).text());
       if (parsed && typeof parsed === "object" && typeof parsed.version === "number") {
         lumiverseModules = parsed as LumiverseModules;
       }
@@ -800,9 +918,11 @@ export async function extractCardFromCharx(file: File): Promise<CharxResult> {
   // 2. An icon not declared as an alternate avatar
   // 3. Any image at the root
   // 4. Any image anywhere in assets/
-  const imagePaths = Object.keys(unzipped).filter(
-    (p) => p !== "card.json" && IMAGE_EXTENSIONS.test(p)
-  );
+  const assetFiles = new Map<string, File>();
+  for (const [name, path] of entries) {
+    if (!metadataNames.has(name)) assetFiles.set(name, stagedImageFile(path, name));
+  }
+  const imagePaths = [...assetFiles.keys()];
 
   const alternateAvatarPaths = new Set(
     Array.isArray(lumiverseModules?.alternate_avatars)
@@ -813,31 +933,29 @@ export async function extractCardFromCharx(file: File): Promise<CharxResult> {
   );
 
   const avatarPath =
-    imagePaths.find((p) => /^assets\/icon\/image\/main\.(?:png|jpe?g|gif|webp|avif|bmp|svg)$/i.test(p)) ??
+    imagePaths.find((p) => /^assets\/icon\/image\/main\.[^./]+$/i.test(p)) ??
     imagePaths.find((p) => p.startsWith("assets/icon/image/") && !alternateAvatarPaths.has(p)) ??
     imagePaths.find((p) => !p.includes("/")) ??
     imagePaths.find((p) => p.startsWith("assets/") && !alternateAvatarPaths.has(p)) ??
     imagePaths.find((p) => p.startsWith("assets/"));
 
-  let avatarFile = avatarPath
-    ? imageFileFromBytes(unzipped[avatarPath], avatarPath)
-    : null;
+  let avatarFile = avatarPath ? (assetFiles.get(avatarPath) ?? null) : null;
 
   // Collect additional images from assets/icon/ and assets/other/ for the gallery
   const galleryFiles: File[] = [];
   for (const p of imagePaths) {
     if (p === avatarPath) continue;
     if (GALLERY_ASSET_RE.test(p)) {
-      galleryFiles.push(imageFileFromBytes(unzipped[p], p));
+      galleryFiles.push(assetFiles.get(p)!);
     }
   }
 
   // Decode RisuAI module if present
   let risuModule: RisuModule | null = null;
-  const moduleBytes = unzipped["module.risum"];
-  if (moduleBytes) {
+  const modulePath = entries.get("module.risum");
+  if (modulePath) {
     try {
-      risuModule = decodeRisuModule(moduleBytes);
+      risuModule = decodeRisuModule(await Bun.file(modulePath).bytes());
     } catch { /* malformed module — skip */ }
   }
 
@@ -845,28 +963,13 @@ export async function extractCardFromCharx(file: File): Promise<CharxResult> {
   const expressionAssets: CharxExpressionAsset[] = [];
   const rawData = (json as Record<string, any>).data ?? json;
   const cardAssets: any[] = Array.isArray(rawData.assets) ? rawData.assets : [];
-  const risuExprAssets = cardAssets.filter(
-    (a: any) => a.type === "x-risu-asset" && a.name && a.uri
-  );
-
-  if (risuExprAssets.length > 0) {
-    for (const asset of risuExprAssets) {
-      if (!isExpressionAsset(asset.name)) continue;
-
-      // Resolve embeded:// URI → ZIP path (e.g. "embeded://assets/other/image/X.webp" → "assets/other/image/X.webp")
-      const zipPath = (asset.uri as string).replace(/^embeded:\/\//, "");
-      const bytes = unzipped[zipPath];
-      if (!bytes || bytes.length === 0) continue;
-
-      const label = asset.name as string;
-      expressionAssets.push({ label, file: imageFileFromBytes(bytes, zipPath) });
-    }
-  }
-
-  // Build assetFiles map (archive-path → File) for Lumiverse module asset lookup
-  const assetFiles = new Map<string, File>();
-  for (const p of imagePaths) {
-    assetFiles.set(p, imageFileFromBytes(unzipped[p], p));
+  for (const asset of cardAssets) {
+    if (asset?.type !== "x-risu-asset" || typeof asset.name !== "string" || typeof asset.uri !== "string") continue;
+    if (!asset.name || asset.name.length > 1024 || asset.uri.length > 1034 || !isExpressionAsset(asset.name)) continue;
+    const zipPath = asset.uri.replace(/^embeded:\/\//, "");
+    const image = assetFiles.get(zipPath);
+    if (image?.size) expressionAssets.push({ label: asset.name, file: image });
+    if (expressionAssets.length >= MAX_CHARX_ENTRIES) break;
   }
 
   // Analyze expression grouping for multi-character detection
@@ -888,9 +991,9 @@ export async function extractCardFromCharx(file: File): Promise<CharxResult> {
 
 // ── Inline asset reference resolution ────────────────────────────────────────
 
-const INLINE_IMG_SRC_RE = /<img[^>]+src=["']([^"']+)["']/gi;
-const INLINE_MD_IMG_RE = /!\[[^\]]*\]\(([^)]+)\)/g;
-const INLINE_RISU_IMG_RE = /<img="([^"]+)">/gi;
+const INLINE_IMG_SRC_RE = /<img[^<>]+?src=["']([^"'<>]+)["']/gi;
+const INLINE_MD_IMG_RE = /!\[[^\[\]]*\]\(([^()]+)\)/g;
+const INLINE_RISU_IMG_RE = /<img="([^"<>]+)">/gi;
 
 /** Extracts the stem (filename without extension) from a path or filename. */
 export function fileStem(pathOrName: string): string {

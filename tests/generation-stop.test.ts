@@ -19,6 +19,7 @@ import * as connectionsSvc from "../src/services/connections.service";
 import * as presetsSvc from "../src/services/presets.service";
 import * as genSvc from "../src/services/generate.service";
 import * as poolSvc from "../src/services/generation-pool.service";
+import { GENERATION_IDLE_TIMEOUT_MS } from "../src/services/generation/active-generation-registry";
 
 const USER_ID = "stop-test-user";
 const enc = new TextEncoder();
@@ -237,13 +238,7 @@ describe("stop generation", () => {
     // Let an already-scheduled interval tick observe the pause.
     await new Promise((resolve) => setTimeout(resolve, 30));
 
-    const realNow = Date.now;
-    Date.now = () => realNow() + 10 * 60 * 1000 + 1;
-    try {
-      genSvc.sweepInactiveGenerations();
-    } finally {
-      Date.now = realNow;
-    }
+    genSvc.sweepInactiveGenerations(Date.now() + GENERATION_IDLE_TIMEOUT_MS + 1);
 
     expect(await waitFor(() => state.cancelled, 2000)).toBe(true);
     expect(genSvc.stopGeneration(USER_ID, generationId)).toBe(false);

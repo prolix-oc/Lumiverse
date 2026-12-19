@@ -80,6 +80,7 @@ function createHarness(connectionsOrder: unknown): ProfileSetterHarness {
   const state = { connectionsOrder, fullSettingsLoaded: false }
   // Slice creators are typed against the aggregate store; these setters read only fields initialized below.
   const appState = state as unknown as AppStore
+  appState.setSetting = (key, value) => { Object.assign(appState, { [key]: value }); persistedSettings.push([key, value]) }
   const get: StoreApi<AppStore>['getState'] = () => appState
   const set = (partial: StoreUpdate, _replace?: boolean): void => {
     const patch = typeof partial === 'function' ? partial(appState) : partial
@@ -398,5 +399,78 @@ describe('profile replacement ordering', () => {
       'stt-third',
     ])
     expect(profileIds(store.ttsProfiles)).toEqual(['tts-third', 'tts-first', 'tts-new-first', 'tts-new-second'])
+  })
+
+  test('inserts duplicated profiles directly below the source entry across all connection slices', () => {
+    const decisionProfile = (id: string): DecisionConnectionProfile => ({
+      id, name: id, provider: 'typesafe', api_url: '', model: 'jev-latest',
+      is_default: false, has_api_key: false, default_parameters: {}, metadata: {}, created_at: 0, updated_at: 0,
+    })
+    const store = createHarness({
+      llm: ['llm-a', 'llm-b', 'llm-c'],
+      imageGen: ['img-a', 'img-b', 'img-c'],
+      stt: ['stt-a', 'stt-b', 'stt-c'],
+      tts: ['tts-a', 'tts-b', 'tts-c'],
+      decision: ['dec-a', 'dec-b', 'dec-c'],
+    })
+    store.setProfiles([llmProfile('llm-a'), llmProfile('llm-b'), llmProfile('llm-c')])
+    store.setImageGenProfiles([imageProfile('img-a'), imageProfile('img-b'), imageProfile('img-c')])
+    store.setSttProfiles([sttProfile('stt-a'), sttProfile('stt-b'), sttProfile('stt-c')])
+    store.setTtsProfiles([ttsProfile('tts-a'), ttsProfile('tts-b'), ttsProfile('tts-c')])
+    store.setDecisionProfiles([decisionProfile('dec-a'), decisionProfile('dec-b'), decisionProfile('dec-c')])
+
+    store.addProfile(llmProfile('llm-b-copy'), { afterId: 'llm-b' })
+    store.addImageGenProfile(imageProfile('img-b-copy'), { afterId: 'img-b' })
+    store.addSttProfile(sttProfile('stt-b-copy'), { afterId: 'stt-b' })
+    store.addTtsProfile(ttsProfile('tts-b-copy'), { afterId: 'tts-b' })
+    store.addDecisionProfile(decisionProfile('dec-b-copy'), { afterId: 'dec-b' })
+
+    expect(profileIds(store.profiles)).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+    expect(profileIds(store.imageGenProfiles)).toEqual(['img-a', 'img-b', 'img-b-copy', 'img-c'])
+    expect(profileIds(store.sttProfiles)).toEqual(['stt-a', 'stt-b', 'stt-b-copy', 'stt-c'])
+    expect(profileIds(store.ttsProfiles)).toEqual(['tts-a', 'tts-b', 'tts-b-copy', 'tts-c'])
+    expect(profileIds(store.decisionProfiles)).toEqual(['dec-a', 'dec-b', 'dec-b-copy', 'dec-c'])
+    expect(store.connectionsOrder).toEqual({
+      llm: ['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'],
+      imageGen: ['img-a', 'img-b', 'img-b-copy', 'img-c'],
+      stt: ['stt-a', 'stt-b', 'stt-b-copy', 'stt-c'],
+      tts: ['tts-a', 'tts-b', 'tts-b-copy', 'tts-c'],
+      decision: ['dec-a', 'dec-b', 'dec-b-copy', 'dec-c'],
+    })
+  })
+
+  test('keeps a duplicate below its source even when connectionsOrder was empty and across refreshes', () => {
+    const store = createHarness({ llm: [], imageGen: [], stt: [], tts: [], decision: [] })
+    store.setProfiles([llmProfile('llm-a'), llmProfile('llm-b'), llmProfile('llm-c')])
+
+    store.addProfile(llmProfile('llm-b-copy'), { afterId: 'llm-b' })
+
+    expect(profileIds(store.profiles)).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+    expect(store.connectionsOrder.llm).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+
+    // Backend refresh in arbitrary order still renders the duplicate directly below its source.
+    store.setProfiles([llmProfile('llm-b-copy'), llmProfile('llm-c'), llmProfile('llm-a'), llmProfile('llm-b')])
+    expect(profileIds(store.profiles)).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+  })
+
+  test('reconciles WebSocket and REST duplicate deliveries without creating duplicates or drifting to the top', () => {
+    const store = createHarness({ llm: ['llm-a', 'llm-b', 'llm-c'], imageGen: [], stt: [], tts: [], decision: [] })
+    store.setProfiles([llmProfile('llm-a'), llmProfile('llm-b'), llmProfile('llm-c')])
+
+    // WebSocket arrives first with duplicatedFromId -> afterId
+    store.addProfile({ ...llmProfile('llm-b-copy'), name: 'WS copy' }, { afterId: 'llm-b' })
+    expect(persistedSettings).toHaveLength(1)
+    // REST arrives second with the same afterId -> updates in place, no extra persist
+    store.addProfile({ ...llmProfile('llm-b-copy'), name: 'REST copy' }, { afterId: 'llm-b' })
+    expect(profileIds(store.profiles)).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+    expect(store.profiles[2]?.name).toBe('REST copy')
+    expect(persistedSettings).toHaveLength(1)
+
+    // If an older WebSocket event prepended first without afterId, REST still moves it below the source.
+    store.addProfile({ ...llmProfile('llm-c-copy'), name: 'WS without afterId' })
+    expect(profileIds(store.profiles)).toEqual(['llm-c-copy', 'llm-a', 'llm-b', 'llm-b-copy', 'llm-c'])
+    store.addProfile({ ...llmProfile('llm-c-copy'), name: 'REST with afterId' }, { afterId: 'llm-c' })
+    expect(profileIds(store.profiles)).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c', 'llm-c-copy'])
+    expect(store.connectionsOrder.llm).toEqual(['llm-a', 'llm-b', 'llm-b-copy', 'llm-c', 'llm-c-copy'])
   })
 })

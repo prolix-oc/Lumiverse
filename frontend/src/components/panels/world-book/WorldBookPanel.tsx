@@ -5,7 +5,7 @@ import { Plus, Trash2, Maximize2, ChevronDown, ChevronRight, Upload, Download, G
 import { useStore } from '@/store'
 import useIsMobile from '@/hooks/useIsMobile'
 import { worldBooksApi } from '@/api/world-books'
-import { chatsApi } from '@/api/chats'
+import { chatLorebookIds, setChatLorebookAttached } from '@/lib/chatLorebookAttachments'
 import WorldBookEntriesSection from '@/components/shared/WorldBookEntriesSection'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import ImportWorldBookModal, { type WorldBookImportResult } from '@/components/modals/ImportWorldBookModal'
@@ -190,8 +190,7 @@ export default function WorldBookPanel() {
   // Load books
   const loadBooks = useCallback(async () => {
     try {
-      const res = await worldBooksApi.list({ limit: 1000 })
-      setBooks(res.data)
+      setBooks(await worldBooksApi.listAll())
     } catch {}
   }, [])
 
@@ -422,18 +421,22 @@ export default function WorldBookPanel() {
     setShowDiagnosticsModal(true)
   }, [selectedBookId, activeChatId])
 
-  const handleImport = useCallback((result: WorldBookImportResult) => {
-    setBooks((prev) => upsertById(prev, result.world_book))
-    setSelectedBookId(result.world_book.id)
-    setShowImport(false)
-    setPostImportBook(result.world_book)
+  const handleImport = useCallback(({ books: imported, offerAttachment }: WorldBookImportResult) => {
+    const book = imported.at(-1)
+    if (!book) return
+    setBooks((prev) => imported.reduce(upsertById, prev))
+    setSelectedBookId(book.id)
+    if (offerAttachment) {
+      setShowImport(false)
+      setPostImportBook(book)
+    }
   }, [])
 
   useEffect(() => subscribeWindowFileImport('worldbook', async (files) => {
     for (const file of files) {
       try {
-        const result = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
-        handleImport(result)
+        const { world_book } = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
+        handleImport({ books: [world_book], offerAttachment: true })
       } catch (error: any) {
         toast.error(`${file.name}: ${error?.body?.error || error?.message || t('importWorldBook.importFailed', { ns: 'modals' })}`)
       }
@@ -486,45 +489,14 @@ export default function WorldBookPanel() {
   }, [selectedBook, t])
 
   // Chat-scoped world books
-  const [chatWorldBookIds, setChatWorldBookIds] = useState<string[]>([])
-  const [chatMetadata, setChatMetadata] = useState<Record<string, any>>({})
+  const chatWorldBookIds = useStore(s => chatLorebookIds(s.activeChatMetadata))
 
-  useEffect(() => {
-    if (!activeChatId) {
-      setChatWorldBookIds([])
-      setChatMetadata({})
-      return
+  const handleChatBooksChange = (next: string[]) => {
+    if (!activeChatId) return
+    for (const book of books) {
+      const attached = next.includes(book.id)
+      if (attached !== chatWorldBookIds.includes(book.id)) void setChatLorebookAttached(activeChatId, book, attached)
     }
-    chatsApi.get(activeChatId).then((chat) => {
-      const meta = (chat as any).metadata || {}
-      setChatMetadata(meta)
-      setChatWorldBookIds((meta.chat_world_book_ids as string[]) ?? [])
-    }).catch(() => {})
-  }, [activeChatId])
-
-  // Atomic partial merge so concurrent server-side writers (post-generation
-  // expression detection, council caching, etc.) can't clobber this change.
-  const setChatBooks = useCallback(
-    (next: string[]) => {
-      setChatWorldBookIds(next)
-      setChatMetadata((prev) => ({ ...prev, chat_world_book_ids: next }))
-      if (activeChatId) chatsApi.patchMetadata(activeChatId, { chat_world_book_ids: next }).catch(() => {})
-    },
-    [activeChatId],
-  )
-
-  const handleChatBooksChange = useCallback(
-    async (next: string[]) => {
-      const allowedAddedIds = await filterWorldBooksForChatContextAttachment(
-        books.filter((book) => next.includes(book.id) && !chatWorldBookIds.includes(book.id)),
-      )
-      setChatBooks(next.filter((id) => chatWorldBookIds.includes(id) || allowedAddedIds.includes(id)))
-    },
-    [books, chatWorldBookIds, setChatBooks],
-  )
-
-  const removeChatBook = (id: string) => {
-    setChatBooks(chatWorldBookIds.filter((x) => x !== id))
   }
 
   const activeChatBooks = books.filter((b) => chatWorldBookIds.includes(b.id))
@@ -641,7 +613,7 @@ export default function WorldBookPanel() {
       {
         key: 'import-book',
         label: t('worldBookPanel.importBook'),
-        icon: <Download size={14} />,
+        icon: <Upload size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           setShowImport(true)
@@ -656,7 +628,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-lumiverse',
         label: t('worldBookPanel.exportLumiverse'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('lumiverse')
@@ -665,7 +637,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-character-book',
         label: t('worldBookPanel.exportCharacterBook'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('character_book')
@@ -674,7 +646,7 @@ export default function WorldBookPanel() {
       {
         key: 'export-sillytavern',
         label: t('worldBookPanel.exportSillyTavern'),
-        icon: <Upload size={14} />,
+        icon: <Download size={14} />,
         onClick: () => {
           setBookActionMenuPosition(null)
           void handleExport('sillytavern')
@@ -887,7 +859,7 @@ export default function WorldBookPanel() {
                   multi
                   value={chatWorldBookIds}
                   ariaLabel={t('worldBookPanel.addChatBooks')}
-                  onChange={(ids) => { void handleChatBooksChange(ids) }}
+                  onChange={handleChatBooksChange}
                   options={bookPickerOptions}
                   triggerLabel={t('worldBookPanel.add')}
                   triggerIcon={<Plus size={11} />}
@@ -917,7 +889,7 @@ export default function WorldBookPanel() {
                     <button
                       type="button"
                       className={styles.chatPillRemove}
-                      onClick={() => removeChatBook(book.id)}
+                      onClick={() => activeChatId && void setChatLorebookAttached(activeChatId, book, false)}
                       title={t('worldBookPanel.removeFromChat')}
                       aria-label={`${t('worldBookPanel.removeFromChat')}: ${book.name}`}
                     >
@@ -940,7 +912,7 @@ export default function WorldBookPanel() {
                   multi
                   value={chatWorldBookIds}
                   ariaLabel={t('worldBookPanel.addChatBooks')}
-                  onChange={(ids) => { void handleChatBooksChange(ids) }}
+                  onChange={handleChatBooksChange}
                   options={bookPickerOptions}
                   triggerLabel={t('worldBookPanel.add')}
                   triggerIcon={<Plus size={11} />}
@@ -970,7 +942,7 @@ export default function WorldBookPanel() {
                     <button
                       type="button"
                       className={styles.chatPillRemove}
-                      onClick={() => removeChatBook(book.id)}
+                      onClick={() => activeChatId && void setChatLorebookAttached(activeChatId, book, false)}
                       title={t('worldBookPanel.removeFromChat')}
                       aria-label={`${t('worldBookPanel.removeFromChat')}: ${book.name}`}
                     >
@@ -1031,7 +1003,7 @@ export default function WorldBookPanel() {
                 icon={<Maximize2 size={14} />}
               />
               <Button size="icon-sm" variant="ghost" onClick={handleCreateBook} title={t('worldBookPanel.newBook')} icon={<Plus size={14} />} />
-              <Button size="icon-sm" variant="ghost" onClick={handleOpenBookActionMenu} title={t('moreActions')} icon={<MoreVertical size={14} />} />
+              <Button size="icon-sm" variant="ghost" onClick={handleOpenBookActionMenu} title={t('moreActions')} aria-label={t('moreActions')} icon={<MoreVertical size={14} />} />
             </div>
           ) : (
             <>
@@ -1048,10 +1020,10 @@ export default function WorldBookPanel() {
                 </span>
               )}
               <Button size="icon-sm" variant="ghost" onClick={handleCreateBook} title={t('worldBookPanel.newBook')} icon={<Plus size={14} />} />
-              <Button size="icon-sm" variant="ghost" onClick={() => setShowImport(true)} title={t('worldBookPanel.importBook')} icon={<Download size={14} />} />
+              <Button size="icon-sm" variant="ghost" onClick={() => setShowImport(true)} title={t('worldBookPanel.importBook')} aria-label={t('worldBookPanel.importBook')} icon={<Upload size={14} />} />
               {selectedBookId && (
                 <div className={styles.exportWrapper} ref={exportBtnRef}>
-                  <Button size="icon-sm" variant="ghost" onClick={openExportPopover} title={t('worldBookPanel.exportBook')} icon={<Upload size={14} />} />
+                  <Button size="icon-sm" variant="ghost" onClick={openExportPopover} title={t('worldBookPanel.exportBook')} aria-label={t('worldBookPanel.exportBook')} icon={<Download size={14} />} />
                   {exportPopoverOpen && exportPopoverPos && createPortal(
                     <div
                       ref={exportPopoverRef}

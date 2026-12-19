@@ -73,8 +73,48 @@ function assertLeafKeyParity(enPath: string, otherPath: string, label: string) {
   expect(extra).toEqual([])
 }
 
+function leafValues(value: unknown, prefix = ''): Record<string, string> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return { [prefix]: String(value) }
+  }
+  const out: Record<string, string> = {}
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    Object.assign(out, leafValues(child, prefix ? `${prefix}.${key}` : key))
+  }
+  return out
+}
+
+function interpolationTokens(value: string): string[] {
+  return (value.match(/\{\{[^}]*\}\}|<\/?[A-Za-z0-9][^>]*>/g) ?? []).sort()
+}
+
 describe('i18n locale key coverage', () => {
   const enFiles = enNamespaceFiles()
+
+  test('favorite pinning controls are translated in every supported locale', () => {
+    for (const lng of localeDirs()) {
+      const settings = loadJson(join(LOCALES_ROOT, lng, 'settings.json')) as {
+        display: { landing: Record<string, string> }
+      }
+      for (const key of ['pinFavorites', 'pinFavoritesHint']) {
+        expect(typeof settings.display.landing[key], `${lng} ${key}`).toBe('string')
+        expect(settings.display.landing[key].trim()).not.toBe('')
+      }
+    }
+  })
+
+  test('composer formatting controls are translated in every supported locale', () => {
+    for (const lng of localeDirs()) {
+      const settings = loadJson(join(LOCALES_ROOT, lng, 'settings.json')) as { chat: Record<string, string> }
+      const chat = loadJson(join(LOCALES_ROOT, lng, 'chat.json')) as { input: { formatting: Record<string, string> } }
+      for (const key of ['formattingBar', 'formattingBarHint']) {
+        expect(settings.chat[key]?.trim(), `${lng} ${key}`).toBeTruthy()
+      }
+      for (const key of ['label', 'bold', 'italic', 'underline', 'quotes', 'singleQuotes', 'parentheses']) {
+        expect(chat.input.formatting[key]?.trim(), `${lng} formatting ${key}`).toBeTruthy()
+      }
+    }
+  })
 
   test('english locale has the expected namespace files', () => {
     expect(enFiles).toContain('panels.json')
@@ -91,6 +131,21 @@ describe('i18n locale key coverage', () => {
     }
   })
 
+  test('ja has every en namespace file with identical leaf keys, interpolation tokens, and no empty values', () => {
+    const jaDir = join(LOCALES_ROOT, 'ja')
+    for (const file of enFiles) {
+      const jaPath = join(jaDir, file)
+      expect(existsSync(jaPath), `ja missing ${file}`).toBe(true)
+      assertLeafKeyParity(join(EN_DIR, file), jaPath, `ja/${file}`)
+      const en = leafValues(loadJson(join(EN_DIR, file)))
+      const ja = leafValues(loadJson(jaPath))
+      for (const [key, value] of Object.entries(ja)) {
+        expect(value.trim(), `empty ja value ${file}:${key}`).not.toBe('')
+        expect(interpolationTokens(value), `ja interpolation tokens ${file}:${key}`).toEqual(interpolationTokens(en[key]))
+      }
+    }
+  })
+
   test('panels.drawer covers weaver + multiplayer (Party) in every locale', () => {
     for (const lng of localeDirs()) {
       const panelsPath = join(LOCALES_ROOT, lng, 'panels.json')
@@ -104,6 +159,21 @@ describe('i18n locale key coverage', () => {
         expect(panels.drawer?.[tabId], `${lng} drawer.${tabId}`).toBeTruthy()
       }
       expect(panels.multiplayerPanel, `${lng} multiplayerPanel`).toBeTruthy()
+    }
+  })
+
+  test('long-message collapse settings have complete keys in every locale', () => {
+    const settings = (lng: string) => loadJson(join(LOCALES_ROOT, lng, 'settings.json')) as {
+      display: { longMessages: Record<string, string> }
+    }
+    const expected = leafKeyPaths(settings('en').display.longMessages).sort()
+    for (const lng of localeDirs()) {
+      const section = settings(lng).display.longMessages
+      expect(leafKeyPaths(section).sort(), `${lng} long-message settings`).toEqual(expected)
+      for (const value of Object.values(section)) {
+        expect(typeof value).toBe('string')
+        expect(value.trim()).not.toBe('')
+      }
     }
   })
 

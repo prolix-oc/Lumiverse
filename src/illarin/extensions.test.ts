@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { strToU8, zipSync } from "fflate";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,9 @@ import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import { initIdentity } from "../crypto/init";
 import { env } from "../env";
 import * as managerSvc from "../spindle/manager.service";
-import { readExtensionArchive } from "./extensions";
+import * as instances from "../services/illarin-instance.service";
+import { installExtensionDelivery, readExtensionArchive } from "./extensions";
+import type { IllarinDelivery } from "./types";
 
 const MANIFEST = strToU8(JSON.stringify({ identifier: "quiet_toolbox" }));
 
@@ -69,14 +71,16 @@ describe.serial("Illarin extension updates", () => {
     ]);
   }
 
-  test("first install stays disabled; updates preserve grants and storage without approving new permissions", async () => {
+  beforeEach(async () => {
     dataDir = mkdtempSync(join(tmpdir(), "illarin-extension-test-"));
     env.dataDir = dataDir;
     closeDatabase();
     initDatabase(":memory:");
     getDb().run("PRAGMA foreign_keys = OFF");
     getDb().run(await Bun.file(join(import.meta.dir, "..", "db", "baseline.sql")).text());
+  });
 
+  test("first install stays disabled; updates preserve grants and storage without approving new permissions", async () => {
     const source = { illarin: { workId: "work-1", versionNumber: 1, permissionsApproved: false } };
     const installed = await managerSvc.installFromFiles(files("1.0.0", ["ui_panels"], "original"), source);
     expect(installed.enabled).toBe(false);
@@ -99,5 +103,51 @@ describe.serial("Illarin extension updates", () => {
     expect((await managerSvc.getExtensionByIdentifier(installed.identifier))?.granted_permissions)
       .not.toContain("event_tracking");
     expect(managerSvc.listExtensionUpdateCandidates().map((candidate) => candidate.id)).not.toContain(installed.id);
+  });
+
+  test("only a local administrator and the recorded Illarin source can update an extension", async () => {
+    getDb().run(`INSERT INTO "user" (id, name, email, role) VALUES ('delivery-user', 'Recipient', 'recipient@example.test', 'user')`);
+    let source = { instanceId: "original-link", illarinUrl: "https://original.example.test" };
+    const linked = spyOn(instances, "getIllarinInstance").mockImplementation(async userId => ({
+      ...source, userId, scopes: ["work:receive"], instanceName: "Test", applicationName: "Lumiverse",
+      accessToken: "test", refreshToken: "test", accessTokenExpiresAt: "2099-01-01T00:00:00Z", linkedAt: "", lastDeclaration: null,
+      lastRefreshAt: null,
+    }));
+    const delivery = { id: "delivery-1", workId: "work-1", versionNumber: 1, name: "Quiet Toolbox" } as IllarinDelivery;
+    const archive = (version: string) => zipSync(Object.fromEntries(files(version, ["ui_panels"], "seed")));
+    const userId = "delivery-user";
+    try {
+      await expect(installExtensionDelivery(userId, delivery, archive("1.0.0"), source)).rejects.toThrow(/administrator/);
+      expect(await managerSvc.getExtensionByIdentifier("quiet_toolbox")).toBeNull();
+      getDb().run(`UPDATE "user" SET role = 'admin' WHERE id = ?`, [userId]);
+      await installExtensionDelivery(userId, delivery, archive("1.0.0"), source);
+      const next = { ...delivery, id: "delivery-2", versionNumber: 2 };
+      const installedSource = source;
+      source = { instanceId: "different-link", illarinUrl: "https://different.example.test" };
+      await expect(installExtensionDelivery(userId, next, archive("2.0.0"), source)).rejects.toThrow(/another source/);
+      expect((await managerSvc.getExtensionByIdentifier("quiet_toolbox"))?.version).toBe("1.0.0");
+      source = { ...installedSource, instanceId: "new-link-to-same-source" };
+      await installExtensionDelivery(userId, next, archive("2.0.0"), source);
+      await installExtensionDelivery(userId, delivery, archive("1.0.0"), source);
+      expect(await managerSvc.getExtensionByIdentifier("quiet_toolbox")).toMatchObject({
+        version: "2.0.0", enabled: false, metadata: { illarin: { sourceUrl: installedSource.illarinUrl, versionNumber: 2 } },
+      });
+    } finally {
+      linked.mockRestore();
+    }
+  });
+
+  test("explicit revocation survives enable and manifest reconciliation", async () => {
+    const extension = await managerSvc.installFromFiles(files("1.0.0", ["chat_mutation"], "seed"), {});
+    managerSvc.enable(extension.identifier);
+    expect(managerSvc.getGrantedPermissions(extension.identifier)).toContain("chat_mutation");
+    managerSvc.revokePermission(extension.identifier, "chat_mutation");
+    managerSvc.disable(extension.identifier);
+    managerSvc.enable(extension.identifier);
+    await managerSvc.syncManifestToDb(extension.identifier);
+    expect(managerSvc.getGrantedPermissions(extension.identifier)).not.toContain("chat_mutation");
+    managerSvc.grantPermission(extension.identifier, "chat_mutation");
+    await managerSvc.syncManifestToDb(extension.identifier);
+    expect(managerSvc.getGrantedPermissions(extension.identifier)).toContain("chat_mutation");
   });
 });

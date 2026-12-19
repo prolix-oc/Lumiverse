@@ -363,7 +363,13 @@ describe("GoogleVertexProvider Model Garden routing", () => {
       {
         model: "anthropic/claude-sonnet-4-5@20250929",
         messages: [{ role: "user", content: "Hello" }],
-        parameters: { max_tokens: 64, enable_web_search: true },
+        parameters: {
+          max_tokens: 64,
+          enable_web_search: true,
+          media_resolution: "high",
+          mediaResolution: "low",
+          generationConfig: { mediaResolution: "MEDIA_RESOLUTION_MEDIUM" },
+        },
       },
     );
 
@@ -384,6 +390,9 @@ describe("GoogleVertexProvider Model Garden routing", () => {
     });
     expect(body.model).toBeUndefined();
     expect(body.enable_web_search).toBeUndefined();
+    expect(body.media_resolution).toBeUndefined();
+    expect(body.mediaResolution).toBeUndefined();
+    expect(body.generationConfig).toBeUndefined();
     expect(result).toMatchObject({ content: "Hello from Claude", finish_reason: "end_turn" });
   });
 
@@ -410,7 +419,7 @@ describe("GoogleVertexProvider Model Garden routing", () => {
       {
         model: "meta/llama-3.3-70b-instruct-maas",
         messages: [{ role: "user", content: "Hello" }],
-        parameters: { max_tokens: 64, googleSearch: true },
+        parameters: { max_tokens: 64, googleSearch: true, media_resolution: "high", mediaResolution: "low" },
       },
     );
 
@@ -418,13 +427,16 @@ describe("GoogleVertexProvider Model Garden routing", () => {
     expect(prediction?.url).toBe(
       "https://us-central1-aiplatform.googleapis.com/v1/projects/garden-project/locations/us-central1/endpoints/openapi/chat/completions",
     );
-    expect(JSON.parse(String(prediction?.init?.body))).toMatchObject({
+    const body = JSON.parse(String(prediction?.init?.body));
+    expect(body).toMatchObject({
       model: "meta/llama-3.3-70b-instruct-maas",
       max_tokens: 64,
       stream: false,
       messages: [{ role: "user", content: "Hello" }],
     });
-    expect(JSON.parse(String(prediction?.init?.body)).googleSearch).toBeUndefined();
+    expect(body.googleSearch).toBeUndefined();
+    expect(body.media_resolution).toBeUndefined();
+    expect(body.mediaResolution).toBeUndefined();
     expect(result).toMatchObject({ content: "Hello from Llama", finish_reason: "stop" });
   });
 
@@ -523,11 +535,15 @@ describe("GoogleVertexProvider Model Garden routing", () => {
       {
         model: "meta/llama-3.3-70b-instruct-maas",
         messages: [{ role: "user", content: "Hello" }],
+        parameters: { media_resolution: "high", mediaResolution: "low" },
       },
     )) chunks.push(chunk);
 
     const prediction = requests.find((request) => request.url.includes("/chat/completions"));
-    expect(JSON.parse(String(prediction?.init?.body)).stream).toBe(true);
+    const body = JSON.parse(String(prediction?.init?.body));
+    expect(body.stream).toBe(true);
+    expect(body.media_resolution).toBeUndefined();
+    expect(body.mediaResolution).toBeUndefined();
     expect(chunks.map((chunk) => chunk.token).join("")).toBe("Streamed Llama");
     expect(chunks.at(-1)?.finish_reason).toBe("stop");
   });

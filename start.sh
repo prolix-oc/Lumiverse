@@ -20,7 +20,7 @@ set -euo pipefail
 #   ./start.sh --upgrade-bun    Upgrade Bun to the latest stable release before running
 #   ./start.sh --upgrade-bun-canary  Upgrade Bun to the latest canary build before running
 #
-# Bun versions older than 1.4.4 are automatically upgraded to latest stable.
+# Bun versions older than 1.5.0 are automatically upgraded to latest stable.
 #
 # Environment overrides:
 #   FRONTEND_PATH   Path to frontend directory (default: ./frontend)
@@ -198,7 +198,7 @@ FORCE_BUILD=false
 AUTO_OPEN=false
 SAFE_THEME=false
 BUN_UPGRADE_CHANNEL=""  # "" | "stable" | "canary"
-MINIMUM_BUN_VERSION="1.4.4"
+MINIMUM_BUN_VERSION="1.5.0"
 for arg in "$@"; do
   case "$arg" in
     --build|-b)     FORCE_BUILD=true ;;
@@ -230,13 +230,23 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BACKEND_DIR="$SCRIPT_DIR"
 FRONTEND_DIR="${FRONTEND_PATH:-$SCRIPT_DIR/frontend}"
 # Keep these aligned with frontend/package.json overrides and optionalDependencies.
-# Rolldown 1.2.4 includes the Android ARMv8.0 SIGILL fix.
+# Rolldown >=1.2.4 includes the Android ARMv8.0 SIGILL fix.
 TERMUX_FRONTEND_NATIVE_DEPS=(
-  "@rolldown/binding-android-arm64@1.2.4"
+  "@oxc-transform-react/binding-android-arm64@0.154.0"
+  "@rolldown/binding-android-arm64@1.4.0"
   "lightningcss-android-arm64@1.33.0"
 )
 
 # ─── Ensure Bun is installed ────────────────────────────────────────────────
+
+# Reuse the verified runtime staged by Operator when the system Bun is absent or too old.
+use_managed_bun() {
+  [[ "$IS_TERMUX" != true && -z "$BUN_UPGRADE_CHANNEL" ]] || return 1
+  local managed_bun="$BACKEND_DIR/data/.bun-runtime/bun-$MINIMUM_BUN_VERSION/bin/bun"
+  [[ -x "$managed_bun" ]] || return 1
+  bun_version_at_least "$("$managed_bun" --version 2>/dev/null || true)" "$MINIMUM_BUN_VERSION" || return 1
+  export PATH="$(dirname "$managed_bun"):$PATH"
+}
 
 # Try to find bun in PATH or common install locations.
 # Called at the start and after install attempts.
@@ -301,7 +311,7 @@ _resolve_bun() {
     return 0
   done
 
-  return 1
+  use_managed_bun
 }
 
 # Install the standard Termux autobuild signing key when the current Termux
@@ -677,6 +687,9 @@ ensure_minimum_bun_version() {
   if bun_version_at_least "$current" "$MINIMUM_BUN_VERSION"; then
     return 0
   fi
+  if use_managed_bun; then
+    return 0
+  fi
 
   warn "Bun $current is below Lumiverse's minimum $MINIMUM_BUN_VERSION."
   info "Automatically upgrading Bun to the latest stable release..."
@@ -824,14 +837,20 @@ verify_backend_dependencies() {
   local dir="$1"
   # glibc-runner/grun currently word-splits argv containing spaces on Termux.
   # Keep eval probes whitespace-free so fallback runtimes receive one intact -e arg.
-  (cd "$dir" && _bun -e "await(import('better-auth'));await(import('@better-auth/oauth-provider'))")
+  (cd "$dir" && _bun -e "await(import('./src/sharp-preflight.ts')).then(m=>m.configureSharpNativeOverride());await(import('sharp')).then(m=>m.default({create:{width:1,height:1,channels:4,background:'#000000'}}).png().toBuffer());await(import('better-auth'));await(import('@better-auth/oauth-provider'))")
 }
 
 verify_frontend_dependencies() {
   local dir="$1"
-  # Exercise the browser-facing import that reaches Better Auth's transitive
-  # core files. Direct-package checks do not catch a partially extracted core.
-  (cd "$dir" && _bun -e "await(import('@better-auth/oauth-provider/client'))")
+  local probe="$BACKEND_DIR/scripts/frontend-dependency-probe.mjs"
+  (cd "$dir" && _bun --no-env-file --no-install "$probe" auth) || return $?
+  # Match the actual Vite runtime on native Termux/proot so native bindings
+  # load under Android-aware Node rather than glibc Bun's Linux platform.
+  if [[ "$IS_TERMUX" == "true" || "$IS_PROOT" == "true" ]]; then
+    (cd "$dir" && node --experimental-import-meta-resolve "$probe" build)
+  else
+    (cd "$dir" && _bun --no-env-file --no-install "$probe" build)
+  fi
 }
 
 verify_dependencies() {
@@ -869,6 +888,10 @@ install_deps() {
     return $install_status
   fi
 
+  if [[ "$name" == "frontend" ]]; then
+    repair_termux_frontend_native_deps "$dir"
+  fi
+
   if [[ "$name" == "backend" || "$name" == "frontend" ]] && ! verify_dependencies "$dir" "$name"; then
     warn "$name dependency validation failed; clearing the package cache and reinstalling from a clean tree..."
     _bun pm cache rm >/dev/null 2>&1 || true
@@ -880,15 +903,14 @@ install_deps() {
       err "$name clean reinstall failed (exit $install_status)"
       return $install_status
     fi
+    if [[ "$name" == "frontend" ]]; then
+      repair_termux_frontend_native_deps "$dir"
+    fi
     if ! verify_dependencies "$dir" "$name"; then
       err "$name dependencies are still unreadable after a clean reinstall"
       return 1
     fi
     ok "$name dependency tree repaired"
-  fi
-
-  if [[ "$name" == "frontend" ]]; then
-    repair_termux_frontend_native_deps "$dir"
   fi
 
   # Stamp success so next launch knows this tree is complete.
@@ -988,6 +1010,8 @@ start_backend() {
       warn "Visual runner failed — falling back to plain mode..."
       USE_RUNNER=false
     fi
+  else
+    USE_RUNNER=false
   fi
 
   if [[ "$USE_RUNNER" != true ]]; then

@@ -1,4 +1,5 @@
-import { upgradeWebSocket } from "hono/bun";
+import { uuidv4 } from "../utils/uuid";
+import { upgradeWebSocket } from "@hono/bun";
 import { Buffer } from "node:buffer";
 import { eventBus } from "./bus";
 import { EventType } from "./events";
@@ -8,6 +9,7 @@ import { isConnectionFromExplicitTrustedProxy } from "../utils/client-ip";
 import { consumeDesktopNotificationTicket, consumeTicket } from "./tickets";
 import { getWorkerHost } from "../spindle/lifecycle";
 import { readFrontendSessionId, registerFrontendSession, frontendPresenceKey } from '../spindle/frontend-session';
+import { submitPresentationResult } from "../spindle/presentation-requests";
 import * as managerSvc from "../spindle/manager.service";
 import { getFirstUserId } from "../auth/seed";
 import { validateRoomCredential } from "../services/room-auth";
@@ -143,7 +145,7 @@ export const wsHandler = upgradeWebSocket((c) => {
             .query('SELECT id, role FROM "user" WHERE id = ?')
             .get(ticketUserId) as { id: string; role: string } | null;
           userRole = row?.role || "user";
-          sessionId = `ticket-${crypto.randomUUID()}`;
+          sessionId = `ticket-${uuidv4()}`;
         } else {
           // Auth path 2: cookie-based session (original path)
           const request = approvedAuthRequest(c.req.raw, isConnectionFromExplicitTrustedProxy(c));
@@ -230,10 +232,19 @@ export const wsHandler = upgradeWebSocket((c) => {
           console.warn("[WS] Could not extract raw Bun WebSocket — events will not reach this client");
         }
 
+        // A newly opened frontend missed registrations from already-running workers.
+        // Match live command broadcasts: personal commands belong only to their owner.
+        const extensions = await managerSvc.listForUser(userId!, userRole);
+        if (ws.raw?.readyState !== 1) return;
+        const extensionCommands = extensions.flatMap(extension => {
+          if (!extension.enabled || (extension.metadata?.install_scope === 'user' && extension.metadata.installed_by_user_id !== userId)) return [];
+          const commands = getWorkerHost(extension.id)?.getRegisteredCommands() ?? [];
+          return commands.length ? [{ extensionId: extension.id, extensionName: extension.name, commands }] : [];
+        });
         ws.send(
           JSON.stringify({
             event: EventType.CONNECTED,
-            payload: { message: "Connected to Lumiverse event bus", userId, role: userRole },
+            payload: { message: "Connected to Lumiverse event bus", userId, role: userRole, extensionCommands },
             timestamp: Date.now(),
           })
         );
@@ -388,42 +399,38 @@ export const wsHandler = upgradeWebSocket((c) => {
 
         if (data.type === "SPINDLE_TEXT_EDITOR_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_TEXT_EDITOR_RESULT, {
-              requestId: data.requestId,
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_TEXT_EDITOR_RESULT, data.requestId, {
               text: data.text,
-              cancelled: !!data.cancelled,
-            }, userId);
+              cancelled: data.cancelled !== false,
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_CONFIRM_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_CONFIRM_RESULT, {
-              requestId: data.requestId,
-              confirmed: !!data.confirmed,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_CONFIRM_RESULT, data.requestId, {
+              confirmed: data.confirmed === true,
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_MODAL_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_MODAL_RESULT, {
-              requestId: data.requestId,
-              dismissedBy: data.dismissedBy,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_MODAL_RESULT, data.requestId, {
+              dismissedBy: data.dismissedBy === "cleanup" ? "cleanup" : "user",
+            });
           }
           return;
         }
 
         if (data.type === "SPINDLE_INPUT_PROMPT_RESULT") {
           if (userId && data.requestId) {
-            eventBus.emit(EventType.SPINDLE_INPUT_PROMPT_RESULT, {
-              requestId: data.requestId,
-              value: data.value ?? null,
-              cancelled: !!data.cancelled,
-            }, userId);
+            submitPresentationResult(userId, frontendSessionId, EventType.SPINDLE_INPUT_PROMPT_RESULT, data.requestId, {
+              value: typeof data.value === "string" ? data.value : null,
+              cancelled: data.cancelled !== false,
+            });
           }
           return;
         }
@@ -526,7 +533,7 @@ export const wsHandler = upgradeWebSocket((c) => {
           const host = getWorkerHost(extensionId);
           if (!host) return;
 
-          host.invokeCommand(commandId, data.context ?? {}, userId);
+          host.invokeCommand(commandId, data.context ?? {}, userId, frontendSessionId);
         }
       } catch (err) {
         // Malformed JSON is the common case — drop those silently. Any other

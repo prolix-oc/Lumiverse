@@ -7,6 +7,7 @@
 // references resolve cleanly under "INSERT OR IGNORE" merge semantics.
 
 import { existsSync } from "node:fs";
+import { THUMBNAIL_VERSION } from "../../shared/image-animation";
 
 export type OwnershipKind =
   | "user"           // row.user_id = importerId
@@ -95,7 +96,7 @@ export const TABLE_REGISTRY: readonly TableSpec[] = [
           if (!row.id) return [];
           return ["sm", "lg"]
             .flatMap((tier) => ["webp", "avif"].map(
-              (codec) => `${dataDir}/images/${row.id}_thumb_${tier}_v2.${codec}`,
+              (codec) => `${dataDir}/images/${row.id}_thumb_${tier}_v${THUMBNAIL_VERSION}.${codec}`,
             ))
             .filter(existsSync);
         },
@@ -239,6 +240,7 @@ export const TABLE_REGISTRY: readonly TableSpec[] = [
   { table: "weaver_interview_turns", ownership: "user" },
   { table: "weaver_bible", ownership: "user" },
   { table: "weaver_fields", ownership: "user" },
+  { table: "weaver_people", ownership: "user" },
   { table: "weaver_taste", ownership: "user" },
 
   // 17) Extensions (only user-installed)
@@ -368,6 +370,7 @@ export const IMPORT_ORDER: readonly string[] = [
   "weaver_interview_turns",
   "weaver_bible",
   "weaver_fields",
+  "weaver_people",
   "weaver_taste",
 
   // Phase 14: extensions (user-installed)
@@ -376,6 +379,8 @@ export const IMPORT_ORDER: readonly string[] = [
 
 /** Tables explicitly EXCLUDED from export/import. */
 export const EXCLUDED_TABLES = new Set<string>([
+  // Audio restore needs an archive format for the accompanying files.
+  "audio_files",
   // Local import receipts; retained CL sources have their own download/delete API.
   "cl_migration_jobs",
   "cl_migration_items",
@@ -398,9 +403,11 @@ export const EXCLUDED_TABLES = new Set<string>([
   "illarin_instance",
   "illarin_delivery_receipt",
   "extension_grants",
+  "extension_permission_denials",
   // Runtime caches — regenerated on demand
   "query_vector_cache",
   "embedding_cache",
+  "world_book_vector_retries",
   // FTS shadow tables (auto-maintained by triggers)
   "characters_fts",
   "characters_fts_data",
@@ -424,9 +431,9 @@ export const SECRET_SETTING_KEY_PATTERNS: readonly RegExp[] = [
   /^embedding_api_key_/,
   /^pollinations_app_key$/,
   // Web-search provider credentials live in the encrypted `secrets` table.
-  // Keep legacy SearXNG and the provider-specific Exa/Tavily names out of
+  // Keep legacy SearXNG and the provider-specific hosted API names out of
   // settings exports/imports in case an older client ever wrote one there.
-  /^web_search_(?:exa_|tavily_)?api_key$/,
+  /^web_search_(?:exa_|tavily_|deepseek_)?api_key$/,
 ];
 
 /** LanceDB tables that participate in optional vector export. */

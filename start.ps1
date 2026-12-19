@@ -48,7 +48,7 @@
     Upgrade Bun to the latest canary build before continuing
 
 .NOTES
-    Bun versions older than 1.4.4 are automatically upgraded to latest stable.
+    Bun versions older than 1.5.0 are automatically upgraded to latest stable.
 #>
 
 param(
@@ -81,7 +81,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$MinimumBunVersion = [version]"1.4.4"
+$MinimumBunVersion = [version]"1.5.0"
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -162,6 +162,7 @@ function Find-Bun {
             return $true
         }
     }
+    if (-not $UpgradeBun -and -not $UpgradeBunCanary) { return (Use-LumiverseBunRuntime) }
     return $false
 }
 
@@ -222,11 +223,16 @@ function Invoke-BunUpgrade {
     # Bun writes normal upgrade progress there, so temporarily allow those
     # records through and decide success from the native process exit code.
     $previousErrorActionPreference = $ErrorActionPreference
+    $previousModulePath = $env:PSModulePath
     try {
         $ErrorActionPreference = "Continue"
+        # Older Bun versions launch Windows PowerShell 5.1 to unzip the update.
+        # Let that child build its own module path so it loads its own Archive module.
+        $env:PSModulePath = $null
         & bun upgrade "--$Channel" 2>&1 | ForEach-Object { Write-Host $_ }
         $exitCode = $LASTEXITCODE
     } finally {
+        $env:PSModulePath = $previousModulePath
         $ErrorActionPreference = $previousErrorActionPreference
     }
 
@@ -267,39 +273,53 @@ function Update-BunChannel {
 }
 
 function Get-BunSemanticVersion {
+    param([string]$Executable = "bun")
     try {
-        $raw = (& bun --version | Select-Object -First 1).Trim()
+        $raw = (& $Executable --version | Select-Object -First 1).Trim()
+        if ($LASTEXITCODE -ne 0) { return $null }
         return [version](($raw -split '-', 2)[0])
     } catch {
         return $null
     }
 }
 
-function Install-LumiverseBunRuntime {
+function Get-LumiverseBunRuntimeRoot {
     $runtimeBase = if ($env:LOCALAPPDATA) {
         Join-Path $env:LOCALAPPDATA "Lumiverse\runtimes"
+    } elseif ($env:USERPROFILE) {
+        Join-Path $env:USERPROFILE "AppData\Local\Lumiverse\runtimes"
     } else {
         Join-Path $BackendDir "data\.bun-runtime"
     }
-    $runtimeRoot = Join-Path $runtimeBase "bun-$MinimumBunVersion"
-    $installer = Join-Path $BackendDir "scripts\install-bun-runtime.ps1"
+    return Join-Path $runtimeBase "bun-$MinimumBunVersion"
+}
 
-    & $installer -InstallRoot $runtimeRoot -MinimumVersion $MinimumBunVersion
-    $runtime = Join-Path (Join-Path $runtimeRoot "bin") "bun.exe"
-    if (-not (Test-Path $runtime -PathType Leaf)) {
-        throw "The fallback Bun runtime was not installed at $runtime"
-    }
+function Use-LumiverseBunRuntime {
+    $runtime = Join-Path (Get-LumiverseBunRuntimeRoot) "bin\bun.exe"
+    if (-not (Test-Path $runtime -PathType Leaf)) { return $false }
+    $version = Get-BunSemanticVersion $runtime
+    if (-not $version -or $version -lt $MinimumBunVersion) { return $false }
 
     # Force every later bare `bun` invocation in this launcher to use the
     # validated side-by-side executable rather than an older PATH/npm shim.
     $env:LUMIVERSE_BUN_EXECUTABLE = $runtime
     $env:PATH = "$(Split-Path $runtime);$env:PATH"
     Set-Alias -Name bun -Value $runtime -Scope Script -Force
+    return $true
+}
+
+function Install-LumiverseBunRuntime {
+    $installer = Join-Path $BackendDir "scripts\install-bun-runtime.ps1"
+    & $installer -InstallRoot (Get-LumiverseBunRuntimeRoot) -MinimumVersion $MinimumBunVersion
+    if (-not (Use-LumiverseBunRuntime)) {
+        throw "The fallback Bun runtime did not provide Bun $MinimumBunVersion or newer"
+    }
 }
 
 function Ensure-MinimumBunVersion {
     $current = Get-BunSemanticVersion
     if ($current -and $current -ge $MinimumBunVersion) { return }
+    if (-not $UpgradeBun -and -not $UpgradeBunCanary -and (Use-LumiverseBunRuntime)) { return }
 
     $display = if ($current) { $current.ToString() } else { "unknown" }
     Write-Warn "Bun $display is below Lumiverse's minimum $MinimumBunVersion."
@@ -460,11 +480,11 @@ function Test-DependencyLoad {
 
     if ($Name -eq "backend") {
         $probeScript = "await import('better-auth'); await import('@better-auth/oauth-provider'); await import('./src/services/databank/web-page-parser.ts'); await import('./src/utils/remote-image-page.ts')"
+        $probeArgs = @("-e", $probeScript)
     } elseif ($Name -eq "frontend") {
-        # Exercise the browser-facing import that reaches Better Auth's
-        # transitive core files. A package.json-only check misses partial
-        # package extraction such as a missing dist/context/global.mjs.
-        $probeScript = "await import('@better-auth/oauth-provider/client')"
+        # Share the runner's complete auth/build probe so missing Workbox/AJV
+        # files trigger a clean reinstall here too, before the Vite build.
+        $probeArgs = @("--no-env-file", "--no-install", (Join-Path $BackendDir "scripts\frontend-dependency-probe.mjs"), "all")
     } else {
         return [pscustomobject]@{ Success = $true; Output = "" }
     }
@@ -475,7 +495,7 @@ function Test-DependencyLoad {
         # PowerShell 5 promotes redirected native stderr to error records. Keep
         # collecting it for the diagnostic, but judge success by the exit code.
         $ErrorActionPreference = "Continue"
-        $output = (& bun -e $probeScript 2>&1 | Out-String).Trim()
+        $output = (& bun @probeArgs 2>&1 | Out-String).Trim()
         $exitCode = $LASTEXITCODE
     } finally {
         Pop-Location
@@ -532,7 +552,13 @@ function Build-Frontend {
 
     Write-Info "Building frontend..."
     Push-Location $FrontendPath
-    try { & bun run build } finally { Pop-Location }
+    try {
+        & bun run build
+        $exitCode = $LASTEXITCODE
+    } finally { Pop-Location }
+    if ($exitCode -ne 0) {
+        throw "Frontend build failed with exit code $exitCode"
+    }
 
     $distDir = Join-Path $FrontendPath "dist"
     Write-Ok "Frontend built -> $distDir"

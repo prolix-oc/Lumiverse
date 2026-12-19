@@ -4,14 +4,14 @@ import { useTranslation } from 'react-i18next'
 import { messagesApi } from '@/api/chats'
 import { ModalShell } from '@/components/shared/ModalShell'
 import type { Message } from '@/types/api'
-import type { ChatFindNavigationTarget } from './ChatFindBar'
+import type { MessageJumpTarget } from './MessageList'
 import styles from './MessageNavigator.module.css'
 
 interface MessageNavigatorProps {
   chatId: string
   open: boolean
   onClose: () => void
-  onNavigate: (target: ChatFindNavigationTarget) => void
+  onNavigate: (target: MessageJumpTarget) => void
 }
 
 const PAGE_SIZE = 40
@@ -96,8 +96,6 @@ export default function MessageNavigator({ chatId, open, onClose, onNavigate }: 
                   onNavigate({
                     id: message.id,
                     index_in_chat: message.index_in_chat,
-                    offset: offset + index,
-                    messageTotal: total,
                     requestId: Date.now(),
                   })
                   onClose()

@@ -200,14 +200,38 @@ test("upgrading an unnumbered installation archives its regexes even when the la
   expect(scripts.find((s) => s.find_regex === "release-1")?.metadata._lumiverse_illarin_preset.versionNumber).toBeUndefined();
 });
 
-test("updates preserve user sampler settings and remain scoped to the receiving user", async () => {
-  artifact = raw(1);
+test("deliveries preserve user settings and use definition defaults for unset variables", async () => {
+  const releaseWithVariables = (release: number) => {
+    const preset = raw(release);
+    return {
+      ...preset,
+      blocks: [{
+        ...preset.blocks[0],
+        variables: [
+          { id: "switch", name: "toggle", label: "Toggle", type: "switch", defaultValue: 1 },
+          { id: "text", name: "text", label: "Text", type: "text", defaultValue: `Default ${release}` },
+        ],
+      }],
+      promptVariables: { "block-1": { toggle: 1, text: "Publisher selection" } },
+    };
+  };
+  artifact = releaseWithVariables(1);
   await installIllarinDelivery(USER_ID, delivery(1));
   await installIllarinDelivery(TENANT_USER_ID, delivery(1));
   const first = current().preset;
-  updatePreset(USER_ID, first.id, { parameters: { samplerOverrides: { temperature: 0.75 }, customBody: { user: true } } });
-  artifact = { ...raw(2), samplerOverrides: { temperature: 1.5 }, customBody: { publisher: true } };
+  expect(first.metadata.promptVariables).toEqual({});
+  updatePreset(USER_ID, first.id, {
+    parameters: { samplerOverrides: { temperature: 0.75 }, customBody: { user: true } },
+    metadata: { ...first.metadata, promptVariables: { "block-1": { toggle: 0 } } },
+  });
+  artifact = { ...releaseWithVariables(2), samplerOverrides: { temperature: 1.5 }, customBody: { publisher: true } };
   await installIllarinDelivery(USER_ID, delivery(2));
-  expect(current().preset.parameters).toEqual({ samplerOverrides: { temperature: 0.75 }, customBody: { user: true } });
-  expect(findPresetByIllarinAssetId(TENANT_USER_ID, "work-1")?.metadata._lumiverse_illarin_version_number).toBe(1);
+  const { preset } = current();
+  expect(preset.parameters).toEqual({ samplerOverrides: { temperature: 0.75 }, customBody: { user: true } });
+  expect(preset.metadata.promptVariables).toEqual({ "block-1": { toggle: 0 } });
+  expect(preset.prompt_order[0].variables[1].defaultValue).toBe("Default 2");
+  expect(findPresetByIllarinAssetId(TENANT_USER_ID, "work-1")?.metadata).toMatchObject({
+    _lumiverse_illarin_version_number: 1,
+    promptVariables: {},
+  });
 });

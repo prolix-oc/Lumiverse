@@ -1,9 +1,8 @@
 import type { StateCreator } from 'zustand'
 import type { CouncilPersistenceTarget, CouncilSlice } from '@/types/store'
-import type { CouncilMember, CouncilSettings, CouncilToolsSettings, CouncilToolDefinition, ExtensionInfo, ToolRegistration } from 'lumiverse-spindle-types'
+import type { CouncilMember, CouncilSettings, CouncilToolsSettings } from 'lumiverse-spindle-types'
 import { COUNCIL_SETTINGS_DEFAULTS, COUNCIL_TOOLS_DEFAULTS } from 'lumiverse-spindle-types'
 import { councilApi } from '@/api/council'
-import { spindleApi } from '@/api/spindle'
 import { generateUUID } from '@/lib/uuid'
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -39,40 +38,6 @@ async function persistCouncilSettings(settings: CouncilSettings, target: Council
     default:
       await councilApi.putSettings(settings)
   }
-}
-
-/** Merge rules shared between network refresh (`loadAvailableTools`) and
- *  bootstrap hydration (`hydrateCouncilTools`). Spindle extension tools are
- *  converted to CouncilToolDefinition shape first; built-in / DLC tools
- *  from the backend overwrite them on name collision. */
-function mergeCouncilAndSpindleTools(
-  councilTools: CouncilToolDefinition[],
-  spindleTools: ToolRegistration[],
-  extensions: Array<{ id: string; name: string }>,
-): CouncilToolDefinition[] {
-  const extNameMap = new Map<string, string>()
-  for (const ext of extensions) extNameMap.set(ext.id, ext.name)
-
-  // Use qualified name (extension_id:name) as key to match the council API format.
-  const merged = new Map<string, CouncilToolDefinition>()
-  for (const reg of spindleTools) {
-    const qualifiedName = `${reg.extension_id}:${reg.name}`
-    merged.set(qualifiedName, {
-      name: qualifiedName,
-      displayName: reg.display_name,
-      description: reg.description,
-      category: 'extension',
-      prompt: reg.description,
-      inputSchema: reg.parameters,
-      storeInDeliberation: true,
-      extensionName: extNameMap.get(reg.extension_id) || reg.extension_id,
-    })
-  }
-  // Council tools (built-in + DLC) overwrite extension tools on name collision
-  for (const tool of councilTools) {
-    merged.set(tool.name, tool)
-  }
-  return Array.from(merged.values())
 }
 
 function debouncedSave(settings: CouncilSettings, target: CouncilPersistenceTarget) {
@@ -150,29 +115,12 @@ export const createCouncilSlice: StateCreator<CouncilSlice> = (set, get) => ({
 
   loadAvailableTools: async (shouldApply = () => true) => {
     try {
-      // Fetch council tools (built-in + DLC + any extension tools the backend already merged)
-      // AND spindle extension tools separately, then merge so extension tools always appear.
-      // Also fetch extension list to resolve display names for grouping.
-      const [councilTools, spindleTools, extensionList] = await Promise.all([
-        councilApi.getTools(),
-        spindleApi.getTools().catch(() => []),
-        spindleApi.list().catch(() => ({ extensions: [], isPrivileged: false })),
-      ])
+      const tools = await councilApi.getTools()
       if (!shouldApply()) return
-
-      const merged = mergeCouncilAndSpindleTools(councilTools, spindleTools, extensionList.extensions)
-      set({ availableCouncilTools: merged })
+      set({ availableCouncilTools: tools })
     } catch (err) {
       console.error('[council] Failed to load tools:', err)
     }
-  },
-
-  /** Apply council tools from an external source (e.g. the bootstrap payload).
-   *  Uses the same merge rules as `loadAvailableTools` but skips the three
-   *  network round trips — callers supply the already-fetched data. */
-  hydrateCouncilTools: (councilTools, spindleTools, extensions) => {
-    const merged = mergeCouncilAndSpindleTools(councilTools, spindleTools, extensions)
-    set({ availableCouncilTools: merged })
   },
 
   addCouncilMember: (member: CouncilMember) => {

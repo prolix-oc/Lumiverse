@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify'
 import type { SpindleDOMHelper } from 'lumiverse-spindle-types'
-import { createSandboxFrame } from './sandbox-frame'
+import { createSandboxFrame, type SandboxCorsProxy } from './sandbox-frame'
 import {
   computeRelativePath,
   generateInjectionId,
@@ -37,7 +37,7 @@ export type SpindleDOMHelperWithScopedStyles = SpindleDOMHelper & {
 export function createDOMHelper(
   extensionId: string,
   manifestIdentifier: string,
-  corsProxy?: (url: string, options?: any) => Promise<any>,
+  corsProxy?: SandboxCorsProxy,
   canEval?: () => boolean,
   assertActive: () => void = () => {},
   generation?: number,
@@ -46,6 +46,15 @@ export function createDOMHelper(
   const trackedRootUnregisters = new Map<Element, () => void>()
   const trackedDisposers: (() => void)[] = []
   const trackedStyles: (() => void)[] = []
+
+  const releaseElement = (element: Element): void => {
+    trackedRootUnregisters.get(element)?.()
+    trackedRootUnregisters.delete(element)
+    trackedElements.delete(element)
+    // An extension may still hold the wrapper. Sever its parent link so
+    // that reference cannot retain the entire old message/chat tree.
+    element.remove()
+  }
 
   return {
     inject(target: string | Element, html: string, position?: InsertPosition): Element {
@@ -112,6 +121,7 @@ export function createDOMHelper(
               position: resolvedPosition,
               outer: isOuterMessageRoot(messageId, messageRoot),
               element: wrapper,
+              dispose: () => releaseElement(wrapper),
             })
           }
         }
@@ -121,12 +131,9 @@ export function createDOMHelper(
     },
 
     uninject(element: Element): void {
-      const unregisterRoot = trackedRootUnregisters.get(element)
-      unregisterRoot?.()
-      trackedRootUnregisters.delete(element)
+      if (!trackedElements.has(element)) return
       unregisterByElement(element)
-      trackedElements.delete(element)
-      element.remove()
+      releaseElement(element)
     },
 
     addStyle(css: string, options?: ScopedStyleOptions): () => void {

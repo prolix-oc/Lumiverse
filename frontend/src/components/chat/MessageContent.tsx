@@ -5,6 +5,7 @@ import { marked } from 'marked'
 import { highlightCode } from '@/lib/codeHighlight'
 import { ISLAND_BLANK_LINE_RE, processMarkdownInHtmlIsland } from './htmlIslandMarkdown'
 import { resolveGalleryImageId, resolveGalleryImageSourcesInHtml } from '@/lib/galleryImageReference'
+import { replaceHtmlImageSources } from '@/lib/htmlImageSources'
 import { parseOOC } from '@/lib/oocParser'
 import { createEmphasisAwareRenderer } from '@/lib/markedEmphasisRenderer'
 import { createStrictTildeTokenizer } from '@/lib/markedTokenizer'
@@ -14,6 +15,7 @@ import { normalizeLegacyFontTags } from '@/lib/legacyFontTags'
 import { resolveDisplayMacros } from '@/lib/resolveDisplayMacros'
 import { copyTextToClipboard } from '@/lib/clipboard'
 import { sanitizeHtmlIsland, sanitizeRichHtml } from '@/lib/richHtmlSanitizer'
+import { createMessageHtmlTree, reconcileMessageHtml } from '@/lib/reconcileMessageHtml'
 import {
   dispatchCollapsibleToggleLayoutEvent,
   findDetailsToggleLayoutTarget,
@@ -29,6 +31,7 @@ import {
   dispatchMessageContentLayout,
   MESSAGE_CONTENT_LAYOUT_EVENT,
 } from '@/lib/message-content-layout'
+import { chatImagePresentationStyle, DEFAULT_CHAT_IMAGE_TARGETS } from '@/lib/chatImagePresentation'
 import { useStore } from '@/store'
 import i18n from '@/i18n'
 import { useDisplayRegexState } from '@/hooks/useDisplayRegex'
@@ -47,6 +50,7 @@ import {
   type ResolvedRegexActionPayload,
 } from '@/lib/regex/actionBus'
 import { attachRegexActionLongPress } from '@/lib/regex/actionLongPress'
+import { regexActionSignature } from '../../../../src/utils/regex-action-signature'
 import { toast } from '@/lib/toast'
 import { OOCBlock as OOCBlockComponent, OOCIrcChatRoom } from './ooc'
 import type { IrcEntry } from './ooc'
@@ -56,11 +60,14 @@ import styles from './MessageContent.module.css'
 import clsx from 'clsx'
 
 interface MessageContentProps {
+  presetContext?: import('@/types/regex').MessagePresetContext
   content: string
   isUser: boolean
   userName: string
   isStreaming?: boolean
   messageId?: string
+  swipeIndex?: number
+  tagDisplaySwipeIndex?: number
   chatId?: string
   depth?: number
   characterNameOverride?: string
@@ -146,18 +153,27 @@ function normalizeQuotesInHTML(html: string): string {
 }
 
 const BLOCK_CLOSE_RE = /^<\/(p|div|li|blockquote|h[1-6]|pre|table|tr|td|th)\b/i
-const SKIP_OPEN_RE = /^<(pre|code)\b/i
-const SKIP_CLOSE_RE = /^<\/(pre|code)\b/i
+const SKIP_OPEN_RE = /^<(pre|code|style)\b/i
+const SKIP_CLOSE_RE = /^<\/(pre|code|style)\b/i
+const FEET_INCHES_QUOTE_RE = /(?<=\d(?:'|&#(?:0*39|x0*27);|&apos;)\d+)/iy
 
 function isFeetInchesQuote(text: string, quoteIndex: number): boolean {
-  const beforeQuote = text.slice(0, quoteIndex)
-    .replace(/&#(?:0*39|x0*27);|&apos;/gi, "'")
-
-  return /\d'\d+$/.test(beforeQuote)
+  FEET_INCHES_QUOTE_RE.lastIndex = quoteIndex
+  return FEET_INCHES_QUOTE_RE.test(text)
 }
 
-function colorizeDialogue(html: string): string {
-  const parts = html.split(/(<[^>]*>)/)
+export function colorizeDialogue(html: string): string {
+  const parts: string[] = []
+  let position = 0
+  while (position < html.length) {
+    const start = html.indexOf('<', position)
+    if (start === -1) break
+    const end = html.indexOf('>', start + 1)
+    if (end === -1) break
+    parts.push(html.slice(position, start), html.slice(start, end + 1))
+    position = end + 1
+  }
+  parts.push(html.slice(position))
   let result = ''
   let inQuote = false
   let skipDepth = 0
@@ -220,8 +236,17 @@ function colorizeDialogue(html: string): string {
   return result
 }
 
-function addLazyLoadingToImages(html: string): string {
-  return html.replace(/<img\b(?![^>]*\bloading=)/gi, '<img loading="lazy"')
+export function addLazyLoadingToImages(html: string): string {
+  return html.replace(/<img\b(?:(?![^>]*\bloading=)[^>]*|(?=[^>]*<img\b)[^>]*)/gi, (tag) => {
+    if (!tag.includes('<', 1)) {
+      return '<img loading="lazy"' + tag.slice(4)
+    }
+    let lastLoading = -1
+    for (const attribute of tag.matchAll(/\bloading=/gi)) lastLoading = attribute.index
+    return tag.replace(/<img\b/gi, (match, offset: number) => (
+      offset < lastLoading ? match : '<img loading="lazy"'
+    ))
+  })
 }
 
 interface MarkdownFence {
@@ -368,6 +393,60 @@ const INLINE_HTML_CARD_TAGS = new Set([
   'nav',
   'section',
 ])
+const PROSE_WRAPPER_HTML_TAGS: Record<string, true> = {
+  b: true,
+  blockquote: true,
+  em: true,
+  font: true,
+  h1: true,
+  h2: true,
+  h3: true,
+  h4: true,
+  h5: true,
+  h6: true,
+  i: true,
+  li: true,
+  p: true,
+  q: true,
+  s: true,
+  strong: true,
+  u: true,
+}
+const ALWAYS_INLINE_STYLED_HTML_TAGS: Record<string, true> = {
+  abbr: true,
+  button: true,
+  cite: true,
+  code: true,
+  dfn: true,
+  kbd: true,
+  label: true,
+  mark: true,
+  samp: true,
+  small: true,
+  sub: true,
+  sup: true,
+  time: true,
+  var: true,
+}
+const INLINE_PHRASING_HTML_TAGS: Record<string, true> = {
+  ...ALWAYS_INLINE_STYLED_HTML_TAGS,
+  a: true,
+  b: true,
+  bdi: true,
+  bdo: true,
+  data: true,
+  del: true,
+  em: true,
+  font: true,
+  i: true,
+  ins: true,
+  output: true,
+  ruby: true,
+  s: true,
+  span: true,
+  strong: true,
+  u: true,
+}
 const VOID_HTML_TAGS = new Set([
   'area',
   'base',
@@ -384,6 +463,16 @@ const VOID_HTML_TAGS = new Set([
   'track',
   'wbr',
 ])
+
+// Kept separate from island prose styles so .not-prose still reserves image space.
+// Match the zero-specificity rule in MessageContent.module.css.
+const ISLAND_IMAGE_RESERVATION_CSS = `
+  :where(img[data-lumiverse-embedded-image-size]) {
+    contain: size;
+    contain-intrinsic-size: var(--lumiverse-embedded-image-width) var(--lumiverse-embedded-image-height);
+    aspect-ratio: auto var(--lumiverse-embedded-image-ratio);
+  }
+`
 
 const ISLAND_BASE_CSS = `
   :host {
@@ -749,8 +838,27 @@ function escapeRegexLiteral(value: string): string {
 }
 
 interface HtmlElementMatch {
+  tag: string
   noIsland: boolean
   end: number
+}
+
+interface HtmlIslandCandidate {
+  kind: 'island' | 'inline'
+  end: number
+}
+
+function hasInlineProseContext(raw: string, start: number, end: number): boolean {
+  const lineStart = Math.max(raw.lastIndexOf('\n', start - 1), raw.lastIndexOf('\r', start - 1)) + 1
+  let lineEnd = raw.indexOf('\n', end)
+  const cr = raw.indexOf('\r', end)
+  if (lineEnd < 0 || (cr >= 0 && cr < lineEnd)) lineEnd = cr
+  if (lineEnd < 0) lineEnd = raw.length
+
+  const beforeText = raw.slice(lineStart, start).replace(/<[^>]*>/g, '').trim()
+  if (beforeText.length > 0) return true
+  const afterText = raw.slice(end, lineEnd).replace(/<[^>]*>/g, '').trim()
+  return afterText.length > 0
 }
 
 function lowerBound(positions: readonly number[], start: number): number {
@@ -861,16 +969,16 @@ function parseHtmlElementAt(raw: string, start: number, index?: HtmlIslandIndex,
 
   if (tag === 'style') {
     const end = findStyleBlockEnd(raw, start, index, work)
-    return end == null ? null : { noIsland, end }
+    return end == null ? null : { tag, noIsland, end }
   }
 
   if (VOID_HTML_TAGS.has(tag) || (index ? index.selfClosingEnds.has(openingEnd) : /\/\s*>$/.test(openingTag))) {
     if (work && !index) work.characters += openingEnd - start
-    return { noIsland, end: openingEnd }
+    return { tag, noIsland, end: openingEnd }
   }
   if (index) {
     const end = index.elementEnd(tag, start)
-    return end == null ? null : { noIsland, end }
+    return end == null ? null : { tag, noIsland, end }
   }
 
   const tagRe = new RegExp(`</?${escapeRegexLiteral(tag)}(?=[\\s>/])`, 'gi')
@@ -891,7 +999,7 @@ function parseHtmlElementAt(raw: string, start: number, index?: HtmlIslandIndex,
 
     if (depth <= 0) {
       if (work) work.characters += tokenEnd - start
-      return { noIsland, end: tokenEnd }
+      return { tag, noIsland, end: tokenEnd }
     }
   }
 
@@ -958,21 +1066,32 @@ function getFenceRangeContaining(ranges: Array<[number, number]>, pos: number, s
   return -1
 }
 
-function getIslandEndAt(raw: string, start: number, isStreaming: boolean, index?: HtmlIslandIndex, work?: { characters: number }): number | null {
+function getIslandCandidateAt(raw: string, start: number, isStreaming: boolean, index?: HtmlIslandIndex, work?: { characters: number }): HtmlIslandCandidate | null {
   const styleEnd = findStyleBlockEnd(raw, start, index, work)
   if (styleEnd != null) {
-    return extendThroughAdjacentHtmlSiblings(raw, styleEnd, index)
+    return { kind: 'island', end: extendThroughAdjacentHtmlSiblings(raw, styleEnd, index) }
   }
 
   if (isStreaming && /^<style(?=[\s>])/i.test(raw.slice(start))) return null
 
   const element = parseHtmlElementAt(raw, start, index, work)
-  if (!element || element.noIsland) return null
+  if (!element) return null
 
-  if (index ? index.hasStyle(start, element.end) : /<style[\s>]/i.test(raw.slice(start, element.end))) {
-    return element.end
+  const hasInnerStyle = index ? index.hasStyle(start, element.end) : /<style[\s>]/i.test(raw.slice(start, element.end))
+  if (element.noIsland) {
+    return hasInnerStyle ? { kind: 'inline', end: element.end } : null
   }
 
+  if (hasInnerStyle) {
+    if (PROSE_WRAPPER_HTML_TAGS[element.tag]) return null
+    if (
+      ALWAYS_INLINE_STYLED_HTML_TAGS[element.tag]
+      || (INLINE_PHRASING_HTML_TAGS[element.tag] && hasInlineProseContext(raw, start, element.end))
+    ) {
+      return { kind: 'inline', end: element.end }
+    }
+    return { kind: 'island', end: element.end }
+  }
   const trail: number[] = []
   let peekStart = element.end
   while (true) {
@@ -990,8 +1109,7 @@ function getIslandEndAt(raw: string, start: number, isStreaming: boolean, index?
   }
   for (const start of trail) index!.closingTrails.set(start, peekStart)
   const trailingStyleEnd = findStyleBlockEnd(raw, peekStart, index)
-  if (trailingStyleEnd != null) return extendThroughAdjacentHtmlSiblings(raw, trailingStyleEnd, index)
-
+  if (trailingStyleEnd != null) return { kind: 'island', end: extendThroughAdjacentHtmlSiblings(raw, trailingStyleEnd, index) }
   return null
 }
 
@@ -1090,12 +1208,17 @@ export function extractHtmlIslands(
 
     content += raw.slice(pos, nextTag)
 
-    const islandEnd = getIslandEndAt(raw, nextTag, isStreaming, index, work)
-    if (islandEnd != null && islandEnd > nextTag) {
-      const idx = islands.length
-      islands.push(raw.slice(nextTag, islandEnd))
-      content += `<!--${HTML_ISLAND_TOKEN}_${idx}-->`
-      pos = islandEnd
+    const candidate = getIslandCandidateAt(raw, nextTag, isStreaming, index, work)
+    if (candidate != null && candidate.end > nextTag) {
+      if (candidate.kind === 'inline') {
+        content += raw.slice(nextTag, candidate.end)
+        pos = candidate.end
+      } else {
+        const idx = islands.length
+        islands.push(raw.slice(nextTag, candidate.end))
+        content += `<!--${HTML_ISLAND_TOKEN}_${idx}-->`
+        pos = candidate.end
+      }
     } else {
       if (lastStyle === undefined) {
         for (const match of raw.matchAll(/<style[\s>]/gi)) lastStyle = match.index
@@ -1177,11 +1300,12 @@ function extractTrustedYouTubeEmbed(iframeHtml: string): TrustedYouTubeEmbed | n
   return { src, title }
 }
 
-function extractTrustedYouTubeEmbeds(raw: string): { content: string; embeds: TrustedYouTubeEmbed[] } {
+export function extractTrustedYouTubeEmbeds(raw: string): { content: string; embeds: TrustedYouTubeEmbed[] } {
   if (!/<iframe\b/i.test(raw)) return { content: raw, embeds: [] }
 
   const embeds: TrustedYouTubeEmbed[] = []
-  const content = raw.replace(/<iframe\b[\s\S]*?<\/iframe\s*>/gi, (match) => {
+  const content = raw.replace(/<iframe\b[\s\S]*?(<\/iframe\s*>|$)/gi, (match, close: string) => {
+    if (!close) return match
     const embed = extractTrustedYouTubeEmbed(match)
     if (!embed) return match
     const idx = embeds.length
@@ -1196,9 +1320,9 @@ function extractTrustedYouTubeEmbeds(raw: string): { content: string; embeds: Tr
 // sanitize pipeline emit a structure where the in-progress block briefly takes
 // up real vertical space. Pre-closing any unbalanced tags keeps the rendered
 // tree stable and avoids a visible height spike followed by a snap back.
-const STREAMING_DETAILS_TAG_RE = /<\/?(details|summary)\b[^>]*>/gi
+const STREAMING_DETAILS_TAG_RE = /<\/?(details|summary)\b[^>]*(>|$)/gi
 
-function balanceStreamingDetails(raw: string): string {
+export function balanceStreamingDetails(raw: string): string {
   if (!raw.includes('<')) return raw
   const fences = getMarkdownFenceRanges(raw)
   let openDetails = 0
@@ -1207,6 +1331,7 @@ function balanceStreamingDetails(raw: string): string {
   STREAMING_DETAILS_TAG_RE.lastIndex = 0
   let match: RegExpExecArray | null
   while ((match = STREAMING_DETAILS_TAG_RE.exec(raw)) !== null) {
+    if (!match[2]) break
     const pos = match.index
     while (fenceIdx < fences.length && fences[fenceIdx][1] <= pos) fenceIdx++
     if (fenceIdx < fences.length && pos >= fences[fenceIdx][0] && pos < fences[fenceIdx][1]) continue
@@ -1300,42 +1425,6 @@ function notifyMessageContentLayout(el: HTMLElement): void {
   dispatchMessageContentLayout(el)
 }
 
-function replaceHtmlPreservingImages(root: HTMLElement | ShadowRoot, html: string): void {
-  const stableImgs = new Map<string, HTMLImageElement>()
-  for (const img of root.querySelectorAll<HTMLImageElement>('img[src]')) {
-    const src = img.getAttribute('src')
-    if (src && !stableImgs.has(src)) stableImgs.set(src, img)
-  }
-
-  root.innerHTML = html
-
-  for (const newImg of root.querySelectorAll<HTMLImageElement>('img[src]')) {
-    const src = newImg.getAttribute('src')
-    if (!src) continue
-    const preserved = stableImgs.get(src)
-    if (preserved && newImg.parentNode) {
-      // Reuse the decoded image, but keep the current render's layout and metadata.
-      if (!preserved.isEqualNode(newImg)) {
-        const oldAttributes = preserved.attributes
-        for (let i = oldAttributes.length - 1; i >= 0; i--) {
-          const attribute = oldAttributes[i]
-          const value = newImg.getAttribute(attribute.name)
-          if (value === null) preserved.removeAttribute(attribute.name)
-          else if (attribute.value !== value) attribute.value = value
-        }
-        const newAttributes = newImg.attributes
-        if (oldAttributes.length !== newAttributes.length) {
-          for (let i = 0; i < newAttributes.length; i++) {
-            const { name, value } = newAttributes[i]
-            if (!preserved.hasAttribute(name)) preserved.setAttribute(name, value)
-          }
-        }
-      }
-      newImg.replaceWith(preserved)
-      stableImgs.delete(src)
-    }
-  }
-}
 export function IsolatedHtml({ html, isStreaming }: { html: string; isStreaming: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
 
@@ -1343,18 +1432,26 @@ export function IsolatedHtml({ html, isStreaming }: { html: string; isStreaming:
     const el = ref.current
     if (!el) return
     const shadow = el.shadowRoot ?? el.attachShadow({ mode: 'open' })
-    replaceHtmlPreservingImages(shadow, `<style data-lumi-island-base>${ISLAND_BASE_CSS}</style>${html}`)
-    for (const actionEl of shadow.querySelectorAll<HTMLElement>('[data-lumiverse-regex-action]')) {
+    clearChatFindHighlights(shadow)
+    const next = createMessageHtmlTree(`<style data-lumi-island-image-sizing>${ISLAND_IMAGE_RESERVATION_CSS}</style><style data-lumi-island-base>${ISLAND_BASE_CSS}</style>${html}`)
+    for (const actionEl of next.querySelectorAll<HTMLElement>('[data-lumiverse-regex-action]')) {
       actionEl.style.cursor = 'pointer'
     }
     if (
       el.classList.contains('not-prose')
       || el.classList.contains('not-island-prose')
-      || shadow.querySelector('.not-prose, .not-island-prose')
+      || next.querySelector('.not-prose, .not-island-prose')
     ) {
-      shadow.querySelector('style[data-lumi-island-base]')?.remove()
+      next.querySelector('style[data-lumi-island-base]')?.remove()
     }
+    reconcileMessageHtml(shadow, next)
     notifyMessageContentLayout(el)
+  }, [html])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    const shadow = el?.shadowRoot
+    if (!el || !shadow) return
 
     let pendingRaf = 0
     const scheduleLayoutNotify = () => {
@@ -1387,7 +1484,7 @@ export function IsolatedHtml({ html, isStreaming }: { html: string; isStreaming:
       shadow.removeEventListener('error', scheduleLayoutNotify, true)
       if (pendingRaf) cancelAnimationFrame(pendingRaf)
     }
-  }, [html, isStreaming])
+  }, [isStreaming])
 
   return <div ref={ref} className={styles.htmlIsland} data-lumiverse-html-island />
 }
@@ -1523,9 +1620,9 @@ function restoreInlineHtmlCardSpacing(root: HTMLElement, html: string): void {
       && parent !== root
       && (insideCard.get(parent) ?? false)
     const isCard = !parentInsideCard
+      && !element.hasAttribute('data-no-island')
       && INLINE_HTML_CARD_TAGS.has(element.localName)
       && (styleCounts.get(element) ?? 0) >= INLINE_HTML_CARD_STYLE_THRESHOLD
-
     insideCard.set(element, parentInsideCard || isCard)
     if (isCard) cards.push(element)
   }
@@ -1547,7 +1644,7 @@ function restoreInlineHtmlCardSpacing(root: HTMLElement, html: string): void {
   for (const card of cards) {
     const parent = card.parentNode
     if (!parent) continue
-    const shell = document.createElement('div')
+    const shell = root.ownerDocument.createElement('div')
     shell.className = styles.inlineHtmlCard
     shell.setAttribute(INLINE_HTML_CARD_ATTR, '')
     parent.insertBefore(shell, card)
@@ -1556,9 +1653,8 @@ function restoreInlineHtmlCardSpacing(root: HTMLElement, html: string): void {
 }
 
 /**
- * dangerouslySetInnerHTML wrapper that preserves IMG element identity by
- * src across innerHTML replacements, so images don't redo the cache lookup,
- * decode, paint cycle on every chat re-render.
+ * Update only changed DOM nodes so streamed text leaves media and animation
+ * containers connected, including their browser-managed interaction state.
  */
 export function ProseHtml({ html, className, skipInlineCardWrapping = false }: { html: string; className?: string; skipInlineCardWrapping?: boolean }) {
   const ref = useRef<HTMLDivElement>(null)
@@ -1570,13 +1666,12 @@ export function ProseHtml({ html, className, skipInlineCardWrapping = false }: {
     if (!el) return
     if (lastHtmlRef.current === html && lastWrappingRef.current === skipInlineCardWrapping) return
 
-    replaceHtmlPreservingImages(el, html)
-    if (skipInlineCardWrapping) {
-      el.classList.remove(styles.inlineHtmlCard)
-      el.removeAttribute(INLINE_HTML_CARD_ATTR)
-    } else {
-      restoreInlineHtmlCardSpacing(el, html)
-    }
+    clearChatFindHighlights(el)
+    const next = createMessageHtmlTree(html)
+    if (!skipInlineCardWrapping) restoreInlineHtmlCardSpacing(next, html)
+    reconcileMessageHtml(el, next)
+    el.classList.toggle(styles.inlineHtmlCard, next.classList.contains(styles.inlineHtmlCard))
+    el.toggleAttribute(INLINE_HTML_CARD_ATTR, next.hasAttribute(INLINE_HTML_CARD_ATTR))
     lastHtmlRef.current = html
     lastWrappingRef.current = skipInlineCardWrapping
     notifyMessageContentLayout(el)
@@ -1602,12 +1697,6 @@ function TrustedYouTubeEmbed({ embed }: { embed: TrustedYouTubeEmbed }) {
 
 // Risu <img="AssetName"> tag pattern — resolved at display time using character's asset map
 const RISU_IMG_TAG_RE = /<img="([^"]+)">/gi
-
-// Standard <img src="AssetName"> where src is a relative asset reference (not a URL)
-const IMG_SRC_ASSET_RE = /<img\b([^>]*)\bsrc=["']([^"']+)["']([^>]*)>/gi
-
-// Markdown ![alt](src) where src is a relative asset reference (not a URL)
-const MARKDOWN_IMG_RE = /!\[([^\]]*)\]\(([^)]+)\)/g
 
 /** Strip path prefix and file extension to get the asset stem. */
 function assetStem(name: string): string {
@@ -1640,13 +1729,12 @@ function resolveRisuAssetTags(text: string, assetMap: Record<string, string>): s
  *  Unresolved asset refs are converted to markdown images so they go through the same
  *  custom renderer (proseImageWrap, lightbox) as Risu <img="..."> tags.
  *  Already-resolved URLs (absolute paths, http, data:) are left as raw HTML. */
-function resolveImgSrcAssetTags(text: string, assetMap: Record<string, string>): string {
+export function resolveImgSrcAssetTags(text: string, assetMap: Record<string, string>): string {
   // Gallery sources retain their original HTML tag so display-regex styling
   // and wrapper behavior survive. Other legacy asset references continue to
   // use the standard Markdown image renderer below.
   text = resolveGalleryImageSourcesInHtml(text, assetMap)
-  IMG_SRC_ASSET_RE.lastIndex = 0
-  return text.replace(IMG_SRC_ASSET_RE, (match, before: string, src: string, after: string) => {
+  return replaceHtmlImageSources(text, 'asset', (match, _before, _quote, src) => {
     // Skip already-resolved URLs — these are valid img tags that should render as-is
     if (/^(?:https?:\/\/|\/|data:)/i.test(src)) return match
     const imageId = resolveAssetId(src, assetMap)
@@ -1662,18 +1750,30 @@ function resolveImgSrcAssetTags(text: string, assetMap: Record<string, string>):
  *  Handles the common AI-generated pattern of referencing Risu assets by relative
  *  filename (including extensions like .webp/.png/.jpg). Already-resolved URLs are
  *  left as-is. Strips a trailing markdown title ("...") before lookup. */
-function resolveMarkdownImgTags(text: string, assetMap: Record<string, string>): string {
-  if (!text.includes('![')) return text
-  MARKDOWN_IMG_RE.lastIndex = 0
-  return text.replace(MARKDOWN_IMG_RE, (match, alt: string, rawSrc: string) => {
-    // Strip trailing markdown title: ![alt](src "title") → src
-    const src = rawSrc.trim().replace(/\s+["'][^"']*["']\s*$/, '').trim()
-    if (!src) return match
-    if (/^(?:https?:\/\/|\/|data:)/i.test(src)) return match
-    const imageId = resolveAssetId(src, assetMap)
-    if (imageId) return `![${alt}](/api/v1/images/${imageId})`
-    return match
-  })
+export function resolveMarkdownImgTags(text: string, assetMap: Record<string, string>): string {
+  let copied = 0
+  let cursor = 0
+  const output: string[] = []
+  while ((cursor = text.indexOf('![', cursor)) !== -1) {
+    const labelEnd = text.indexOf(']', cursor + 2)
+    if (labelEnd === -1) break
+    if (text[labelEnd + 1] !== '(') { cursor = labelEnd + 1; continue }
+    const sourceEnd = text.indexOf(')', labelEnd + 2)
+    if (sourceEnd === -1) break
+    if (sourceEnd === labelEnd + 2) { cursor = labelEnd + 1; continue }
+    const rawSrc = text.slice(labelEnd + 2, sourceEnd)
+    const src = rawSrc.trim().replace(/(?<!\s)\s+["'][^"']*["']\s*$/, '').trim().replace(/^<([^>]+)>$/, '$1')
+    if (src && !/^(?:https?:\/\/|\/|data:)/i.test(src)) {
+      const imageId = resolveAssetId(src, assetMap)
+      if (imageId) {
+        const alt = text.slice(cursor + 2, labelEnd)
+        output.push(text.slice(copied, cursor), `![${alt}](/api/v1/images/${imageId})`)
+        copied = sourceEnd + 1
+      }
+    }
+    cursor = sourceEnd + 1
+  }
+  return output.length ? output.join('') + text.slice(copied) : text
 }
 
 export default function MessageContent({
@@ -1682,6 +1782,9 @@ export default function MessageContent({
   userName,
   isStreaming = false,
   messageId,
+  swipeIndex,
+  tagDisplaySwipeIndex,
+  presetContext,
   chatId,
   depth = 0,
   characterNameOverride,
@@ -1695,8 +1798,14 @@ export default function MessageContent({
   const skipFormattingHealing = useSyncExternalStore(subscribeDisplayFormatting, getFormattingSnapshot, getFormattingSnapshot)
   const getWrappingSnapshot = useCallback(() => shouldSkipInlineCardWrapping(chatId), [chatId])
   const skipInlineCardWrapping = useSyncExternalStore(subscribeDisplayFormatting, getWrappingSnapshot, getWrappingSnapshot)
+  const chatImageSize = useStore((s) => s.chatImageSize ?? 'default')
+  const chatImageAlignment = useStore((s) => s.chatImageAlignment ?? 'left')
+  const targets = useStore(s => s.chatImageTargets ?? DEFAULT_CHAT_IMAGE_TARGETS)
+  const imageTargets = [targets.markdown && 'markdown', targets.html && 'html'].filter(Boolean).join(' ')
+  const imagePresentation = !!imageTargets && !!chatId && !!messageId && (chatImageSize !== 'default' || chatImageAlignment !== 'left')
+  const imageSize = imagePresentation && chatImageSize !== 'default' ? chatImageSize : undefined
   const activeCharacterId = useStore((s) => s.activeCharacterId)
-  const regexScripts = useStore((s) => s.regexScripts)
+  const configuredRegexScripts = useStore((s) => s.regexScripts)
   const actionUsage = useStore((s) => {
     if (!messageId) return undefined
     return s.messages.find((message) => message.id === messageId)?.extra?.associative_regex_action_usage
@@ -1744,9 +1853,9 @@ export default function MessageContent({
       void interceptorRegistryVersion
       return disableInterceptors || readOnly
         ? { content, intercepts: [] }
-        : stripMessageTags(content, { messageId, chatId, isUser, isStreaming })
+        : stripMessageTags(content, { messageId, chatId, isUser, isStreaming, swipeIndex: tagDisplaySwipeIndex ?? swipeIndex })
     },
-    [content, messageId, chatId, isUser, isStreaming, interceptorRegistryVersion, disableInterceptors, readOnly],
+    [content, messageId, chatId, isUser, isStreaming, swipeIndex, tagDisplaySwipeIndex, interceptorRegistryVersion, disableInterceptors, readOnly],
   )
 
   useLayoutEffect(() => {
@@ -1759,13 +1868,14 @@ export default function MessageContent({
   const macroCtx = useMemo(() => ({ charName, userName }), [charName, userName])
   const preprocessOpts = useMemo(
     () => (messageId
-      ? { messageId, chatId, role: (isUser ? 'user' : 'assistant') as 'user' | 'assistant' }
+      ? { messageId, chatId, swipeIndex, presetContext, role: (isUser ? 'user' : 'assistant') as 'user' | 'assistant' }
       : undefined),
-    [messageId, chatId, isUser],
+    [messageId, chatId, swipeIndex, presetContext, isUser],
   )
-  const { content: regexAppliedContent, pending: displayPending } = useDisplayRegexState(
+  const { content: regexAppliedContent, pending: displayPending, scripts: routedRegexScripts } = useDisplayRegexState(
     interceptorCleanedContent, isUser, depth, macroCtx, preprocessOpts, isStreaming,
   )
+  const regexScripts = routedRegexScripts ?? configuredRegexScripts
 
   const risuResolvedContent = useMemo(
     () => {
@@ -1783,12 +1893,20 @@ export default function MessageContent({
     [risuResolvedContent, charName, userName],
   )
   const deferredResolvedContent = useDeferredValue(resolvedContent)
-  const renderContent = isStreaming ? balanceStreamingDetails(deferredResolvedContent) : resolvedContent
+  // Cold rows already reserve their estimated height in MessageList. Do not
+  // parse/mount provisional Markdown or HTML that will immediately be replaced:
+  // apart from the extra work, WebKit can briefly rasterize that source while
+  // the row's visibility and measured position are being committed.
+  const renderContent = isStreaming
+    ? balanceStreamingDetails(deferredResolvedContent)
+    : displayPending ? '' : resolvedContent
   const previousRenderContentRef = useRef<string | null>(null)
+  const previousDisplayPendingRef = useRef(displayPending)
   const blocks = useMemo(() => parseOOC(renderContent), [renderContent])
   const oocEnabled = useStore((s) => s.oocEnabled)
   const lumiaOOCStyle = useStore((s) => s.lumiaOOCStyle)
   const longMessageCollapseEnabled = useStore((s) => s.longMessageCollapseEnabled)
+  const longMessageCollapseUserMessages = useStore((s) => s.longMessageCollapseUserMessages)
   const longMessageCollapsePreset = useStore((s) => s.longMessageCollapsePreset)
   const longMessageCollapseCustomHeight = useStore((s) => s.longMessageCollapseCustomHeight)
   const longMessageCollapseDepth = useStore((s) => s.longMessageCollapseDepth)
@@ -1799,6 +1917,7 @@ export default function MessageContent({
   const setLongMessageExpanded = useStore((s) => s.setLongMessageExpanded)
   const longMessageEligible = isLongMessageCollapseEligible({
     enabled: longMessageCollapseEnabled && !readOnly,
+    includeUserMessages: longMessageCollapseUserMessages,
     isUser,
     depth,
     collapseDepth: longMessageCollapseDepth,
@@ -1811,7 +1930,26 @@ export default function MessageContent({
   )
   const containerRef = useRef<HTMLDivElement>(null)
   const contentBodyRef = useRef<HTMLDivElement>(null)
-  const prevTextLenRef = useRef(0)
+
+  useLayoutEffect(() => {
+    if (!interceptedMessageTags.intercepts.some(({ interceptor }) => interceptor.options.displaySlot)) return
+    const container = containerRef.current
+    if (!container) return
+    // Streaming status is live presentation state, not display-preprocess input.
+    // Putting it in the source would invalidate the finalization cache and
+    // briefly unmount the slot (including its shadow root) when streaming ends.
+    const roots: Array<HTMLElement | ShadowRoot> = [container]
+    for (const island of container.querySelectorAll<HTMLElement>('[data-lumiverse-html-island]')) {
+      if (island.shadowRoot) roots.push(island.shadowRoot)
+    }
+    for (const root of roots) {
+      for (const slot of root.querySelectorAll<HTMLElement>('[data-spindle-tag-display]')) {
+        const streaming = String(isStreaming)
+        if (slot.dataset.spindleTagStreaming !== streaming) slot.dataset.spindleTagStreaming = streaming
+      }
+    }
+  }, [interceptedMessageTags.intercepts, renderContent, isStreaming])
+
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
   const [regexSelectionVersion, setRegexSelectionVersion] = useState(0)
   const [longMessageOverflowing, setLongMessageOverflowing] = useState(false)
@@ -1841,13 +1979,16 @@ export default function MessageContent({
   // scrollDirection value. Initial mounts deliberately remain unmarked.
   useLayoutEffect(() => {
     const previous = previousRenderContentRef.current
+    const pendingChanged = previousDisplayPendingRef.current !== displayPending
+    const displayReady = pendingChanged && !displayPending && !isStreaming
     previousRenderContentRef.current = renderContent
-    if (previous === null || previous === renderContent) return
+    previousDisplayPendingRef.current = displayPending
+    if (previous === null || (previous === renderContent && !pendingChanged)) return
 
     const container = containerRef.current
     if (!container) return
-    dispatchMessageContentLayout(container, { preserveScrollAnchor: true })
-  }, [renderContent])
+    dispatchMessageContentLayout(container, { preserveScrollAnchor: true, displayReady })
+  }, [renderContent, displayPending, isStreaming])
 
   const handleLightboxClose = useCallback(() => setLightboxSrc(null), [])
 
@@ -1935,6 +2076,7 @@ export default function MessageContent({
         chatId,
         messageId,
         ...(configured.effects?.length ? { effects: configured.effects } : {}),
+        actionSignature: regexActionSignature(payload),
         ...(queue ? { queue: true } : {}),
       })
     }
@@ -2140,6 +2282,7 @@ export default function MessageContent({
     }
   }, [])
 
+  const rebaseStreamingHeightRef = useRef<(() => void) | null>(null)
   useLayoutEffect(() => {
     const container = containerRef.current
     if (!container) return
@@ -2171,10 +2314,21 @@ export default function MessageContent({
     let mutationObserver: MutationObserver | null = null
     let observer: ResizeObserver | null = null
     if (isStreaming) {
+      const body = contentBodyRef.current ?? container
       observer = new ResizeObserver(scheduleLayoutNotify)
-      observer.observe(contentBodyRef.current ?? container)
+      observer.observe(body)
 
-      mutationObserver = new MutationObserver(scheduleLayoutNotify)
+      const extensionRoot = '[data-spindle-ext], [data-spindle-extension-root], [data-spindle-extension-id], [data-spindle-message-widget-host]'
+      mutationObserver = new MutationObserver(records => {
+        const removedExtension = records.some(record => record.removedNodes.length > 0 && body.contains(record.target)
+          && Array.from(record.removedNodes).some(node => (
+            node instanceof Element && (node.matches(extensionRoot) || node.querySelector(extensionRoot))
+          )))
+        // Removing an injected panel is a real size change. Rebase the lock
+        // during the stream so its old height cannot linger until completion.
+        if (removedExtension) rebaseStreamingHeightRef.current?.()
+        scheduleLayoutNotify()
+      })
       mutationObserver.observe(container, { childList: true, subtree: true, attributes: true, characterData: true })
     }
 
@@ -2221,25 +2375,65 @@ export default function MessageContent({
     // whereas getBoundingClientRect() would return scaled pixels and the lock
     // would be applied twice.
     let maxHeight = contentBody.offsetHeight
+    let pendingRaf = 0
     contentBody.style.minHeight = `${maxHeight}px`
+
+    rebaseStreamingHeightRef.current = () => {
+      if (pendingRaf) {
+        window.cancelAnimationFrame(pendingRaf)
+        pendingRaf = 0
+      }
+      contentBody.style.minHeight = ''
+      maxHeight = contentBody.offsetHeight
+      contentBody.style.minHeight = `${maxHeight}px`
+    }
 
     const updateMinHeight = () => {
       const h = contentBody.offsetHeight
       if (h > maxHeight) {
         maxHeight = h
-        contentBody.style.minHeight = `${h}px`
+        // The rounded layout height can exceed the observed fractional size.
+        // Writing it back during resize delivery resizes this same target and
+        // triggers a ResizeObserver loop error. Coalesce writes next frame,
+        // retaining the largest observed height if several updates arrive.
+        if (!pendingRaf) {
+          pendingRaf = window.requestAnimationFrame(() => {
+            pendingRaf = 0
+            contentBody.style.minHeight = `${maxHeight}px`
+          })
+        }
       }
     }
 
     const observer = new ResizeObserver(updateMinHeight)
     observer.observe(contentBody)
 
-    return () => observer.disconnect()
+    return () => {
+      rebaseStreamingHeightRef.current = null
+      observer.disconnect()
+      if (pendingRaf) window.cancelAnimationFrame(pendingRaf)
+    }
   }, [isStreaming])
 
-  const renderedBlocks = useMemo(() => {
+  const { elements: renderedBlocks, islands: renderedIslands } = useMemo(() => {
     const elements: React.ReactNode[] = []
+    const islands: string[] = []
     let oocIndex = 0
+
+    const appendContentPieces = (content: string, blockIndex: number) => {
+      const pieces = formatContentPieces(content, isStreaming, skipFormattingHealing)
+      for (let p = 0; p < pieces.length; p++) {
+        const piece = pieces[p]
+        if (piece.type === 'island') {
+          islands.push(piece.content)
+          elements.push(<IsolatedHtml key={`${blockIndex}-island-${p}`} html={piece.content} isStreaming={isStreaming} />)
+        } else if (piece.type === 'youtubeEmbed') {
+          elements.push(<TrustedYouTubeEmbed key={`${blockIndex}-youtube-${p}`} embed={piece.embed} />)
+        } else {
+          elements.push(<ProseHtml key={`${blockIndex}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />)
+        }
+      }
+    }
 
     // For IRC mode, gather ALL OOC blocks into one grouped chat room
     // rendered at the position of the last OOC block
@@ -2267,17 +2461,7 @@ export default function MessageContent({
           }
           // Otherwise skip — OOC content is hidden until rendered in the grouped box
         } else {
-          const pieces = formatContentPieces(block.content, isStreaming, skipFormattingHealing)
-          for (let p = 0; p < pieces.length; p++) {
-            const piece = pieces[p]
-            elements.push(
-              piece.type === 'island'
-                ? <IsolatedHtml key={`${i}-island-${p}`} html={piece.content} isStreaming={isStreaming} />
-                : piece.type === 'youtubeEmbed'
-                  ? <TrustedYouTubeEmbed key={`${i}-youtube-${p}`} embed={piece.embed} />
-                : <ProseHtml key={`${i}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />
-            )
-          }
+          appendContentPieces(block.content, i)
         }
       }
     } else {
@@ -2290,23 +2474,25 @@ export default function MessageContent({
           )
           oocIndex++
         } else {
-          const pieces = formatContentPieces(block.content, isStreaming, skipFormattingHealing)
-          for (let p = 0; p < pieces.length; p++) {
-            const piece = pieces[p]
-            elements.push(
-              piece.type === 'island'
-                ? <IsolatedHtml key={`${i}-island-${p}`} html={piece.content} isStreaming={isStreaming} />
-                : piece.type === 'youtubeEmbed'
-                  ? <TrustedYouTubeEmbed key={`${i}-youtube-${p}`} embed={piece.embed} />
-                : <ProseHtml key={`${i}-${p}`} className={styles.prose} html={piece.content} skipInlineCardWrapping={skipInlineCardWrapping} />
-            )
-          }
+          appendContentPieces(block.content, i)
         }
       }
     }
 
-    return elements
+    return { elements, islands }
   }, [blocks, oocEnabled, lumiaOOCStyle, isStreaming, skipFormattingHealing, skipInlineCardWrapping])
+
+  const previousIslandsRef = useRef<string[]>([])
+  useLayoutEffect(() => {
+    const previous = previousIslandsRef.current
+    previousIslandsRef.current = renderedIslands
+    // A closed HTML block can now replace provisional prose and apply its own
+    // layout. Rebase to that actual height, but keep ordinary token updates
+    // and incomplete HTML from undoing the streaming lock.
+    if (isStreaming && renderedIslands.some((island, index) => island !== previous[index])) {
+      rebaseStreamingHeightRef.current?.()
+    }
+  }, [isStreaming, renderedIslands])
 
   useLayoutEffect(() => {
     measureLongMessageOverflow()
@@ -2347,66 +2533,16 @@ export default function MessageContent({
     }
   }, [findQuery, renderedBlocks])
 
-  // Chunk fade animation for streaming tokens
-  useLayoutEffect(() => {
-    if (!isStreaming || !containerRef.current) {
-      prevTextLenRef.current = content.length
-      return
-    }
-
-    const container = containerRef.current
-    const currentLen = content.length
-    const prevLen = prevTextLenRef.current
-
-    if (currentLen <= prevLen) {
-      prevTextLenRef.current = currentLen
-      return
-    }
-
-    // Walk text nodes and wrap new content
-    const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
-    let charCount = 0
-    const nodesToWrap: { node: Text; start: number; end: number }[] = []
-
-    while (walker.nextNode()) {
-      const textNode = walker.currentNode as Text
-      const nodeLen = textNode.length
-      const nodeStart = charCount
-      const nodeEnd = charCount + nodeLen
-
-      if (nodeEnd > prevLen) {
-        const start = Math.max(0, prevLen - nodeStart)
-        nodesToWrap.push({ node: textNode, start, end: nodeLen })
-      }
-
-      charCount += nodeLen
-    }
-
-    for (const { node, start, end } of nodesToWrap) {
-      if (start === 0 && end === node.length) {
-        // Wrap entire node
-        const span = document.createElement('span')
-        span.className = styles.chunkFade
-        node.parentNode?.insertBefore(span, node)
-        span.appendChild(node)
-      } else if (start < end) {
-        // Split and wrap only new portion
-        const newPart = node.splitText(start)
-        const span = document.createElement('span')
-        span.className = styles.chunkFade
-        newPart.parentNode?.insertBefore(span, newPart)
-        span.appendChild(newPart)
-      }
-    }
-
-    prevTextLenRef.current = currentLen
-  }, [content, isStreaming])
-
   return (
     <>
       <div
         data-component="MessageContent"
+        data-chat-image-presentation={imagePresentation || undefined}
+        data-chat-image-size={imageSize}
+        data-chat-image-targets={imageTargets}
+        style={imagePresentation ? chatImagePresentationStyle(chatImageSize, chatImageAlignment) : undefined}
         data-display-pending={!isStreaming && displayPending || undefined}
+        data-message-streaming={isStreaming || undefined}
         ref={containerRef}
         className={clsx(styles.content, isUser ? styles.contentUser : styles.contentChar)}
       >

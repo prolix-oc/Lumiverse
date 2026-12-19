@@ -1,3 +1,4 @@
+import { uuidv4 } from "../src/utils/uuid";
 /**
  * Multiplayer rooms: turn engine (round-robin advance / promote / skip / pass),
  * join + ban + capacity, peer-message authorization + author attribution, and
@@ -5,7 +6,7 @@
  * DB (baseline 001-065 snapshot + the 088 multiplayer migration).
  */
 
-import { beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { join } from "path";
 import { closeDatabase, getDb, initDatabase } from "../src/db/connection";
 import * as charactersSvc from "../src/services/characters.service";
@@ -14,6 +15,10 @@ import * as settingsSvc from "../src/services/settings.service";
 import * as poolSvc from "../src/services/generation-pool.service";
 import * as mp from "../src/services/multiplayer.service";
 import type { Room } from "../src/types/multiplayer";
+import * as roomSecrets from "../src/multiplayer/room-secret";
+import { startRelayBridge, stopRelayBridge } from "../src/multiplayer/relay-client";
+import { eventBus } from "../src/ws/bus";
+import { EventType } from "../src/ws/events";
 
 const HOST = "host-user";
 
@@ -50,6 +55,64 @@ describe("multiplayer turn engine", () => {
     expect(state.participants).toHaveLength(1);
     expect(state.participants[0].role).toBe("host");
     expect(state.currentTurnParticipantId).toBe(state.participants[0].id);
+  });
+
+  test("the relay delivers room updates and reconnect snapshots only to admitted peers", async () => {
+    const { room } = makeRoom("round_robin");
+    const reconnect = Promise.withResolvers<RelaySocket>();
+    const sockets: RelaySocket[] = [];
+    class RelaySocket {
+      static OPEN = 1;
+      readyState = RelaySocket.OPEN;
+      frames: Array<{ to?: string; d: { event: string } }> = [];
+      onopen?: () => void;
+      onclose?: () => void;
+      onmessage?: (event: { data: string }) => void;
+
+      constructor() {
+        sockets.push(this);
+        if (sockets.length === 2) reconnect.resolve(this);
+      }
+      send(raw: string): void { this.frames.push(JSON.parse(raw)); }
+      close(): void { this.onclose?.(); }
+      join(memberId: string): void {
+        this.onmessage?.({ data: JSON.stringify({ v: 1, t: "msg", from: memberId, d: { type: "room_join" } }) });
+      }
+    }
+    const originalWebSocket = globalThis.WebSocket;
+    const secret = spyOn(roomSecrets, "deriveRoomSecret").mockResolvedValue(new Uint8Array(32));
+    globalThis.WebSocket = RelaySocket as unknown as typeof WebSocket;
+    try {
+      expect(await startRelayBridge(room.id)).toBe(true);
+      const socket = sockets[0]!;
+      socket.onopen?.();
+      socket.join("member-kept");
+      socket.join("member-kicked");
+      socket.join("member-banned");
+      expect(socket.frames.filter(({ d }) => d.event === EventType.ROOM_STATUS).map(({ to }) => to))
+        .toEqual(["member-kept", "member-kicked", "member-banned"]);
+
+      const peers = mp.listParticipants(room.id);
+      expect(mp.hostKick(HOST, room.id, peers.find((p) => p.identity_ref === "member-kicked")!.id)).toBe(true);
+      expect(mp.hostBan(HOST, room.id, peers.find((p) => p.identity_ref === "member-banned")!.id)).toBe(true);
+      expect(socket.frames.filter(({ d }) => d.event === EventType.ROOM_PARTICIPANT_KICKED).map(({ to }) => to))
+        .toContain("member-kicked");
+      expect(mp.joinByToken(room.id, "member-kicked", {})).toEqual({ ok: false, reason: "kicked" });
+
+      socket.frames.length = 0;
+      eventBus.publishToRoomFeed(room.id, EventType.MESSAGE_SENT, {});
+      expect(socket.frames.map(({ to }) => to)).toEqual(["member-kept"]);
+
+      socket.close();
+      const replacement = await reconnect.promise;
+      replacement.onopen?.();
+      expect(replacement.frames.filter(({ d }) => d.event === EventType.ROOM_STATUS).map(({ to }) => to))
+        .toEqual(["member-kept"]);
+    } finally {
+      stopRelayBridge(room.id);
+      secret.mockRestore();
+      globalThis.WebSocket = originalWebSocket;
+    }
   });
 
   test("forkAndCreateRoom forks the chat, marks it multiplayer, preserves the original", () => {
@@ -111,8 +174,8 @@ describe("multiplayer turn engine", () => {
 
   test("ensureJoinedRoomChat records a joined room in the peer's own history", () => {
     const PEER = "peer-user";
-    const hostChatId = crypto.randomUUID();
-    const roomId = crypto.randomUUID();
+    const hostChatId = uuidv4();
+    const roomId = uuidv4();
 
     const res = mp.ensureJoinedRoomChat(PEER, {
       chatId: hostChatId,
@@ -132,15 +195,53 @@ describe("multiplayer turn engine", () => {
     expect(chat.character_id).not.toBeNull(); // under the placeholder char → shows in lists
     expect(chatsSvc.getMessages(PEER, hostChatId)).toHaveLength(2); // snapshot persisted
 
+    const placeholder = charactersSvc.getCharacter(PEER, chat.character_id!)!;
+    expect(placeholder.name).toBe("Multiplayer Rooms");
+    expect(placeholder.extensions._lumiverse_library_hidden).toBe(true);
+    expect(charactersSvc.listCharacters(PEER, { limit: 50, offset: 0 }).data.some((c) => c.id === placeholder.id)).toBe(true);
+    expect(charactersSvc.listCharacters(PEER, { limit: 50, offset: 0 }, { includeSystem: false }).data.some((c) => c.id === placeholder.id)).toBe(false);
+
     // Idempotent: re-recording doesn't duplicate.
     expect(mp.ensureJoinedRoomChat(PEER, { chatId: hostChatId, roomId, messages: [] }).ok).toBe(true);
     expect(chatsSvc.getMessages(PEER, hostChatId)).toHaveLength(2);
   });
 
+  test("getOrCreatePlaceholderCharacter stamps legacy Multiplayer Rooms rows without the hidden flag", () => {
+    const PEER = "peer-legacy-mp";
+    const legacy = charactersSvc.createCharacter(PEER, { name: "Multiplayer Rooms" });
+    const shadow = chatsSvc.createChat(PEER, { character_id: legacy.id });
+    getDb().run("UPDATE chats SET metadata = ? WHERE id = ?", [JSON.stringify({ multiplayer: true, joined_room: { roomId: "legacy" } }), shadow.id]);
+    getDb().run("UPDATE characters SET updated_at = 123 WHERE id = ?", [legacy.id]);
+    expect(legacy.extensions._lumiverse_library_hidden).toBeUndefined();
+
+    const hostChatId = uuidv4();
+    expect(mp.ensureJoinedRoomChat(PEER, { chatId: hostChatId, roomId: uuidv4(), messages: [] }).ok).toBe(true);
+
+    const chat = chatsSvc.getChat(PEER, hostChatId)!;
+    expect(chat.character_id).toBe(legacy.id);
+    expect(charactersSvc.getCharacter(PEER, legacy.id)!.extensions._lumiverse_library_hidden).toBe(true);
+    expect(charactersSvc.getCharacter(PEER, legacy.id)!.updated_at).toBe(123);
+  });
+
+  test("joining a room does not turn an ordinary same-name card into a system card", () => {
+    const PEER = "peer-name-collision";
+    const ordinary = charactersSvc.createCharacter(PEER, { name: "Multiplayer Rooms", description: "My card" });
+    const chatId = uuidv4();
+    mp.ensureJoinedRoomChat(PEER, { chatId, roomId: uuidv4() });
+    const placeholderId = chatsSvc.getChat(PEER, chatId)!.character_id!;
+    expect(placeholderId).not.toBe(ordinary.id);
+    expect(charactersSvc.getCharacter(PEER, ordinary.id)!.extensions._lumiverse_library_hidden).toBeUndefined();
+
+    charactersSvc.updateCharacter(PEER, placeholderId, { name: "Renamed container" });
+    const secondChatId = uuidv4();
+    mp.ensureJoinedRoomChat(PEER, { chatId: secondChatId, roomId: uuidv4() });
+    expect(chatsSvc.getChat(PEER, secondChatId)!.character_id).toBe(placeholderId);
+  });
+
   test("ensureJoinedRoomChat stores a reconnect token getJoinedRoomReconnect reads back", () => {
     const PEER = "peer-user-rc";
-    const hostChatId = crypto.randomUUID();
-    const roomId = crypto.randomUUID();
+    const hostChatId = uuidv4();
+    const roomId = uuidv4();
 
     mp.ensureJoinedRoomChat(PEER, {
       chatId: hostChatId,
@@ -389,8 +490,8 @@ describe("multiplayer turn engine", () => {
     // No profiles at all → undefined (a genuine misconfiguration, not our bug).
     expect(mp.resolveHostConnectionId(HOST)).toBeUndefined();
 
-    const c1 = crypto.randomUUID();
-    const c2 = crypto.randomUUID();
+    const c1 = uuidv4();
+    const c2 = uuidv4();
     addConn(c1, 0, now - 100);
     addConn(c2, 0, now); // most-recently-updated
 
@@ -419,7 +520,7 @@ describe("multiplayer turn engine", () => {
     expect(mp.buildHydrationPayload(room, "self").generation).toBeNull();
 
     // Host starts streaming a reply.
-    const genId = crypto.randomUUID();
+    const genId = uuidv4();
     poolSvc.createPoolEntry({
       generationId: genId,
       userId: HOST,
@@ -439,7 +540,7 @@ describe("multiplayer turn engine", () => {
     expect(hy.generation?.targetMessageId).toBe("msg-1");
 
     // Host-local impersonate drafts are never resumed on a peer.
-    const imp = crypto.randomUUID();
+    const imp = uuidv4();
     poolSvc.createPoolEntry({
       generationId: imp,
       userId: HOST,
@@ -451,6 +552,37 @@ describe("multiplayer turn engine", () => {
     poolSvc.setPoolStatus(imp, "streaming");
     expect(mp.buildHydrationPayload(room, "self").generation).toBeNull();
   });
+
+  for (const status of ["assembling", "streaming"] as const) {
+    test(`hydration preserves the background swipe selection mode while ${status}`, () => {
+      const { room, chatId } = makeRoom("round_robin");
+      const message = chatsSvc.createMessage(chatId, {
+        is_user: false, name: "Bot", content: "Keep reading",
+      }, HOST);
+      chatsSvc.addSwipe(HOST, message.id, "", { select: false });
+      poolSvc.createPoolEntry({
+        generationId: uuidv4(),
+        userId: HOST,
+        chatId,
+        generationType: "swipe",
+        characterName: "Bot",
+        model: "m",
+        targetMessageId: message.id,
+        targetSwipeId: 1,
+        backgroundSwipe: true,
+      });
+      const entry = poolSvc.getPoolForChat(HOST, chatId)!;
+      poolSvc.setPoolStatus(entry.generationId, status);
+
+      const hydration = mp.buildHydrationPayload(room, "self");
+      expect(hydration.generation).toMatchObject({
+        targetMessageId: message.id, targetSwipeId: 1, backgroundSwipe: true,
+      });
+      expect(hydration.messages.find((current) => current.id === message.id)).toMatchObject({
+        swipe_id: 0, content: "Keep reading", swipes: ["Keep reading", ""],
+      });
+    });
+  }
 
   test("character (bot) avatar is relayed via hydration, sanitized", () => {
     const { room } = makeRoom("round_robin");

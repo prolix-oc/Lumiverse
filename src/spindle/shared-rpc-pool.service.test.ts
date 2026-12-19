@@ -17,6 +17,10 @@ afterEach(() => {
   resetSharedRpcPoolForTests();
 });
 
+const publisher = { userId: "alice", identifier: "weather_ext" };
+const reader = { userId: "alice", identifier: "reader_ext" };
+const noGrants = () => [];
+
 describe("shared RPC endpoint validation", () => {
   test("prefixes owner-defined channel names", () => {
     expect(normalizeOwnedSharedRpcEndpoint("weather_ext", "status.current")).toBe(
@@ -39,35 +43,35 @@ describe("shared RPC endpoint validation", () => {
 
 describe("shared RPC pool", () => {
   test("returns the latest synced value", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true, temp: 72 });
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true, temp: 73 });
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true, temp: 72 });
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true, temp: 73 });
 
-    await expect(readSharedRpcEndpoint("weather_ext.status.current", "reader_ext")).resolves.toEqual({
+    await expect(readSharedRpcEndpoint("weather_ext.status.current", reader, noGrants)).resolves.toEqual({
       ok: true,
       temp: 73,
     });
   });
 
   test("invokes on-request endpoints", async () => {
-    registerSharedRpcRequestEndpoint("weather_ext", "status.live", async (requesterExtensionId) => ({
+    registerSharedRpcRequestEndpoint(publisher, "status.live", async (requesterExtensionId) => ({
       requesterExtensionId,
       temp: 74,
     }));
 
-    await expect(readSharedRpcEndpoint("weather_ext.status.live", "reader_ext")).resolves.toEqual({
+    await expect(readSharedRpcEndpoint("weather_ext.status.live", reader, noGrants)).resolves.toEqual({
       requesterExtensionId: "reader_ext",
       temp: 74,
     });
   });
 
   test("gracefully rejects unknown endpoints", async () => {
-    await expect(readSharedRpcEndpoint("weather_ext.status.missing", "reader_ext")).rejects.toThrow(
+    await expect(readSharedRpcEndpoint("weather_ext.status.missing", reader, noGrants)).rejects.toThrow(
       'Shared RPC endpoint "weather_ext.status.missing" is not registered'
     );
   });
 
   test("allows reads when requester inherits owner permissions", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true });
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true });
 
     const permissions = new Map([
       ["weather_ext", ["chats", "images"]],
@@ -77,14 +81,14 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.current",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => permissions.get(extensionIdentifier) || []
       )
     ).resolves.toEqual({ ok: true });
   });
 
   test("rejects reads when requester lacks owner permissions", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true });
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true });
 
     const permissions = new Map([
       ["weather_ext", ["chats", "images"]],
@@ -94,7 +98,7 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.current",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => permissions.get(extensionIdentifier) || []
       )
     ).rejects.toThrow(
@@ -102,8 +106,8 @@ describe("shared RPC pool", () => {
     );
   });
 
-  test("allows explicit public reads without inheriting unrelated owner permissions", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true }, { requires: [] });
+  test("allows same-account reads without inheriting unrelated owner permissions", async () => {
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true }, { requires: [] });
 
     const permissions = new Map([
       ["weather_ext", ["images"]],
@@ -113,14 +117,14 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.current",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => permissions.get(extensionIdentifier) || []
       )
     ).resolves.toEqual({ ok: true });
   });
 
   test("checks explicit endpoint permissions against requester and owner", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true }, { requires: ["images"] });
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true }, { requires: ["images"] });
 
     const requesterMissing = new Map([
       ["weather_ext", ["images"]],
@@ -130,7 +134,7 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.current",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => requesterMissing.get(extensionIdentifier) || []
       )
     ).rejects.toThrow('requires requester "reader_ext" permissions: images');
@@ -143,7 +147,7 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.current",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => ownerMissing.get(extensionIdentifier) || []
       )
     ).rejects.toThrow('requires owner "weather_ext" permissions: images');
@@ -151,7 +155,7 @@ describe("shared RPC pool", () => {
 
   test("passes only explicit endpoint permissions to on-request handlers", async () => {
     registerSharedRpcRequestEndpoint(
-      "weather_ext",
+      publisher,
       "status.live",
       async (_requesterExtensionId, effectivePermissions) => ({ effectivePermissions }),
       { requires: ["generation"] }
@@ -165,7 +169,7 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.live",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => permissions.get(extensionIdentifier) || []
       )
     ).resolves.toEqual({ effectivePermissions: ["generation"] });
@@ -173,7 +177,7 @@ describe("shared RPC pool", () => {
 
   test("applies permission inheritance before invoking on-request endpoints", async () => {
     let invoked = false;
-    registerSharedRpcRequestEndpoint("weather_ext", "status.live", async () => {
+    registerSharedRpcRequestEndpoint(publisher, "status.live", async () => {
       invoked = true;
       return { ok: true };
     });
@@ -186,7 +190,7 @@ describe("shared RPC pool", () => {
     await expect(
       readSharedRpcEndpoint(
         "weather_ext.status.live",
-        "reader_ext",
+        reader,
         (extensionIdentifier) => permissions.get(extensionIdentifier) || []
       )
     ).rejects.toThrow("requires requester");
@@ -194,17 +198,54 @@ describe("shared RPC pool", () => {
   });
 
   test("removes endpoints on unregister and owner cleanup", async () => {
-    syncSharedRpcEndpoint("weather_ext", "status.current", { ok: true });
-    registerSharedRpcRequestEndpoint("weather_ext", "status.live", async () => ({ ok: true }));
+    syncSharedRpcEndpoint(publisher, "status.current", { ok: true });
+    registerSharedRpcRequestEndpoint(publisher, "status.live", async () => ({ ok: true }));
 
-    unregisterSharedRpcEndpoint("weather_ext", "status.current");
-    await expect(readSharedRpcEndpoint("weather_ext.status.current", "reader_ext")).rejects.toThrow(
+    unregisterSharedRpcEndpoint(publisher, "status.current");
+    await expect(readSharedRpcEndpoint("weather_ext.status.current", reader, noGrants)).rejects.toThrow(
       'Shared RPC endpoint "weather_ext.status.current" is not registered'
     );
 
-    unregisterSharedRpcEndpointsByOwner("weather_ext");
-    await expect(readSharedRpcEndpoint("weather_ext.status.live", "reader_ext")).rejects.toThrow(
+    unregisterSharedRpcEndpointsByOwner(publisher);
+    await expect(readSharedRpcEndpoint("weather_ext.status.live", reader, noGrants)).rejects.toThrow(
       'Shared RPC endpoint "weather_ext.status.live" is not registered'
     );
+  });
+
+  test("isolates same-named endpoints, even without gated permissions", async () => {
+    const otherPublisher = { ...publisher, userId: "bob" };
+    const otherReader = { ...reader, userId: "bob" };
+    const current = syncSharedRpcEndpoint(publisher, "status.current", "alice", { requires: [] });
+    let invocations = 0;
+    const live = registerSharedRpcRequestEndpoint(publisher, "status.live", async () => {
+      invocations++;
+      return "alice";
+    }, { requires: [] });
+    await expect(readSharedRpcEndpoint(current, otherReader, noGrants)).rejects.toThrow("is not registered");
+    await expect(readSharedRpcEndpoint(live, otherReader, noGrants)).rejects.toThrow("is not registered");
+    expect(invocations).toBe(0);
+
+    syncSharedRpcEndpoint(otherPublisher, current, "bob", { requires: [] });
+    unregisterSharedRpcEndpoint(otherPublisher, live);
+    await expect(readSharedRpcEndpoint(current, reader, noGrants)).resolves.toBe("alice");
+    await expect(readSharedRpcEndpoint(current, otherReader, noGrants)).resolves.toBe("bob");
+    await expect(readSharedRpcEndpoint(live, reader, noGrants)).resolves.toBe("alice");
+
+    unregisterSharedRpcEndpointsByOwner(publisher);
+    await expect(readSharedRpcEndpoint(current, otherReader, noGrants)).resolves.toBe("bob");
+  });
+
+  test("rejects an accountless participant and keeps replacement registrations on old worker cleanup", async () => {
+    const accountless = { ...publisher, userId: "" };
+    expect(() => syncSharedRpcEndpoint(accountless, "status.current", "global")).toThrow("requires an account context");
+    await expect(readSharedRpcEndpoint("weather_ext.status.current", accountless, noGrants))
+      .rejects.toThrow("requires an account context");
+
+    const endpoint = syncSharedRpcEndpoint(publisher, "status.current", "original");
+    const replacement = { ...publisher };
+    syncSharedRpcEndpoint(replacement, endpoint, "replacement");
+    unregisterSharedRpcEndpoint(publisher, endpoint);
+    unregisterSharedRpcEndpointsByOwner(publisher);
+    await expect(readSharedRpcEndpoint(endpoint, reader, noGrants)).resolves.toBe("replacement");
   });
 });

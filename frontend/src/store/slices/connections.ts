@@ -1,10 +1,11 @@
+import { withRecentConnection } from '@/lib/connectionRecents'
 import type { StateCreator } from 'zustand'
 import type { ActiveProfileSwitchReason, AppStore, ConnectionsSlice } from '@/types/store'
 import type { ConnectionProfile } from '@/types/api'
 import { settingsApi } from '@/api/settings'
 import { areReasoningSettingsEqual, normalizeReasoningSettingsForProvider } from '@/lib/reasoning-binding'
 import { REASONING_DEFAULTS, clearDirtyKey, flushSettingsNow, persistKey } from './settings'
-import { normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
+import { insertProfileWithOrder, normalizeConnectionsOrder, reorderProfiles } from './connections-order-merge'
 
 const PERSISTED_ACTIVE_PROFILE_REASONS: ReadonlySet<ActiveProfileSwitchReason> = new Set([
   'user_selection',
@@ -62,6 +63,10 @@ export const createConnectionsSlice: StateCreator<AppStore, [], [], ConnectionsS
     const reasoningChanged = !areReasoningSettingsEqual(nextReasoningSettings, state.reasoningSettings)
 
     set({ activeProfileId: id, reasoningSettings: nextReasoningSettings, unboundReasoningSettings })
+    if (reason === 'user_selection' && newProfile && state.fullSettingsLoaded !== false) {
+      const recentConnections = withRecentConnection(state.recentConnections, 'llm', newProfile.id, state.connectionsPickerSettings?.recentProfileIds)
+      get().setSetting('recentConnections', recentConnections, 'user-interaction')
+    }
     if (shouldPersistActiveProfileId(reason)) {
       settingsApi.put('activeProfileId', id).catch(() => {})
     }
@@ -86,28 +91,20 @@ export const createConnectionsSlice: StateCreator<AppStore, [], [], ConnectionsS
     }
   },
 
-  addProfile: (profile) => {
+  addProfile: (profile, options) => {
     let orderToPersist: AppStore['connectionsOrder'] | null = null
     set((state) => {
       const connectionsOrder = normalizeConnectionsOrder(state.connectionsOrder)
-      const order = connectionsOrder.llm
-      const existingIndex = state.profiles.findIndex((candidate) => candidate.id === profile.id)
-      const nextOrder = order.includes(profile.id) ? order : [profile.id, ...order]
-      const nextConnectionsOrder = { ...connectionsOrder, llm: nextOrder }
-      if (nextOrder !== order) orderToPersist = nextConnectionsOrder
-      return {
-        // A connection mutation is delivered both over WebSocket and in the
-        // initiating request's REST response. Either can arrive first, so treat
-        // adding an already-known id as an update instead of creating two rows.
-        profiles: existingIndex === -1
-          ? [profile, ...state.profiles]
-          : state.profiles.map((candidate, index) => index === existingIndex ? profile : candidate),
-        connectionsOrder: nextConnectionsOrder,
-      }
+      // A connection mutation is delivered both over WebSocket and in the
+      // initiating request's REST response. Either can arrive first, so treat
+      // adding an already-known id as an update/reposition instead of creating two rows.
+      const inserted = insertProfileWithOrder(state.profiles, connectionsOrder.llm, profile, options)
+      if (inserted.orderChanged) orderToPersist = { ...connectionsOrder, llm: inserted.order }
+      return { profiles: inserted.profiles }
     })
     // Pickers and startup hydration use this setting rather than the transient
-    // slice order, so a newly-prepended connection must update it as well.
-    if (orderToPersist) persistKey('connectionsOrder', orderToPersist, 'state-sync')
+    // slice order, so newly-added or duplicated connections must update it as well.
+    if (orderToPersist) get().setSetting('connectionsOrder', orderToPersist, 'state-sync')
   },
   updateProfile: (id, updates) =>
     set((state) => ({

@@ -1,3 +1,4 @@
+import { uuidv4 } from "../../utils/uuid";
 /**
  * Memory Cortex — Hierarchical memory consolidation.
  *
@@ -28,6 +29,7 @@ import type {
 } from "./config";
 import { getCortexConfig, listCortexFallbackEndpoints } from "./config";
 import { scoreChunkHeuristic } from "./salience-heuristic";
+import { CORTEX_CHUNK_WITHIN_LAG, getCortexChunkEndLimit, isCortexChunkWithinLag } from "./message-lag";
 
 type ConsolidationGenerateRawFn = (opts: {
   connectionId: string;
@@ -298,11 +300,19 @@ function resolveConsolidationSidecarOptions(
 
 // ─── Consolidation Pipeline ────────────────────────────────────
 
-/**
- * Check if consolidation is needed and run it if so.
- * Called after chunk creation, runs synchronously for extractive mode.
- */
-export async function maybeConsolidate(
+const consolidatingChats = new Set<string>();
+
+/** Run one due scene batch. All entry points share a per-chat guard because
+ * provider calls release the JS thread while summaries are in progress. */
+export async function maybeConsolidate(...args: Parameters<typeof consolidateNext>): Promise<boolean> {
+  const chatId = args[1];
+  if (consolidatingChats.has(chatId)) return false;
+  consolidatingChats.add(chatId);
+  try { return await consolidateNext(...args); }
+  finally { consolidatingChats.delete(chatId); }
+}
+
+async function consolidateNext(
   userId: string,
   chatId: string,
   config: ConsolidationConfig,
@@ -321,16 +331,17 @@ export async function maybeConsolidate(
   if (!config.enabled) return false;
 
   const db = getDb();
+  const endLimit = getCortexChunkEndLimit(chatId, getCortexConfig(userId).recentMessageLag);
 
   // Check if we have enough unconsolidated chunks to warrant consolidation.
   // Use a COUNT query first to avoid loading the entire result set into memory
   // (in long chats with a backlog, there can be thousands of unconsolidated chunks).
   const countRow = db
     .query(
-      `SELECT COUNT(*) as count FROM chat_chunks
-       WHERE chat_id = ? AND consolidation_id IS NULL`,
+      `SELECT COUNT(*) as count FROM chat_chunks cc
+       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL AND ${CORTEX_CHUNK_WITHIN_LAG}`,
     )
-    .get(chatId) as { count: number } | null;
+    .get(chatId, endLimit, endLimit) as { count: number } | null;
 
   if (!countRow || countRow.count < config.chunkThreshold) return false;
 
@@ -340,14 +351,14 @@ export async function maybeConsolidate(
       `SELECT cc.*, ms.score as salience_score, ms.emotional_tags as salience_emotional_tags
        FROM chat_chunks cc
        LEFT JOIN memory_salience ms ON ms.chunk_id = cc.id
-       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL
+       WHERE cc.chat_id = ? AND cc.consolidation_id IS NULL AND ${CORTEX_CHUNK_WITHIN_LAG}
        ORDER BY cc.message_range_start IS NULL ASC,
                 cc.message_range_start ASC,
                 cc.message_range_end ASC,
                 cc.id ASC
        LIMIT ?`,
     )
-    .all(chatId, config.chunksPerConsolidation) as any[];
+    .all(chatId, endLimit, endLimit, config.chunksPerConsolidation) as any[];
   if (batch.length === 0) return false;
 
   let summary: string;
@@ -369,6 +380,8 @@ export async function maybeConsolidate(
       extraScaffoldTags,
       resolvedSidecar,
     );
+    const currentLimit = getCortexChunkEndLimit(chatId, getCortexConfig(userId).recentMessageLag);
+    if (batch.some((chunk) => !isCortexChunkWithinLag(chatId, chunk.id, currentLimit))) return false;
 
     if (!decision.persist) {
       if (decision.status === "aborted") {
@@ -412,7 +425,7 @@ export async function maybeConsolidate(
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const consolidationId = crypto.randomUUID();
+  const consolidationId = uuidv4();
 
   // Insert consolidation record
   db.query(
@@ -467,7 +480,7 @@ async function maybeConsolidateArcs(
   samplingParameters?: Record<string, unknown>,
   extraScaffoldTags?: string[],
   sidecarOptions?: ConsolidationSidecarOptions,
-): Promise<void> {
+): Promise<boolean> {
   const db = getDb();
 
   // Check threshold with COUNT first, then fetch only the batch we need.
@@ -483,7 +496,7 @@ async function maybeConsolidateArcs(
     )
     .get(chatId, chatId) as { count: number } | null;
 
-  if (!countRow || countRow.count < config.arcThreshold) return;
+  if (config.arcThreshold < 1 || !countRow || countRow.count < config.arcThreshold) return false;
 
   const batch = db
     .query(
@@ -503,7 +516,7 @@ async function maybeConsolidateArcs(
   let arcSummary: string;
   let arcTitle: string | null = null;
 
-  if (sidecarOptions?.signal?.aborted) return;
+  if (sidecarOptions?.signal?.aborted) return false;
   sidecarOptions?.onProgress?.("arc");
 
   if (config.useSidecar && generateRawFn) {
@@ -523,7 +536,7 @@ async function maybeConsolidateArcs(
       } else {
         console.warn("[memory-cortex] Arc consolidation sidecar exhausted, skip persist");
       }
-      return;
+      return false;
     }
 
     if (decision.result && !decision.useExtractive) {
@@ -540,7 +553,7 @@ async function maybeConsolidateArcs(
   }
 
   const now = Math.floor(Date.now() / 1000);
-  const arcId = crypto.randomUUID();
+  const arcId = uuidv4();
 
   // Merge metadata from source consolidations
   const entityIdSet = new Set<string>();
@@ -576,6 +589,7 @@ async function maybeConsolidateArcs(
   console.info(
     `[memory-cortex] Created arc consolidation ${arcId} from ${batch.length} tier-1 consolidations`,
   );
+  return true;
 }
 
 // ─── Extractive Consolidation ──────────────────────────────────
@@ -932,9 +946,9 @@ export function getSummaryQualityIssue(
 }
 
 /**
- * Drain an existing chunk backlog after a rebuild. Rebuild ingestion uses
- * pre-computed extraction responses, so consolidation must run separately
- * with the real sidecar adapter after all chunks have been persisted.
+ * Drain due scene batches and pending arcs after live ingestion or a rebuild.
+ * Rebuild ingestion uses pre-computed extraction responses, so its summaries
+ * run separately with the real sidecar adapter after all chunks are persisted.
  */
 export async function consolidateBacklog(
   userId: string,
@@ -948,20 +962,27 @@ export async function consolidateBacklog(
   sidecarOptions?: ConsolidationSidecarOptions,
 ): Promise<number> {
   let created = 0;
-  if (sidecarOptions?.signal?.aborted) return created;
-  while (await maybeConsolidate(
-    userId,
-    chatId,
-    config,
-    generateRawFn,
-    sidecarConnectionId,
-    sidecarTimeoutMs,
-    samplingParameters,
-    extraScaffoldTags,
-    sidecarOptions,
-  )) {
-    created++;
-    if (sidecarOptions?.signal?.aborted) break;
+  if (!config.enabled || sidecarOptions?.signal?.aborted || consolidatingChats.has(chatId)) return created;
+  consolidatingChats.add(chatId);
+  try {
+    const resolvedSidecar = resolveConsolidationSidecarOptions(userId, sidecarConnectionId, sidecarTimeoutMs, sidecarOptions);
+    while (await consolidateNext(
+      userId, chatId, config, generateRawFn, sidecarConnectionId, sidecarTimeoutMs,
+      samplingParameters, extraScaffoldTags, resolvedSidecar,
+    )) {
+      created++;
+      if (resolvedSidecar.signal?.aborted) return created;
+    }
+    // A previous arc request may have failed after its scene summaries were
+    // saved. Retry that backlog even when no new scene batch is due.
+    while (await maybeConsolidateArcs(
+      userId, chatId, config, generateRawFn, sidecarConnectionId, sidecarTimeoutMs,
+      samplingParameters, extraScaffoldTags, resolvedSidecar,
+    )) {
+      if (resolvedSidecar.signal?.aborted) break;
+    }
+    return created;
+  } finally {
+    consolidatingChats.delete(chatId);
   }
-  return created;
 }

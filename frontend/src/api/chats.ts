@@ -1,6 +1,10 @@
+import type { ChatHistoryPage, ChatHistoryScope } from '../../../src/shared/chat-history-search'
+import type { AttachedLorebook } from '../../../src/shared/lorebook-controls'
+export type { ChatHistoryHit, ChatHistoryScope, ChatHistoryPage } from '../../../src/shared/chat-history-search'
 import { get, post, put, patch, del, upload, type RequestOptions } from './client'
+import { triggerUrlDownload } from '@/lib/downloads'
 import type {
-  Chat, CreateChatInput, CreateGroupChatInput, RecentChat, Message,
+  Chat, Character, CreateChatInput, CreateGroupChatInput, RecentChat, Message,
   CreateMessageInput, UpdateMessageInput, PaginatedResult,
   GroupedRecentChat, HiddenRecentChat, ChatSummary, ChatTreeNode, ChatMessageSearchResult
 } from '@/types/api'
@@ -68,6 +72,12 @@ export const chatsApi = {
     return get<PaginatedResult<GroupedRecentChat>>('/chats/recent-grouped', params)
   },
 
+  searchHistory(scope: ChatHistoryScope, mode: 'chats' | 'messages', q: string, cursor: string | null, options: RequestOptions) {
+    const params = 'characterId' in scope ? { character: scope.characterId }
+      : 'memberIds' in scope ? { members: scope.memberIds.join(',') } : { all: true }
+    return get<ChatHistoryPage>('/chats/history-search', { ...params, mode, q, cursor }, options)
+  },
+
   listHiddenFromRecent() {
     return get<HiddenRecentChat[]>('/chats/hidden-from-recent')
   },
@@ -84,6 +94,12 @@ export const chatsApi = {
 
   get(id: string, params?: { messages?: boolean }) {
     return get<Chat>(`/chats/${id}`, params)
+  },
+
+  open(id: string, limit: number, options?: RequestOptions) {
+    return get<{ chat: Chat; messages: PaginatedResult<Message>; characters: Character[] }>(
+      `/chats/${id}/open`, { limit }, options,
+    )
   },
 
   create(input: CreateChatInput) {
@@ -125,6 +141,16 @@ export const chatsApi = {
     return patch<ChatAppearanceResult>(`/chats/${id}/appearance`, action)
   },
 
+  listAttachedLorebooks(chatId: string, personaId: string | null, targetCharacterId: string | null, options?: RequestOptions) {
+    return get<AttachedLorebook[]>(`/chats/${chatId}/world-books`, {
+      persona_id: personaId, target_character_id: targetCharacterId,
+    }, options)
+  },
+
+  setWorldBookAttachment(chatId: string, bookId: string, attached: boolean) {
+    return put<Chat>(`/chats/${chatId}/world-books/${bookId}`, { attached })
+  },
+
   /**
    * Toggle one persona add-on for this chat. The server also records toggle
    * recency so competing avatar overrides resolve deterministically.
@@ -143,6 +169,14 @@ export const chatsApi = {
 
   exportChat(id: string) {
     return get<{ chat: Chat; messages: Message[] }>(`/chats/${id}/export`)
+  },
+
+  async downloadChatArchive(name: string, chats: Array<{ id: string; name: string }>) {
+    const prepared = await post<{ archiveUrl: string; filename: string; count: number }>(
+      '/chats/bulk-export/prepare', { name, chats },
+    )
+    await triggerUrlDownload(prepared.archiveUrl, prepared.filename)
+    return prepared.count
   },
 
   deleteCharacterChats(characterId: string) {
@@ -239,6 +273,15 @@ export const chatsApi = {
 }
 
 export const messagesApi = {
+  position(chatId: string, messageId: string, options: RequestOptions) {
+    return get<{ index_in_chat: number }>(`/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/position`, undefined, options)
+  },
+
+  before(chatId: string, boundary: { index: number; id: string }, limit: number, options?: RequestOptions) {
+    return get<{ data: Message[]; has_more: boolean; limit: number }>(`/chats/${chatId}/messages`, {
+      beforeIndex: boundary.index, beforeId: boundary.id, limit,
+    }, options)
+  },
   list(chatId: string, params?: { limit?: number; offset?: number; tail?: boolean }, options?: RequestOptions) {
     return get<PaginatedResult<Message>>(`/chats/${chatId}/messages`, params, options)
   },
@@ -259,6 +302,7 @@ export const messagesApi = {
     script_id: string
     action_id: string
     instance_id: string
+    action_signature?: string
   }) {
     return post<{
       message: Message
@@ -273,6 +317,7 @@ export const messagesApi = {
     script_id: string
     action_id: string
     instance_id: string
+    action_signature?: string
   }>) {
     return post<{
       messages: Message[]

@@ -1,6 +1,35 @@
-import type { GenerationResponse, StreamChunk, ToolCallResult } from "../types";
+import { uuidv4 } from "../../utils/uuid";
+import type { GenerationResponse, GenerationUsage, StreamChunk, ToolCallResult } from "../types";
 import { describeGenerationStop } from "../generation-stop";
 import { incompleteStream, readProviderSse, throwIfProviderError } from "../provider-sse";
+
+function readTokenCount(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function normalizeGoogleUsage(usage: Record<string, unknown>, grounding: unknown): GenerationUsage {
+  const promptTokens = readTokenCount(usage.promptTokenCount);
+  const candidateTokens = readTokenCount(usage.candidatesTokenCount) ?? 0;
+  const toolPromptTokens = readTokenCount(usage.toolUsePromptTokenCount) ?? 0;
+  const totalTokens = readTokenCount(usage.totalTokenCount);
+  // Google's total includes candidates, thoughts, and both kinds of prompt tokens.
+  const reasoningTokens = readTokenCount(usage.thoughtsTokenCount) ?? (
+    totalTokens !== undefined && promptTokens !== undefined
+      ? Math.max(0, totalTokens - promptTokens - toolPromptTokens - candidateTokens)
+      : 0
+  );
+  const completionTokens = candidateTokens + reasoningTokens;
+  return {
+    prompt_tokens: promptTokens ?? 0,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens ?? ((promptTokens ?? 0) + toolPromptTokens + completionTokens),
+    provider_raw: {
+      ...usage,
+      completion_tokens_details: { reasoning_tokens: reasoningTokens },
+      ...(grounding ? { groundingMetadata: grounding } : {}),
+    },
+  };
+}
 
 function parseGoogleChunk(data: any, replaySignatures: boolean): StreamChunk {
   const candidate = data.candidates?.[0];
@@ -12,7 +41,7 @@ function parseGoogleChunk(data: any, replaySignatures: boolean): StreamChunk {
     if (part.thought) reasoning += part.text || "";
     else if (part.functionCall) calls.push({
       name: part.functionCall.name, args: part.functionCall.args ?? {},
-      call_id: crypto.randomUUID(), thought_signature: part.thoughtSignature,
+      call_id: uuidv4(), thought_signature: part.thoughtSignature,
     });
     else text += part.text || "";
     if (replaySignatures && !part.functionCall && typeof part.thoughtSignature === "string") {
@@ -40,12 +69,7 @@ function parseGoogleChunk(data: any, replaySignatures: boolean): StreamChunk {
     ...(signature ? { thought_signature: signature } : {}),
     ...(reason ? { finish_reason: reason === "STOP" ? "stop" : reason } : {}),
     ...(details ? { stop_details: details } : {}),
-    ...(usage ? { usage: {
-      prompt_tokens: usage.promptTokenCount || 0,
-      completion_tokens: usage.candidatesTokenCount || 0,
-      total_tokens: usage.totalTokenCount || 0,
-      ...(grounding ? { provider_raw: { groundingMetadata: grounding } } : {}),
-    } } : {}),
+    ...(usage ? { usage: normalizeGoogleUsage(usage, grounding) } : {}),
   };
 }
 
@@ -65,6 +89,7 @@ export function parseGoogleResponse(data: any, provider: string, replaySignature
  * outcome until EOF so early STOP envelopes cannot hide later output/errors. */
 export async function* readGoogleStream(
   res: Response, provider: string, replaySignatures: boolean, signal?: AbortSignal,
+  onResponseActivity?: () => void,
 ): AsyncGenerator<StreamChunk> {
   let reason: string | undefined;
   let stopReceivedAt: number | undefined;
@@ -85,7 +110,7 @@ export async function* readGoogleStream(
         explanation: chunk.stop_details.explanation || details?.explanation || null,
       };
     }
-    if (chunk.tool_calls) toolCalls.push(...chunk.tool_calls);
+    if (chunk.tool_calls) { onResponseActivity?.(); toolCalls.push(...chunk.tool_calls); }
     if (chunk.usage) usage = chunk.usage;
     delete chunk.finish_reason;
     delete chunk.stop_details;

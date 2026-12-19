@@ -14,6 +14,9 @@
  *   - Clean stdin — children inherit no tty, so any prompt fails fast
  *     instead of hanging.
  */
+import { OWNED_BUN_ENV, subprocessSupervisor } from "../../../src/utils/subprocess-supervisor";
+import { ownSubprocessTree } from "../../../src/utils/subprocess-tree";
+
 export interface SpawnAsyncResult {
   exitCode: number;
   stdout: string;
@@ -105,16 +108,18 @@ export async function spawnAsync(
     : null;
   const startedAt = performance.now();
 
-  const proc = Bun.spawn({
+  const proc = subprocessSupervisor.track(Bun.spawn({
     cmd,
     cwd: opts.cwd,
-    env: opts.env,
+    env: { ...(opts.env ?? process.env), ...OWNED_BUN_ENV },
+    detached: process.platform !== "win32",
     windowsVerbatimArguments: opts.windowsVerbatimArguments,
     stdin: "ignore",
     stdout: opts.ignoreStdout ? "ignore" : "pipe",
     stderr: "pipe",
     ...(timeoutMs !== null ? { timeout: timeoutMs } : {}),
-  });
+  }), "runner-command", { owner: "runner" });
+  const tree = ownSubprocessTree(proc);
 
   // Bun's `killed` property means that the process has exited, not that its
   // native timeout killed it. Treating that flag as timeout evidence turns
@@ -141,7 +146,7 @@ export async function spawnAsync(
       proc.stderr as ReadableStream<Uint8Array> | null,
       (text) => opts.onOutput?.("stderr", text),
     );
-    const exitCode = await proc.exited;
+    const exitCode = await tree.exited;
 
     if (didTimeOut()) {
       await Promise.all([stdout.cancel(), stderr.cancel()]);
@@ -168,5 +173,8 @@ export async function spawnAsync(
       stderr: stderrMessage,
       timedOut,
     };
+  } finally {
+    tree.kill("SIGKILL");
+    await tree.exited;
   }
 }

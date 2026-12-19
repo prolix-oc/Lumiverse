@@ -1,17 +1,76 @@
 import { describe, expect, test } from 'bun:test'
-import type { DrawerLayoutItem } from '@/types/store'
+import type { DrawerLayoutItem, DrawerSettings } from '@/types/store'
 import {
   canonicalDrawerLayoutTabId,
   createDefaultDrawerLayout,
+  createDrawerLayoutFolderFromTabs,
   drawerLayoutItemKey,
   moveDrawerLayoutItem,
+  moveDrawerLayoutItemToRoot,
   reconcileDrawerLayout,
+  reconcileExtensionDrawerSettings,
   removeDrawerLayoutContainer,
   sanitizeDrawerLayout,
   updateDrawerLayoutFolderView,
 } from './drawer-layout'
 
 describe('drawer layout', () => {
+  test('removes uninstalled extension references from root, folders, order and visibility', () => {
+    const oldTab = 'spindle:old-install:tab:main:17'
+    const liveTab = 'spindle:live-install:tab:nested:tab:main:41'
+    const folder: Extract<DrawerLayoutItem, { type: 'folder' }> = {
+      type: 'folder', id: 'favorites', name: 'Favorites', icon: 'game', view: 'grid', children: [oldTab, liveTab, 'profile'],
+    }
+    const emptyFolder: Extract<DrawerLayoutItem, { type: 'folder' }> = {
+      type: 'folder', id: 'empty', name: 'Keep me', children: [oldTab],
+    }
+    const settings = {
+      side: 'left',
+      layout: [
+        { type: 'tab', tabId: oldTab },
+        { type: 'divider', id: 'tools', label: 'Tools' },
+        folder,
+        emptyFolder,
+        { type: 'tab', tabId: 'unknown-host-tab' },
+      ],
+      tabOrder: [oldTab, liveTab, 'profile'],
+      hiddenTabIds: [oldTab, liveTab, 'regex'],
+    } as DrawerSettings
+    const next = reconcileExtensionDrawerSettings(settings, new Set(['live-install']))
+    expect(next).toEqual({
+      ...settings,
+      layout: [
+        settings.layout[1],
+        { ...folder, children: [liveTab, 'profile'] },
+        { ...emptyFolder, children: [] },
+        settings.layout[4],
+      ],
+      tabOrder: [liveTab, 'profile'],
+      hiddenTabIds: [liveTab, 'regex'],
+    })
+    expect(settings.hiddenTabIds).toEqual([oldTab, liveTab, 'regex'])
+    expect(reconcileExtensionDrawerSettings(next, new Set(['live-install']))).toBe(next)
+  })
+
+  test('prunes legacy order and visibility without materializing a layout', () => {
+    const settings = {
+      tabOrder: ['profile', 'spindle:removed:tab:main', 'spindle:installed:tab:main:9'],
+      hiddenTabIds: ['spindle:removed:tab:main:12'],
+    } as DrawerSettings
+    const next = reconcileExtensionDrawerSettings(settings, new Set(['installed']))
+    expect(next.tabOrder).toEqual(['profile', 'spindle:installed:tab:main:9'])
+    expect(next.hiddenTabIds).toEqual([])
+    expect(next.layout).toBeUndefined()
+  })
+
+  test('keeps settings unchanged when every Spindle owner is installed', () => {
+    const settings = {
+      layout: [{ type: 'folder', id: 'tools', name: 'Tools', children: ['spindle:installed:tab:main:17', 'profile'] }],
+      tabOrder: ['spindle:installed:tab:main'], hiddenTabIds: ['spindle:installed:tab:main:17'],
+    } as DrawerSettings
+    expect(reconcileExtensionDrawerSettings(settings, new Set(['installed']))).toBe(settings)
+  })
+
   test('retires Council subpages from saved folders and legacy tab order', () => {
     const layout = reconcileDrawerLayout({
       layout: [{ type: 'folder', id: 'council-folder', name: 'Council', children: ['council', 'prompt', 'ooc', 'feedback', 'create'] }],
@@ -209,6 +268,71 @@ describe('drawer layout', () => {
       { type: 'tab', tabId: 'profile' },
       { type: 'tab', tabId: 'regex' },
     ])
+  })
+
+  test('a held tab-over-tab drop creates a folder at the target position', () => {
+    const layout: DrawerLayoutItem[] = [
+      { type: 'tab', tabId: 'a' },
+      { type: 'tab', tabId: 'b' },
+      { type: 'tab', tabId: 'c' },
+    ]
+    const next = createDrawerLayoutFolderFromTabs(layout, 'tab:a', 'tab:c')
+    expect(next).toHaveLength(2)
+    expect(next[0]).toEqual({ type: 'tab', tabId: 'b' })
+    expect(next[1]).toMatchObject({ type: 'folder', name: 'Folder', icon: 'folder', children: ['c', 'a'] })
+    expect((next[1] as Extract<DrawerLayoutItem, { type: 'folder' }>).id).toMatch(/^folder-/)
+    expect(layout).toHaveLength(3) // no mutation of persisted settings
+  })
+
+  test('dragging a child onto a root tab creates a sibling folder without nesting', () => {
+    const layout: DrawerLayoutItem[] = [
+      { type: 'folder', id: 'old', name: 'Old', children: ['a', 'b'] },
+      { type: 'tab', tabId: 'c' },
+    ]
+    const next = createDrawerLayoutFolderFromTabs(layout, 'tab:b', 'tab:c')
+    expect(next[0]).toEqual({ type: 'folder', id: 'old', name: 'Old', children: ['a'] })
+    expect(next[1]).toMatchObject({ type: 'folder', children: ['c', 'b'] })
+    expect(createDrawerLayoutFolderFromTabs(layout, 'folder:old', 'tab:c')).toEqual(layout)
+    expect(createDrawerLayoutFolderFromTabs(layout, 'tab:c', 'tab:a')).toEqual(layout)
+  })
+
+  test('a quick drop can place a tab ABOVE a folder, not just INSIDE it', () => {
+    const layout: DrawerLayoutItem[] = [
+      { type: 'folder', id: 'first', name: 'First', children: ['x', 'y'] },
+      { type: 'tab', tabId: 'z' },
+      { type: 'divider', id: 'line' },
+    ]
+    expect(moveDrawerLayoutItemToRoot(layout, 'tab:x', 'folder:first', 'before')).toEqual([
+      { type: 'tab', tabId: 'x' },
+      { type: 'folder', id: 'first', name: 'First', children: ['y'] },
+      { type: 'tab', tabId: 'z' },
+      { type: 'divider', id: 'line' },
+    ])
+    expect(moveDrawerLayoutItemToRoot(layout, 'tab:y', 'folder:first', 'after')).toEqual([
+      { type: 'folder', id: 'first', name: 'First', children: ['x'] },
+      { type: 'tab', tabId: 'y' },
+      { type: 'tab', tabId: 'z' },
+      { type: 'divider', id: 'line' },
+    ])
+  })
+
+  test('quick reordering and moving containers preserve root ordering', () => {
+    const layout: DrawerLayoutItem[] = [
+      { type: 'tab', tabId: 'a' },
+      { type: 'folder', id: 'tools', name: 'Tools', children: ['x'] },
+      { type: 'tab', tabId: 'b' },
+    ]
+    expect(moveDrawerLayoutItemToRoot(layout, 'tab:a', 'tab:b', 'after')).toEqual([
+      { type: 'folder', id: 'tools', name: 'Tools', children: ['x'] },
+      { type: 'tab', tabId: 'b' },
+      { type: 'tab', tabId: 'a' },
+    ])
+    expect(moveDrawerLayoutItemToRoot(layout, 'folder:tools', 'tab:a', 'before')).toEqual([
+      { type: 'folder', id: 'tools', name: 'Tools', children: ['x'] },
+      { type: 'tab', tabId: 'a' },
+      { type: 'tab', tabId: 'b' },
+    ])
+    expect(moveDrawerLayoutItemToRoot(layout, 'tab:x', 'folder:missing', 'before')).toEqual(layout)
   })
 
   test('deleting a folder spills its children back into the same root position', () => {

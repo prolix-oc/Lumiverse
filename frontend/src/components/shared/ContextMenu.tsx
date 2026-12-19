@@ -1,4 +1,4 @@
-import { useRef, useEffect, useLayoutEffect, type ReactNode } from 'react'
+import { useRef, useEffect, useEffectEvent, useLayoutEffect, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { getUiScale } from '@/lib/uiScale'
 import clsx from 'clsx'
@@ -36,6 +36,7 @@ interface ContextMenuProps {
   position: ContextMenuPos | null
   items: ContextMenuEntry[]
   onClose: () => void
+  focusOnOpen?: boolean
 }
 
 function isDivider(e: ContextMenuEntry): e is ContextMenuSection {
@@ -52,16 +53,12 @@ function isCustom(e: ContextMenuEntry): e is ContextMenuCustom {
 // as do Spindle extensions).
 const openMenus = new Map<symbol, () => void>()
 
-export default function ContextMenu({ position, items, onClose }: ContextMenuProps) {
+export default function ContextMenu({ position, items, onClose, focusOnOpen = false }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const instanceIdRef = useRef<symbol>(null as unknown as symbol)
   if (instanceIdRef.current === null) instanceIdRef.current = Symbol('ContextMenu')
 
-  // Keep the latest onClose accessible from the module-level registry without
-  // re-running the open/close effect whenever an inline `() => setX(null)`
-  // onClose prop gets a new identity.
-  const onCloseRef = useRef(onClose)
-  useEffect(() => { onCloseRef.current = onClose })
+  const dismissFromEffect = useEffectEvent(() => onClose())
 
   // Enforce the single-menu invariant. When this instance transitions to
   // visible, close every other registered menu and register ourselves. On
@@ -72,7 +69,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     for (const [key, close] of Array.from(openMenus)) {
       if (key !== me) close()
     }
-    openMenus.set(me, () => onCloseRef.current())
+    openMenus.set(me, () => dismissFromEffect())
     return () => {
       openMenus.delete(me)
     }
@@ -92,10 +89,10 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     const openedAt = performance.now()
     const handleDown = (e: MouseEvent | PointerEvent) => {
       if (performance.now() - openedAt < 150) return
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose()
+      if (ref.current && !ref.current.contains(e.target as Node)) dismissFromEffect()
     }
     const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape') dismissFromEffect()
     }
     // Dismiss on scroll, but only when the scroll moves the region the menu is
     // anchored to. Scroll events don't bubble, so capture phase hears every
@@ -114,7 +111,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
         target === document.documentElement ||
         target === document.body
       ) {
-        onClose()
+        dismissFromEffect()
         return
       }
       if (!(target instanceof Element)) return
@@ -126,7 +123,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
         position.y >= rect.top &&
         position.y <= rect.bottom
       ) {
-        onClose()
+        dismissFromEffect()
       }
     }
     document.addEventListener('mousedown', handleDown)
@@ -139,7 +136,7 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
       document.removeEventListener('keydown', handleKey)
       window.removeEventListener('scroll', handleScroll, true)
     }
-  }, [position, onClose])
+  }, [position])
 
   // Clamp to viewport.
   //
@@ -169,6 +166,13 @@ export default function ContextMenu({ position, items, onClose }: ContextMenuPro
     window.addEventListener('resize', clampPosition)
     return () => window.removeEventListener('resize', clampPosition)
   }, [position, items])
+
+  useEffect(() => {
+    const menu = ref.current
+    if (position && focusOnOpen && menu && !menu.contains(document.activeElement)) {
+      menu.querySelector<HTMLButtonElement>('button:enabled')?.focus()
+    }
+  }, [position, items, focusOnOpen])
 
   if (!position) return null
 

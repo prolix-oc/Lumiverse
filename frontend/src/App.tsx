@@ -1,5 +1,6 @@
 import { hasTauriDesktopBridge } from '@/lib/desktopWebView'
-import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
+import { Spinner } from '@/components/shared/Spinner'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { Outlet } from 'react-router'
 import { listen } from '@tauri-apps/api/event'
 import { useTranslation } from 'react-i18next'
@@ -11,20 +12,21 @@ import { installDesktopViewportZoom } from '@/lib/desktopViewportZoom'
 import { useCharacterTheme } from '@/hooks/useCharacterTheme'
 import { useCustomCSSApplicator } from '@/hooks/useCustomCSSApplicator'
 import { useAppInit } from '@/hooks/useAppInit'
+import { useUiLanguage } from '@/hooks/useUiLanguage'
 import { useIOSPushSync } from '@/hooks/useIOSPushSync'
+import { useIOSLiveActivities } from '@/hooks/useIOSLiveActivities'
 import { useDocumentTitle } from '@/hooks/useDocumentTitle'
 import ErrorBoundary from '@/components/shared/ErrorBoundary'
 import AuthGuard from '@/components/auth/AuthGuard'
 import ActiveTabGuard from '@/components/auth/ActiveTabGuard'
 import ViewportDrawer from '@/components/panels/ViewportDrawer'
-import CharacterEditorPage from '@/components/panels/character-browser/CharacterEditorPage'
 import ModalContainer from '@/components/modals/ModalContainer'
 import SpindleUIManager from '@/components/spindle/SpindleUIManager'
 import ToastContainer from '@/components/shared/ToastContainer'
 import WindowFileDropHost from '@/components/shared/WindowFileDropHost'
-import ConnectionLostOverlay from '@/components/shared/ConnectionLostOverlay'
 import ChatHeads from '@/components/chat-heads/ChatHeads'
 import WallpaperLayer from '@/components/shared/WallpaperLayer'
+import LiquidGlassFilters from '@/components/shared/LiquidGlassFilters'
 import useIsMobile from '@/hooks/useIsMobile'
 import { resolveChatWallpaper, resolveGlobalWallpaper } from '@/lib/wallpaper'
 import {
@@ -39,7 +41,7 @@ import { useBoundPresetSelection } from '@/hooks/useBoundPresetSelection'
 import { RouterContextExporter } from '@/lib/router-bridge'
 import { resolveDockPanelEdge } from '@/lib/spindle/dock-placement'
 import { installNotificationAudioPrimer } from '@/lib/notificationAudio'
-import { getSafeThemeState } from '@/lib/safeThemeMode'
+import { useSafeThemeState } from '@/lib/safeThemeMode'
 import DesktopFloatingWidgetHost from '@/components/spindle/DesktopFloatingWidgetHost'
 import {
   buildDesktopFloatingWidgetCatalog,
@@ -53,14 +55,21 @@ import styles from './App.module.css'
 import { acknowledgePendingConnectionsDeepLink } from '@/lib/uiProductivityDefaults'
 import { filterEnabledFrontendContributions } from '@/lib/spindle/frontend-extension-availability'
 import { installTauriSystemAudioSource } from '@/lib/spindle/system-audio-tauri'
+import { useDesktopKeybindings } from '@/hooks/useDesktopKeybindings'
 import { createDesktopDownloadFeedback, type DesktopDownloadEvent } from '@/lib/desktop-download-feedback'
 import { toast } from '@/lib/toast'
+import { useIOSDuoLayout } from '@/hooks/useIOSDuoLayout'
+import { duoChatStyle } from '@/lib/ios-duo-layout'
+import { useIOSShortcuts } from '@/hooks/useIOSShortcuts'
 
+const CharacterEditorPage = lazy(() => import('@/components/panels/character-browser/CharacterEditorPage'))
 const CustomCSSDock = lazy(() => import('@/components/modals/CustomCSSDock'))
+
 
 export { acknowledgePendingConnectionsDeepLink }
 
 export default function App() {
+  useIOSShortcuts()
   return (
     <AuthGuard>
       {isDesktopFloatingWidgetWindow()
@@ -74,17 +83,21 @@ function Application() {
   'use memo'
 
   const { t } = useTranslation('common')
-  const safeTheme = getSafeThemeState()
+  const safeTheme = useSafeThemeState()
+  const settingsLoaded = useStore((s) => s.settingsLoaded)
   useWebSocket()
-  useThemeApplicator()
+  useThemeApplicator(settingsLoaded)
   const desktopPinchZoomEnabled = useStore((s) => s.desktopPinchZoomEnabled)
   useEffect(() => desktopPinchZoomEnabled ? installDesktopViewportZoom() : undefined, [desktopPinchZoomEnabled])
   useCharacterTheme()
   useCustomCSSApplicator()
   useAppInit()
+  useUiLanguage()
   useIOSPushSync(useStore(s => s.isAuthenticated ? s.user?.id ?? null : null))
+  useIOSLiveActivities(useStore(s => s.isAuthenticated ? s.user?.id ?? null : s.isAuthLoading ? undefined : null))
   useDocumentTitle()
   useBadging()
+  useDesktopKeybindings()
   useTTSAutoPlay()
   useAutoSummarization()
   useBoundPresetSelection()
@@ -119,6 +132,10 @@ function Application() {
   }, [t])
 
   const isMobile = useIsMobile()
+  const [chatBackdrop, setChatBackdrop] = useState<HTMLDivElement | null>(null)
+  const drawerSide = useStore((s) => s.drawerSettings.side)
+  const duoAlwaysOpen = useStore((s) => s.drawerSettings.duoAlwaysOpen !== false)
+  const duoLayout = useIOSDuoLayout(drawerSide, duoAlwaysOpen)
   const customCSSDockUnavailable = useIsMobile(CUSTOM_CSS_DOCK_BREAKPOINT)
   const customCSSDockOpen = useStore((s) => s.customCSSDockOpen)
   const customCSSDockSize = useStore((s) => s.customCSSDockSize)
@@ -365,35 +382,53 @@ function Application() {
     }
   }, [modalWidthMode, modalMaxWidth])
 
+  // Mount the shell with all saved theme layers already hydrated. The startup
+  // request is independent of the slower providers/extensions bootstrap.
+  if (!settingsLoaded) return (
+    <div className={styles.startup} role="status" aria-label={t('actions.loading')}>
+      <Spinner size={28} />
+    </div>
+  )
+
   const content = isDesktopFloatingWidgetWindow() ? <DesktopFloatingWidgetHost /> : (
     <>
       <LazyMotion features={domAnimation} strict={false}>
         <MotionConfig reducedMotion="user">
-          <div
-            className={styles.app}
-            data-app-root=""
-            style={{
-              '--spindle-dock-left': `${dockInsets.left}px`,
-              '--spindle-dock-right': `${dockInsets.right}px`,
-              '--spindle-dock-top': `${dockInsets.top}px`,
-              '--spindle-dock-bottom': `${dockInsets.bottom}px`,
-            } as React.CSSProperties}
-          >
+          <div className={styles.appFrame} data-app-frame="">
+            <WallpaperLayer wallpaper={resolveGlobalWallpaper(wallpaper, isMobile)} settings={wallpaper} hidden={globalWallpaperHidden} fixed fadeInOnMount />
+            <div ref={setChatBackdrop} className={styles.chatBackdrop} aria-hidden="true" />
+            <div
+              className={duoLayout ? `${styles.app} ${styles.duoApp}` : styles.app}
+              data-app-root=""
+              data-duo-layout={duoLayout?.axis}
+              data-duo-drawer-side={duoLayout?.axis === 'horizontal' ? drawerSide : undefined}
+              style={{
+                '--spindle-dock-left': `${dockInsets.left}px`,
+                '--spindle-dock-right': `${dockInsets.right}px`,
+                '--spindle-dock-top': `${dockInsets.top}px`,
+                '--spindle-dock-bottom': `${dockInsets.bottom}px`,
+                '--duo-window-keyboard-inset-bottom': 'var(--app-keyboard-inset-bottom, 0px)',
+              } as React.CSSProperties}
+            >
               {safeTheme.active && (
                 <div className={styles.safeThemeBanner} role="status">
                   {t(`safeTheme.${safeTheme.source ?? 'url'}`)}
                 </div>
               )}
-              <WallpaperLayer wallpaper={resolveGlobalWallpaper(wallpaper, isMobile)} settings={wallpaper} hidden={globalWallpaperHidden} fixed fadeInOnMount />
+              <LiquidGlassFilters />
               <ErrorBoundary label="App">
                 {/* Mirrors react-router context out to detached drawer-tab roots */}
                 <RouterContextExporter />
-                <main className={styles.main}>
-                  <Outlet />
+                <main
+                  className={duoLayout ? `${styles.main} ${styles.duoMain}` : styles.main}
+                  data-duo-chat={duoLayout ? '' : undefined}
+                  style={duoLayout ? duoChatStyle(duoLayout) as React.CSSProperties : undefined}
+                >
+                  <Suspense fallback={<Spinner />}><Outlet context={duoLayout ? null : chatBackdrop} /></Suspense>
                 </main>
-                <ViewportDrawer />
+                <ViewportDrawer duoLayout={duoLayout} />
                 {!isDesktopFloatingWidgetWindow() && <WindowFileDropHost />}
-                {editingCharacterId && <CharacterEditorPage />}
+                {editingCharacterId && <Suspense fallback={null}><CharacterEditorPage /></Suspense>}
                 <ModalContainer />
                 {customCSSDockOpen && !customCSSDockUnavailable && (
                   <Suspense fallback={null}>
@@ -403,8 +438,8 @@ function Application() {
                 <SpindleUIManager />
                 <ToastContainer />
                 <ChatHeads />
-                <ConnectionLostOverlay />
               </ErrorBoundary>
+            </div>
           </div>
         </MotionConfig>
       </LazyMotion>

@@ -1,7 +1,10 @@
 import { Hono } from "hono";
 import { cpus, totalmem, freemem, platform, arch, release, hostname } from "os";
 import { join } from "path";
+import { statfsSync } from "node:fs";
+import { env } from "../env";
 import { getGitMetadata } from "../utils/git-metadata";
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 
 const app = new Hono();
 
@@ -22,8 +25,7 @@ function getGitInfo(): { branch: string; commit: string } {
 
 function getDiskUsage(): { total: number; used: number } | null {
   try {
-    const { statfsSync } = require("fs");
-    const stat = statfsSync("/");
+    const stat = statfsSync(env.dataDir);
     const total = stat.blocks * stat.bsize;
     const free = stat.bavail * stat.bsize;
     return { total, used: total - free };
@@ -58,6 +60,7 @@ app.get("/info", async (c) => {
       ? { total: totalmem(), free: freemem() }
       : { total: 0, free: 0 },
     disk: privileged ? disk : null,
+    subprocesses: privileged ? { parentPid: process.pid, processes: subprocessSupervisor.status } : undefined,
     backend: {
       version: await getBackendVersion(),
       runtime: `Bun ${Bun.version}`,

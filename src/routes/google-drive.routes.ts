@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 /**
  * Google Drive OAuth routes — PKCE flow for Desktop app credentials.
  *
@@ -11,7 +12,7 @@
 
 import { Hono } from "hono";
 import { requireOwner } from "../auth/middleware";
-import { getSecret, getSecretForStatus, putSecret, deleteSecret } from "../services/secrets.service";
+import { getSecret, getSecretForStatus, putSecret, putSecrets, deleteSecret } from "../services/secrets.service";
 import { env } from "../env";
 
 const app = new Hono();
@@ -85,6 +86,14 @@ const REFRESH_TOKEN_KEY = "google_drive_refresh_token";
 const ACCESS_TOKEN_KEY = "google_drive_access_token";
 const ACCESS_TOKEN_EXPIRY_KEY = "google_drive_access_token_expiry";
 
+function storeTokens(userId: string, tokens: { access_token: string; expires_in: number }, refreshToken?: string): Promise<void> {
+  return putSecrets(userId, {
+    [ACCESS_TOKEN_KEY]: tokens.access_token,
+    [ACCESS_TOKEN_EXPIRY_KEY]: String(Date.now() + tokens.expires_in * 1000),
+    ...(refreshToken ? { [REFRESH_TOKEN_KEY]: refreshToken } : {}),
+  });
+}
+
 // ─── Routes ─────────────────────────────────────────────────────────────────
 
 // All routes except the landing page require auth
@@ -118,7 +127,7 @@ app.get("/auth", async (c) => {
 
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = await computeCodeChallenge(codeVerifier);
-  const sessionToken = crypto.randomUUID();
+  const sessionToken = uuidv4();
 
   // The redirect URI is the frontend's origin + our landing path.
   // This must match what's registered in the Google Cloud Console.
@@ -236,16 +245,7 @@ app.post("/auth/callback", async (c) => {
   }
 
   const tokens = await tokenRes.json();
-  const { access_token, refresh_token, expires_in } = tokens;
-
-  // Store refresh token encrypted
-  if (refresh_token) {
-    putSecret(userId, REFRESH_TOKEN_KEY, refresh_token);
-  }
-
-  // Cache access token + expiry
-  putSecret(userId, ACCESS_TOKEN_KEY, access_token);
-  putSecret(userId, ACCESS_TOKEN_EXPIRY_KEY, String(Date.now() + (expires_in * 1000)));
+  await storeTokens(userId, tokens, tokens.refresh_token);
 
   return c.json({ success: true });
 });
@@ -336,8 +336,10 @@ app.get("/access-token", async (c) => {
   }
 
   // Check if cached access token is still valid
-  const cachedToken = await getSecret(userId, ACCESS_TOKEN_KEY);
-  const cachedExpiry = await getSecret(userId, ACCESS_TOKEN_EXPIRY_KEY);
+  const [cachedToken, cachedExpiry] = await Promise.all([
+    getSecret(userId, ACCESS_TOKEN_KEY),
+    getSecret(userId, ACCESS_TOKEN_EXPIRY_KEY),
+  ]);
   if (cachedToken && cachedExpiry) {
     const expiresAt = parseInt(cachedExpiry, 10);
     if (Date.now() < expiresAt - 60_000) {
@@ -347,6 +349,7 @@ app.get("/access-token", async (c) => {
   }
 
   // Refresh
+  const clientSecret = await getClientSecret(userId);
   const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -354,6 +357,7 @@ app.get("/access-token", async (c) => {
       client_id: clientId,
       refresh_token: refreshToken,
       grant_type: "refresh_token",
+      ...(clientSecret ? { client_secret: clientSecret } : {}),
     }),
   });
 
@@ -363,8 +367,7 @@ app.get("/access-token", async (c) => {
   }
 
   const tokens = await tokenRes.json();
-  putSecret(userId, ACCESS_TOKEN_KEY, tokens.access_token);
-  putSecret(userId, ACCESS_TOKEN_EXPIRY_KEY, String(Date.now() + (tokens.expires_in * 1000)));
+  await storeTokens(userId, tokens);
 
   return c.json({ access_token: tokens.access_token });
 });

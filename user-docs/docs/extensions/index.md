@@ -4,7 +4,7 @@ title: Extensions
 
 # Extensions
 
-Lumiverse supports extensions through **Spindle**, an isolated extension runtime. Extensions can add new features, modify behavior, and integrate with external services — all sandboxed inside a Bun Worker with a permission-gated RPC bridge to the rest of the app.
+Lumiverse supports extensions through **Spindle**. Extensions can add new features, modify behavior, and integrate with external services. Most interactions with the app go through Spindle's permission-gated APIs.
 
 ---
 
@@ -18,6 +18,7 @@ Lumiverse supports extensions through **Spindle**, an isolated extension runtime
 - Access the LLM generation pipeline (raw, batch, streaming, dry-run, observe)
 - Register embedding, text-to-speech, speech-to-text, and sidecar providers that appear in Lumiverse's native settings
 - Use the host speech-to-text API, including bundled on-device Whistle, with the `media` permission
+- Speak text or chat messages through your TTS connections with the `media` permission
 - Register **council tools** that show up in the Lumia Council
 - Register **command palette** entries scoped to global, chat, character, or landing contexts
 - Open **modal dialogs** (confirm, text input, custom) using Lumiverse's shared component library
@@ -45,6 +46,8 @@ Newly installed extensions are **disabled by default**. After install, flip the 
 ### Updating Extensions
 
 Each installed extension card has its own **Update** button that re-fetches and rebuilds from its source. The panel header also has an **Update All** action that walks through every git-sourced extension sequentially — disabled extensions are still updated but remain disabled afterward.
+
+Illarin extension deliveries require a local owner or administrator. An update must come from the Illarin server recorded at install time. Older Illarin installs without a recorded server stay available. Back up your extension data before reinstalling one from a trusted Illarin server to restore updates.
 
 ### Install Scope
 
@@ -81,6 +84,8 @@ Manual dragging is available when **All** is selected and search is empty. **Sho
 
 Every extension declares the permissions it needs in its manifest. Lumiverse splits them into two tiers:
 
+Turning off a permission records your decision across extension updates, restarts, and re-enables. Turn it back on under **Permissions** to restore it.
+
 ### Auto-Granted (non-privileged)
 
 These are granted automatically at install time. They're the building blocks for benign extensions that only add UI or react to events.
@@ -111,7 +116,7 @@ These can read sensitive data, modify pipeline behavior, or reach outside the sa
 | `push_notification` | Send push notifications to the user |
 | `image_gen` | Drive the image-generation pipeline |
 | `images` | Read and write the user's stored images |
-| `media` | Use media conversion and host speech-to-text; recording also requires microphone permission |
+| `media` | Use media conversion, host speech-to-text and text-to-speech; recording also requires microphone permission |
 | `web_search` | Read the user's configured web-search provider |
 | `characters` | Read and write character cards |
 | `chats` | Read and write chats and chat metadata |
@@ -124,6 +129,10 @@ These can read sensitive data, modify pipeline behavior, or reach outside the sa
 | `providers.tts.register` | Register a text-to-speech provider for the extension's installation scope |
 | `providers.stt.register` | Register a speech-to-text provider for the extension's installation scope |
 | `providers.sidecar.register` | Register a sidecar provider for the extension's installation scope |
+| `native_execution` | Launch programs on the server with the Lumiverse service account's access |
+
+!!! warning "Running native programs"
+    An extension with **Run native programs on this server** can start a headless browser or another program. Its runner can access files and network services available to the Lumiverse service account. Grant this only to extensions and dependencies you trust. **Enable All** leaves it unchecked until you explicitly allow it. Revoking the grant stops managed sessions, while independent programs and changes already made can outlast revocation.
 
 !!! tip "Why two tiers?"
     Auto-granted permissions cover surface area an extension needs just to *exist* (UI mounts, ephemeral storage, event tracking). Privileged permissions touch user data, the network, or the prompt pipeline — Lumiverse keeps them off by default so a misbehaving or compromised extension can't silently exfiltrate or rewrite content.

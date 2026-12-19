@@ -10,6 +10,7 @@ import { readDatabaseRow, runDatabaseStatement } from "../db/queries";
 import { regexTestSandboxed, shutdownRegexSandbox } from "../utils/regex-sandbox";
 import { createRuntimeTransport, type RuntimeTransport } from "../spindle/runtime-transport";
 import { resolveFfmpegBinary } from "../services/ffmpeg-binary.service";
+import { getYearInReviewAsync } from '../services/year-in-review.service';
 
 const root = resolve(import.meta.dir, "../..");
 const dataDir = process.env.DATA_DIR!;
@@ -26,6 +27,8 @@ try {
   await runDatabaseStatement("INSERT INTO bundle_check VALUES (?)", ["subprocess"]);
   assert.equal((await readDatabaseRow<{ value: string }>("SELECT value FROM bundle_check"))?.value, "subprocess");
   console.log("[bundle-check] Schema and database subprocess: OK");
+  assert.equal((await getYearInReviewAsync('bundle-check', new Date().getUTCFullYear(), 'UTC')).messages, 0);
+  console.log('[bundle-check] Read-only year review subprocess: OK');
   assert.equal((await regexTestSandboxed("hello", "i", "Hello Lumiverse", "Hi")).matches, 1);
   console.log("[bundle-check] Regex worker: OK");
   assert.match(await Bun.file(join(root, "frontend/dist/index.html")).text(), /<html/i);

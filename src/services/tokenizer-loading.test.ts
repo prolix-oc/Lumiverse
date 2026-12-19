@@ -1,15 +1,20 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { initDatabase, closeDatabase, getDb } from "../db/connection";
 import { tokenizerFingerprint } from "./tokenizer-resource-cache";
 import type { TokenizerResource } from "./tokenizer-resource-cache";
+import { TokenizerLoadError } from "./tokenizer-load-error";
 
 const tokens = Array.from({ length: 256 }, (_, i) => Buffer.from([i]).toString("base64"));
 const bpe = `! 0 ${tokens.join(" ")} YWI=`;
 let requested: string[] = [];
 let discarded: string[] = [];
 let read: (url: string) => Promise<TokenizerResource>;
-const payload = (text = bpe): TokenizerResource => ({ text, source: "network", expiresAt: Date.now() + 60_000 });
+const payload = (text = bpe): TokenizerResource => ({
+  text, digest: tokenizerFingerprint(text), parseMs: 0,
+  json: text.startsWith("{") ? JSON.parse(text) : undefined,
+  source: "network", expiresAt: Date.now() + 60_000,
+});
 mock.module("./tokenizer-resource-cache", () => ({ tokenizerFingerprint,
   readTokenizerResource: (url: string) => { requested.push(url); return read(url); },
   discardTokenizerResource: async (url: string) => { discarded.push(url); },
@@ -30,6 +35,37 @@ beforeEach(() => {
 afterEach(closeDatabase);
 
 describe("tokenizer loading lifecycle", () => {
+  test("foreground estimates and nullable counts leave a single shared load running", async () => {
+    let finish!: (value: TokenizerResource) => void;
+    read = () => new Promise(resolve => { finish = resolve; });
+    const [counter, count] = await Promise.all([
+      service.resolveCounter("model", 10),
+      service.countForModel("model", "ab", 10),
+    ]);
+    expect(counter.name).toBe("approximate");
+    expect(counter.metrics.instance).toBe("wait-timeout");
+    expect(count).toBeNull();
+    expect(requested).toHaveLength(1);
+
+    finish(payload());
+    expect(await service.countForModel("model", "ab")).toBe(1);
+    expect((await service.resolveCounter("model")).metrics.instance).toBe("hit");
+    expect(requested).toHaveLength(1);
+  });
+
+  test("fast failed loads log the failed resource and cause without logging its URL", async () => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      getDb().query("UPDATE tokenizer_configs SET config = ? WHERE id = 'test'")
+        .run(JSON.stringify({ url: "https://example.com/model?key=private", pat_str: ".+" }));
+      read = async () => { throw new TokenizerLoadError("download", "http-403", "Tokenizer resource returned HTTP 403"); };
+      await expect(service.countWithTokenizer("test", "ab")).rejects.toThrow("HTTP 403");
+      const output = warn.mock.calls.flat().join(" ");
+      expect(output).toContain("failed=true stage=model-download reason=http-403");
+      expect(output).not.toContain("key=private");
+    } finally { warn.mockRestore(); }
+  });
+
   test("an unusable vocabulary is discarded so the next retry can recover", async () => {
     read = async () => payload("<html>temporary upstream error</html>");
     expect((await service.resolveCounter("model")).name).toBe("approximate");

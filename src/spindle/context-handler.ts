@@ -8,7 +8,7 @@ export interface ContextHandler {
   priority: number; // lower = runs first
   /** Wall-clock budget for each invocation. Defaults to 10s. */
   timeoutMs?: number;
-  handler: (context: unknown, signal?: AbortSignal) => Promise<unknown>;
+  handler: (context: unknown, signal?: AbortSignal, userId?: string | null) => Promise<unknown>;
 }
 
 function getChatId(value: unknown): string | null {
@@ -26,7 +26,7 @@ class ContextHandlerChain {
 
     return () => {
       const idx = this.handlers.indexOf(handler);
-      if (idx !== -1) this.handlers.splice(idx, 1);
+      if (idx !== -1) this.handlers = this.handlers.toSpliced(idx, 1);
     };
   }
 
@@ -67,7 +67,7 @@ class ContextHandlerChain {
       const controller = new AbortController();
       try {
         result = await Promise.race([
-          handler.handler(result, controller.signal),
+          handler.handler(result, controller.signal, userId),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(
               () => {

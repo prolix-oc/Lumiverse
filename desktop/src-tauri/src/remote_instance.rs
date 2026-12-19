@@ -808,7 +808,7 @@ fn show_authorization(app: &AppHandle) {
             let _ = window.set_focus();
             return;
         }
-        match tauri::WebviewWindowBuilder::new(
+        match crate::profile::webview_window_builder(
             &handle,
             "desktop-authorization",
             tauri::WebviewUrl::App("authorization.html".into()),

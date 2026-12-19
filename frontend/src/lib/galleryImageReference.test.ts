@@ -45,6 +45,13 @@ describe('galleryImageMarkdown', () => {
 })
 
 describe('resolveGalleryImageSourcesInHtml', () => {
+  test('resolves creator note CSS backgrounds and unquoted HTML sources locally', () => {
+    expect(resolveGalleryImageSourcesInHtml(
+      '<style>.notes { background: url("gallery://image-1") }</style><div style="background:url(gallery://image-1)"><img src=gallery://image-1 class="notes"></div>',
+      { 'gallery://image-1': 'local image/id' },
+    )).toBe('<style>.notes { background: url(/api/v1/images/local%20image%2Fid) }</style><div style="background:url(/api/v1/images/local%20image%2Fid)"><img src="/api/v1/images/local%20image%2Fid" class="notes"></div>')
+  })
+
   test('loads the local image while preserving regex-authored styling', () => {
     expect(resolveGalleryImageSourcesInHtml(
       '<div class="frame"><img class="scene" src="gallery://image-1" style="width:42%;border-radius:8px" data-panel="hero"></div>',
@@ -63,5 +70,25 @@ describe('resolveGalleryImageSourcesInHtml', () => {
     expect(resolveGalleryImageSourcesInHtml(content, {
       'gallery://image-1': 'local-image-id',
     })).toBe(content)
+  })
+})
+
+describe('gallery source boundaries', () => {
+  test.each([
+    ["<IMG class='scene' SRC = 'gallery://first' style='width:42%' data-panel='hero'>", "<img class='scene' src='/api/v1/images/local%20image%2Fid' style='width:42%' data-panel='hero'>"],
+    ['<img src="gallery://first" src="gallery://last">', '<img src="/api/v1/images/local%20image%2Fid" src="gallery://last">'],
+    ['<img src="missing" src="gallery://first">', '<img src="missing" src="gallery://first">'],
+    ['<img data-src="gallery://first">', '<img data-src="gallery://first">'],
+    ['<img src="gallery://first\'>', '<img src="gallery://first\'>'],
+    ['<img src="gallery://a>b">', '<img src="/api/v1/images/greater-id">'],
+  ])('preserves gallery attributes and source selection for %s', (raw, expected) => {
+    expect(resolveGalleryImageSourcesInHtml(raw, { 'gallery://first': 'local image/id', 'gallery://last': 'last-id', 'gallery://a>b': 'greater-id' })).toBe(expected)
+  })
+
+  test('keeps malformed source runs unchanged', () => {
+    const raw = '<img '.repeat(512) + 'src="a" '.repeat(512)
+    expect(resolveGalleryImageSourcesInHtml(raw, { 'gallery://a': 'image-id' })).toBe(raw)
+    const invalid = '<img '.repeat(512) + 'src="" '.repeat(512) + '>'
+    expect(resolveGalleryImageSourcesInHtml(invalid, {})).toBe(invalid)
   })
 })

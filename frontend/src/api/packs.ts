@@ -36,8 +36,8 @@ export const packsApi = {
   },
 
   // Import / Export
-  importJson(payload: Record<string, any>) {
-    return post<PackWithItems>('/packs/import', payload)
+  importJson(payload: Record<string, any>, { isCustom = false }: { isCustom?: boolean } = {}) {
+    return post<PackWithItems>(isCustom ? '/packs/import?is_custom=true' : '/packs/import', payload)
   },
 
   importUrl(url: string) {

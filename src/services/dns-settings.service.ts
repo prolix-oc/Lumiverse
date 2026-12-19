@@ -120,9 +120,11 @@ export function getEffectiveDnsSettings(): ResolvedDnsSettings {
   return currentEffectiveSettings;
 }
 
-export function putDnsSettings(userId: string, input: unknown): DnsSettingsStatus {
+export function putDnsSettings(input: unknown): DnsSettingsStatus {
   const normalized = normalizeDnsSettings(input);
-  putSetting(userId, DNS_SETTINGS_KEY, normalized);
+  const ownerId = getFirstUserId();
+  if (!ownerId) throw new InvalidSettingError("Server owner is not initialized yet");
+  putSetting(ownerId, DNS_SETTINGS_KEY, normalized);
   return applyDnsSettings(normalized);
 }
 

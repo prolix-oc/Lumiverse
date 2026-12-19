@@ -9,11 +9,10 @@ import { Copy, Pencil, Trash2, EyeOff, Eye, BarChart3, Volume2, Square, Anchor }
 import { IconGitFork } from '@tabler/icons-react'
 import { useStore } from '@/store'
 import { requestHostIntent } from '@/lib/hostIntents'
-import { useLongPress } from '@/hooks/useLongPress'
+import { useMessageContextMenu } from '@/hooks/useMessageContextMenu'
 import { useMessagePlayback } from '@/hooks/useMessagePlayback'
 import useSwipeAction from '@/hooks/useSwipeAction'
 import useSwipeGesture from '@/hooks/useSwipeGesture'
-import { copyTextToClipboard, getSelectionTextWithin } from '@/lib/clipboard'
 import { scheduleReplay as scheduleSpindleInjectionReplay } from '@/lib/spindle/dom-injection-registry'
 import MessageContent from './MessageContent'
 import MessageEditArea from './MessageEditArea'
@@ -23,10 +22,12 @@ import MessageActions from './MessageActions'
 import MessageSelectCheckbox from './MessageSelectCheckbox'
 import SwipeControls from './SwipeControls'
 import GreetingNav from './GreetingNav'
+import GreetingImage from './GreetingImage'
+import { useGreetingMessageImage } from '@/hooks/useGreetingMessageImage'
 import ReasoningBlock from './ReasoningBlock'
 import StreamingIndicator from './StreamingIndicator'
 import LazyImage from '@/components/shared/LazyImage'
-import ContextMenu, { type ContextMenuEntry, type ContextMenuPos } from '@/components/shared/ContextMenu'
+import ContextMenu, { type ContextMenuEntry } from '@/components/shared/ContextMenu'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import type { Message } from '@/types/api'
 import type { GenerationMetrics } from '@/types/ws-events'
@@ -202,6 +203,7 @@ export default function MinimalMessageDefault({
   const swipeGesturesEnabled = useStore((s) => s.swipeGesturesEnabled)
   const showMessageTokenCount = useStore((s) => s.showMessageTokenCount ?? true)
   const messageContextMenuEnabled = useStore((s) => s.messageContextMenuEnabled ?? true)
+  const greeting = useGreetingMessageImage(message, displayContent, !isEditing && !isActivelyStreaming)
   // Keep a MessageAudioSlot wrapper mounted on every assistant bubble when
   // TTS is enabled, and on either side whenever an audio attachment exists.
   // See BubbleMessageDefault for the full rationale.
@@ -226,7 +228,6 @@ export default function MinimalMessageDefault({
     return scheduleSpindleInjectionReplay(message.id, cardRef.current)
   }, [message.id])
 
-  const [contextMenuPos, setContextMenuPos] = useState<ContextMenuPos | null>(null)
   const { handleSwipe } = useSwipeAction(message, chatId)
   const onSwipeLeft = useCallback(() => handleSwipe('left'), [handleSwipe])
   const onSwipeRight = useCallback(() => handleSwipe('right'), [handleSwipe])
@@ -249,48 +250,13 @@ export default function MinimalMessageDefault({
   const canUseTtsAction = canPlay && (!isUser || !audioAttachment)
   const canOpenContextMenu = !isEditing && !isSelectMode && messageContextMenuEnabled
 
-  const closeContextMenu = useCallback(() => setContextMenuPos(null), [])
+  const { position: contextMenuPos, close: closeContextMenu, copy: handleCopy, handlers: contextMenuHandlers } =
+    useMessageContextMenu(cardRef, canOpenContextMenu, message.content)
 
   const contextAction = useCallback((action: () => void) => {
     closeContextMenu()
     action()
   }, [closeContextMenu])
-
-  const handleCopy = useCallback(() => {
-    const selected = getSelectionTextWithin(cardRef.current)
-    copyTextToClipboard(selected || message.content).catch(console.error)
-  }, [message.content])
-
-  const longPress = useLongPress({
-    onLongPress: (pos) => {
-      if (canOpenContextMenu) setContextMenuPos(pos)
-    },
-  })
-
-  const isRegexActionEvent = useCallback((e: React.SyntheticEvent) => {
-    const path = typeof e.nativeEvent.composedPath === 'function'
-      ? e.nativeEvent.composedPath()
-      : [e.target]
-
-    return path.some((node) => (
-      node instanceof Element
-      && node.hasAttribute('data-lumiverse-regex-action')
-    ))
-  }, [])
-
-  const handleContextMenu = useCallback((e: React.MouseEvent) => {
-    if (!canOpenContextMenu) return
-    if (isRegexActionEvent(e)) {
-      e.preventDefault()
-      return
-    }
-    longPress.onContextMenu(e)
-  }, [canOpenContextMenu, isRegexActionEvent, longPress])
-
-  const handleTouchStart = useCallback((e: React.TouchEvent) => {
-    if (!canOpenContextMenu || isRegexActionEvent(e)) return
-    longPress.onTouchStart(e)
-  }, [canOpenContextMenu, isRegexActionEvent, longPress])
 
   const contextMenuItems: ContextMenuEntry[] = useMemo(() => [
     {
@@ -379,10 +345,7 @@ export default function MinimalMessageDefault({
       )}
       data-message-id={message.id}
       onClick={isSelectMode ? onToggleSelect : undefined}
-      onContextMenu={handleContextMenu}
-      onTouchStart={canOpenContextMenu ? handleTouchStart : undefined}
-      onTouchMove={canOpenContextMenu ? longPress.onTouchMove : undefined}
-      onTouchEnd={canOpenContextMenu ? longPress.onTouchEnd : undefined}
+      {...contextMenuHandlers}
     >
       {/* Avatar */}
       <div
@@ -450,6 +413,16 @@ export default function MinimalMessageDefault({
 
         {/* Content */}
         <span data-spindle-mount="message_body_before" data-spindle-scope={`message:${message.id}:minimal:body-before`} style={{ display: 'contents' }} />
+        {greeting.image && greeting.position === 'top' && (
+          <GreetingImage
+            key={greeting.image.url}
+            src={greeting.image.url}
+            alt={greeting.image.alt}
+            position="top"
+            onError={greeting.handleImageError}
+            onReady={greeting.handleImageReady}
+          />
+        )}
         {isEditing ? (
           <MessageEditArea
             editContent={editContent}
@@ -462,20 +435,31 @@ export default function MinimalMessageDefault({
             editReasoning={showReasoningEditor ? editReasoning : undefined}
             onChangeReasoning={showReasoningEditor ? setEditReasoning : undefined}
           />
-        ) : displayContent ? (
+        ) : greeting.content ? (
           <MessageContent
-            content={displayContent}
+            content={greeting.content}
             isUser={isUser}
             userName={macroUserName}
             isStreaming={isActivelyStreaming}
             messageId={message.id}
             chatId={chatId}
+            tagDisplaySwipeIndex={message.swipe_id ?? 0}
             depth={depth}
             findQuery={findQuery}
           />
         ) : isActivelyStreaming ? (
           <StreamingIndicator />
         ) : null}
+        {greeting.image && greeting.position === 'bottom' && (
+          <GreetingImage
+            key={greeting.image.url}
+            src={greeting.image.url}
+            alt={greeting.image.alt}
+            position="bottom"
+            onError={greeting.handleImageError}
+            onReady={greeting.handleImageReady}
+          />
+        )}
         <span data-spindle-mount="message_body_after" data-spindle-scope={`message:${message.id}:minimal:body-after`} style={{ display: 'contents' }} />
 
         {/* User attachments render after content */}

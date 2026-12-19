@@ -27,6 +27,26 @@ describe("GuidedReasoningStreamParser", () => {
     expect(parser.flush()).toEqual({ content: "", reasoning: "" });
   });
 
+  test("separates successive reasoning blocks across every split in a multi-block chunk", () => {
+    const input = "Before<private>plan</private>Between<private>revise</private>After";
+    for (let split = 0; split <= input.length; split++) {
+      const parser = new GuidedReasoningStreamParser({ prefix: "<private>", suffix: "</private>" }, true);
+      const parts = [parser.push(input.slice(0, split)), parser.push(input.slice(split)), parser.flush()];
+      expect(parts.map(part => part.content).join("")).toBe("BeforeBetweenAfter");
+      expect(parts.map(part => part.reasoning).join("")).toBe("planrevise");
+    }
+  });
+
+  test("continues scanning after repeated reasoning blocks in one chunk", () => {
+    const parser = new GuidedReasoningStreamParser({ prefix: "<think>", suffix: "</think>" }, true);
+    const count = 10_000;
+    expect(parser.push("<think>plan</think>".repeat(count) + "Answer")).toEqual({
+      content: "Answer",
+      reasoning: "plan".repeat(count),
+    });
+    expect(parser.flush()).toEqual({ content: "", reasoning: "" });
+  });
+
   test("drops structural leading blank lines after stripped reasoning at the start of a stream", () => {
     const parser = new GuidedReasoningStreamParser({ prefix: "<think>", suffix: "</think>" }, true);
 
@@ -108,7 +128,7 @@ describe("reasoning delimiter helpers", () => {
   test("wraps streamed tagged CoT into reasoning chunks", async () => {
     async function* source() {
       yield { token: "<thi" };
-      yield { token: "nk>plan</think>Answer", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
+      yield { token: "nk>plan</think><think>revise</think>Answer", usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 } };
       yield { token: "", finish_reason: "stop" as const };
     }
 
@@ -120,7 +140,7 @@ describe("reasoning delimiter helpers", () => {
     expect(chunks).toEqual([
       {
         token: "Answer",
-        reasoning: "plan",
+        reasoning: "planrevise",
         usage: { prompt_tokens: 1, completion_tokens: 2, total_tokens: 3 },
       },
       {
@@ -140,5 +160,23 @@ describe("reasoning delimiter helpers", () => {
     for await (const chunk of wrapDelimitedReasoningStream(source(), { prefix: "<think>", suffix: "</think>" }, true)) chunks.push(chunk);
     expect(chunks.map(c => c.token).join("")).toBe("Partial<thi");
     expect(chunks.at(-1)).toMatchObject({ finish_reason: "refusal", stop_details: details, stop_sequence: null });
+  });
+
+  test("keeps native reasoning blocks with the tool calls while parsing tagged CoT", async () => {
+    const toolCalls = [{ name: "lookup", args: { city: "SF" }, call_id: "call_1" }];
+    const thinkingBlocks = [{ type: "thinking" as const, thinking: "Look it up.", signature: "opaque-signature" }];
+    const reasoningDetails = [{ type: "reasoning.encrypted", data: "encrypted-reasoning" }];
+    async function* source() {
+      yield { token: "<thi" };
+      yield { token: "nk>plan</think>Answer" };
+      yield { token: "", finish_reason: "tool_calls", tool_calls: toolCalls, thinking_blocks: thinkingBlocks, reasoning_details: reasoningDetails };
+    }
+    const chunks = [];
+    for await (const chunk of wrapDelimitedReasoningStream(source(), { prefix: "<think>", suffix: "</think>" }, true)) chunks.push(chunk);
+    expect(chunks).toEqual([
+      { token: "Answer", reasoning: "plan" },
+      { token: "", tool_calls: toolCalls, thinking_blocks: thinkingBlocks, reasoning_details: reasoningDetails },
+      { token: "", finish_reason: "tool_calls" },
+    ]);
   });
 });

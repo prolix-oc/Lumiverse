@@ -20,6 +20,8 @@
     "untitledBlock": "Blocco senza titolo",
     "variableCount_one": "variabile {{count}}",
     "variableCount_other": "Variabili {{count}}",
+    "placementSummary": "Posizionamento: {{role}} · {{position}}",
+    "placementSummaryWithDepth": "Posizionamento: {{role}} · {{position}} · profondità {{depth}}",
     "resetAll": "Reimposta tutto",
     "saving": "Salvataggio…",
     "resetToDefault": "Reimposta ai valori predefiniti"
@@ -39,7 +41,41 @@
     "noVoices": "Nessuna voce disponibile — usa la connessione predefinita",
     "connectionDefault": "Connessione predefinita",
     "connectionAria": "connessione {{label}}",
-    "voiceAria": "voce {{label}}"
+    "voiceAria": "voce {{label}}",
+    "voiceLibrary": "Libreria voci"
+  },
+  "voiceLibrary": {
+    "title": "Libreria voci ElevenLabs",
+    "hint": "Sfoglia le voci della community e usane una direttamente. Le voci della libreria richiedono un piano ElevenLabs a pagamento per l'uso tramite API.",
+    "search": "Cerca voci per nome o descrizione…",
+    "clearSearch": "Cancella ricerca voci",
+    "language": "Lingua",
+    "searchLanguages": "Cerca lingue…",
+    "allLanguages": "Tutte le lingue",
+    "gender": "Genere",
+    "allGenders": "Tutti i generi",
+    "female": "Femminile",
+    "male": "Maschile",
+    "neutral": "Neutro",
+    "sort": "Ordina per",
+    "trending": "Di tendenza",
+    "latest": "Più recenti",
+    "mostUsers": "Più utenti",
+    "mostUsed": "Più usate",
+    "loading": "Caricamento voci…",
+    "empty": "Nessuna voce corrisponde alla ricerca. Prova un'altra ricerca o cancella i filtri.",
+    "loadFailed": "Impossibile caricare la libreria voci.",
+    "retry": "Riprova",
+    "selected": "Selezionata",
+    "creditMultiplier": "{{rate}}× crediti",
+    "liveModeration": "Moderazione live",
+    "noticePeriod_one": "Periodo di preavviso di {{count}} giorno",
+    "noticePeriod_other": "Periodo di preavviso di {{count}} giorni",
+    "preview": "Ascolta",
+    "previewAria": "Ascolta {{name}}",
+    "useVoice": "Usa voce",
+    "useVoiceAria": "Usa {{name}}",
+    "close": "Chiudi"
   },
   "folderDropdown": {
     "noFolder": "Nessuna cartella",
@@ -53,7 +89,17 @@
     "cancelRename": "Annulla rinomina"
   },
   "imageLightbox": {
-    "loadFailed": "Caricamento immagine fallito"
+    "loadFailed": "Caricamento immagine fallito",
+    "copyImage": "Copia immagine",
+    "downloadImage": "Scarica immagine",
+    "deleteImage": "Elimina immagine",
+    "copied": "Immagine copiata negli appunti",
+    "copyFailed": "Impossibile copiare l'immagine negli appunti",
+    "downloadFailed": "Impossibile scaricare l'immagine",
+    "deleteFailed": "Impossibile eliminare l'immagine",
+    "deleteTitle": "Eliminare l'immagine?",
+    "deleteMessage": "Questa azione non può essere annullata.",
+    "delete": "Elimina"
   },
   "inputPrompt": {
     "submit": "Invia"
@@ -68,17 +114,21 @@
     "dismiss": "Scarta"
   },
   "imageCrop": {
+    "failed": "Impossibile ritagliare questa immagine. Prova con un'immagine più piccola o un'animazione più breve.",
     "zoom": "Zoom",
     "cropping": "Ritaglio...",
     "confirm": "Conferma"
   },
   "searchableSelect": {
+    "recentlyUsed": "Usate di recente",
+    "selectedCount": "{{count}} selezionati",
     "placeholder": "Seleziona…",
     "searchPlaceholder": "Ricerca…",
     "emptyMessage": "Nessuna opzione disponibile",
     "noResultsMessage": "Nessuna corrispondenza",
     "uncategorized": "Non classificato",
-    "clear": "Nessuno"
+    "clear": "Nessuno",
+    "clearSearch": "Cancella ricerca"
   },
   "expandedTextEditor": {
     "collapseEditor": "Comprimi l'editor",
@@ -87,7 +137,19 @@
     "insertMacro": "Inserisci una macro",
     "previewMarkdown": "Anteprima Markdown",
     "editMarkdown": "Modifica Markdown",
-    "searchMacros": "Cerca macro..."
+    "searchMacros": "Cerca macro...",
+    "clearMacroSearch": "Cancella ricerca macro",
+    "find": "Trova",
+    "findAndReplace": "Trova e sostituisci",
+    "findPlaceholder": "Trova in questo campo…",
+    "clearFind": "Cancella testo di ricerca",
+    "previousMatch": "Corrispondenza precedente",
+    "nextMatch": "Corrispondenza successiva",
+    "closeFind": "Chiudi controlli di ricerca",
+    "replacePlaceholder": "Sostituisci con…",
+    "replaceWith": "Sostituisci con",
+    "replace": "Sostituisci",
+    "replaceAll": "Sostituisci tutto"
   },
   "spindle": {
     "systemAudio": {

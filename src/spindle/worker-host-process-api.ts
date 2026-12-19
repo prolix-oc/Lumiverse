@@ -1,9 +1,10 @@
+import { uuidv4 } from "../utils/uuid";
 import * as managerSvc from "./manager.service";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { createRuntimeTransport, type RuntimeTransport } from "./runtime-transport";
 import type { SpindleManifest } from "lumiverse-spindle-types";
-import { join, resolve, sep } from "path";
+import { join } from "path";
 
 const MAX_BACKEND_PROCESSES = 16;
 export type FrontendProcessState = "starting" | "running" | "stopping" | "stopped" | "completed" | "failed" | "timed_out";
@@ -11,9 +12,9 @@ export type BackendProcessState = FrontendProcessState;
 type FrontendProcessExitReason = "completed" | "failed" | "stopped" | "timed_out" | "frontend_unloaded" | "backend_unloaded" | "replaced";
 type BackendProcessExitReason = "completed" | "failed" | "stopped" | "timed_out" | "backend_unloaded" | "replaced";
 type FrontendProcessInfo = { processId: string; kind: string; key?: string; state: FrontendProcessState; userId?: string; metadata?: Record<string, unknown>; startedAt: string; readyAt?: string; lastHeartbeatAt?: string; endedAt?: string; exitReason?: FrontendProcessExitReason; error?: string; };
-type FrontendProcessRecord = FrontendProcessInfo & { requestId: string; startupTimer: ReturnType<typeof setTimeout> | null; heartbeatTimer: ReturnType<typeof setTimeout> | null; startupTimeoutMs: number; heartbeatTimeoutMs: number; stopReason?: string; };
+type FrontendProcessRecord = FrontendProcessInfo & { startupRequestId: string | null; startupTimer: ReturnType<typeof setTimeout> | null; heartbeatTimer: ReturnType<typeof setTimeout> | null; startupTimeoutMs: number; heartbeatTimeoutMs: number; stopReason?: string; };
 type BackendProcessInfo = { processId: string; entry: string; kind: string; key?: string; state: BackendProcessState; userId?: string; metadata?: Record<string, unknown>; startedAt: string; readyAt?: string; lastHeartbeatAt?: string; endedAt?: string; exitReason?: BackendProcessExitReason; error?: string; };
-type BackendProcessRecord = BackendProcessInfo & { requestId: string; runtime: RuntimeTransport; startupTimer: ReturnType<typeof setTimeout> | null; heartbeatTimer: ReturnType<typeof setTimeout> | null; stopTimer: ReturnType<typeof setTimeout> | null; startupTimeoutMs: number; heartbeatTimeoutMs: number; stopReason?: string; };
+type BackendProcessRecord = BackendProcessInfo & { startupRequestId: string | null; runtime: RuntimeTransport; startupTimer: ReturnType<typeof setTimeout> | null; heartbeatTimer: ReturnType<typeof setTimeout> | null; stopTimer: ReturnType<typeof setTimeout> | null; startupTimeoutMs: number; heartbeatTimeoutMs: number; stopReason?: string; };
 type BackendProcessRuntimeInit = { processId: string; entry: string; entryPath: string; kind: string; key?: string; payload?: unknown; metadata?: Record<string, unknown>; userId?: string; };
 type HostToBackendProcessRuntime = { type: "init"; process: BackendProcessRuntimeInit } | { type: "stop"; reason?: string } | { type: "message"; payload: unknown };
 type BackendProcessRuntimeToHost = { type: "ready" } | { type: "heartbeat" } | { type: "message"; payload: unknown } | { type: "complete" } | { type: "fail"; error: string } | { type: "stopped" };
@@ -23,10 +24,9 @@ export type WorkerHostProcessApiContext = {
   manifest: SpindleManifest;
   installScope: "operator" | "user";
   installedByUserId: string | null;
+  getDelegatedUserId?: () => string | undefined;
   storageRootPath: () => string;
   post: (message: any) => void;
-  resolve: (requestId: string, result: unknown) => void;
-  reject: (requestId: string, error: unknown) => void;
 };
 
 /** Owns all managed frontend/backend process records, timers, and runtime handles. */
@@ -43,27 +43,38 @@ export class WorkerHostProcessApi {
   private get installScope(): "operator" | "user" { return this.context.installScope; }
   private get installedByUserId(): string | null { return this.context.installedByUserId; }
   private postToWorker(message: any): void { this.context.post(message); }
-  private resolveRequest(requestId: string, result: unknown): void { this.context.resolve(requestId, result); }
-  private rejectRequest(requestId: string, error: unknown): void { this.context.reject(requestId, error); }
   private getStorageRootPath(_identifier?: string): string { return this.context.storageRootPath(); }
+
+  private respondToStartup(
+    record: FrontendProcessRecord | BackendProcessRecord,
+    response: { result: FrontendProcessInfo | BackendProcessInfo } | { error: string },
+  ): void {
+    const requestId = record.startupRequestId;
+    if (requestId === null) return;
+    record.startupRequestId = null;
+    this.postToWorker({ type: "response", requestId, ...response });
+  }
 
   private sendFrontendProcessEvent(userId: string, payload: Record<string, unknown>): void {
     eventBus.emit(EventType.SPINDLE_FRONTEND_PROCESS, { extensionId: this.extensionId, identifier: this.manifest.identifier, ...payload }, userId);
   }
 
   private resolveFrontendProcessUserId(userId?: string): string {
-    if (this.installScope === "user") {
-      if (!this.installedByUserId) {
-        throw new Error("Extension owner is not set");
-      }
-      return this.installedByUserId;
-    }
+    const resolved = this.processUserFilter(userId);
+    if (!resolved) throw new Error("userId is required when spawning a managed process");
+    return resolved;
+  }
 
-    if (typeof userId !== "string" || !userId.trim()) {
-      throw new Error("userId is required when spawning a managed process");
-    }
+  private processUserFilter(userId?: string): string | undefined {
+    const scoped = this.context.getDelegatedUserId?.() ?? (this.installScope === "user" ? this.installedByUserId : undefined);
+    if (scoped === null) throw new Error("Extension owner is not set");
+    if (scoped) return scoped;
+    return typeof userId === "string" ? userId.trim() || undefined : undefined;
+  }
 
-    return userId.trim();
+  private matchesProcessUser(record: { userId?: string }, userId?: string): boolean {
+    const resolved = this.processUserFilter(userId);
+    return resolved === undefined || record.userId === resolved;
   }
 
   private buildFrontendProcessKey(userId: string, kind: string, key: string): string {
@@ -180,6 +191,7 @@ export class WorkerHostProcessApi {
         this.buildFrontendProcessKey(record.userId ?? "", record.kind, record.key)
       );
     }
+    this.respondToStartup(record, { error: error ?? `Frontend process ${exitReason} before it became ready` });
   }
 
   private getFrontendProcessRecord(processId: string): FrontendProcessRecord | null {
@@ -203,6 +215,7 @@ export class WorkerHostProcessApi {
           this.buildFrontendProcessKey(record.userId ?? "", record.kind, record.key)
         );
       }
+      this.respondToStartup(record, { error: "Frontend process stopped before it became ready" });
     }
   }
 
@@ -335,6 +348,7 @@ export class WorkerHostProcessApi {
         this.buildBackendProcessKey(record.userId ?? "", record.kind, record.key)
       );
     }
+    this.respondToStartup(record, { error: error ?? `Backend process ${exitReason} before it became ready` });
   }
 
   private getBackendProcessRecord(processId: string): BackendProcessRecord | null {
@@ -354,16 +368,8 @@ export class WorkerHostProcessApi {
       throw new Error("backend process entry must be a built JavaScript file");
     }
 
-    const repoPath = managerSvc.getRepoPath(this.manifest.identifier);
-    const repoAbs = resolve(repoPath);
-    const entryPath = resolve(repoAbs, normalized);
-    const insideRepo = entryPath === repoAbs || entryPath.startsWith(`${repoAbs}${sep}`);
-    if (!insideRepo) {
-      throw new Error(`Path traversal detected in backend process entry: ${entry}`);
-    }
-    if (!(await Bun.file(entryPath).exists())) {
-      throw new Error(`Backend process entry not found: ${normalized}`);
-    }
+    const entryPath = managerSvc.resolveManagedBackendEntry(this.manifest.identifier, normalized);
+    if (!entryPath) throw new Error(`Backend process entry not found: ${normalized}`);
 
     const blocked = managerSvc.detectDangerousBackendCapabilities(
       await Bun.file(entryPath).text(),
@@ -398,11 +404,7 @@ export class WorkerHostProcessApi {
           lastHeartbeatAt: now,
         });
         this.armBackendHeartbeatTimer(record);
-        this.postToWorker({
-          type: "response",
-          requestId: record.requestId,
-          result: this.snapshotBackendProcess(record),
-        });
+        this.respondToStartup(record, { result: this.snapshotBackendProcess(record) });
         return;
       }
 
@@ -425,26 +427,17 @@ export class WorkerHostProcessApi {
       }
 
       case "complete": {
-        if (record.state === "starting") {
-          this.rejectRequest(record.requestId, new Error("Backend process completed before it became ready"));
-        }
         this.finalizeBackendProcess(record, "completed", "completed");
         return;
       }
 
       case "fail": {
         const error = message.error?.trim() || "Backend process failed";
-        if (record.state === "starting") {
-          this.rejectRequest(record.requestId, new Error(error));
-        }
         this.finalizeBackendProcess(record, "failed", "failed", error);
         return;
       }
 
       case "stopped": {
-        if (record.state === "starting") {
-          this.rejectRequest(record.requestId, new Error("Backend process stopped before it became ready"));
-        }
         this.finalizeBackendProcess(record, "stopped", "stopped");
         return;
       }
@@ -461,11 +454,6 @@ export class WorkerHostProcessApi {
     if (!record) return;
 
     const details = error?.message || `Backend process exited (code=${exitCode ?? "null"}, signal=${signalCode ?? "null"})`;
-    if (record.state === "starting") {
-      this.rejectRequest(record.requestId, new Error(details));
-      this.finalizeBackendProcess(record, "failed", "failed", details);
-      return;
-    }
     if (record.state === "stopping") {
       this.finalizeBackendProcess(record, "stopped", "stopped");
       return;
@@ -491,6 +479,7 @@ export class WorkerHostProcessApi {
           this.buildBackendProcessKey(record.userId ?? "", record.kind, record.key)
         );
       }
+      this.respondToStartup(record, { error: "Backend process stopped before it became ready" });
     }
   }
 
@@ -517,7 +506,7 @@ export class WorkerHostProcessApi {
           error: undefined,
         });
         this.armFrontendHeartbeatTimer(record);
-        this.resolveRequest(record.requestId, this.snapshotFrontendProcess(record));
+        this.respondToStartup(record, { result: this.snapshotFrontendProcess(record) });
         break;
       }
       case "heartbeat": {
@@ -543,21 +532,13 @@ export class WorkerHostProcessApi {
           return;
         }
         const message = error?.trim() || "Frontend process failed";
-        if (record.state === "starting") {
-          this.clearFrontendProcessTimers(record);
-          this.finalizeFrontendProcess(record, "failed", "failed", message);
-          this.rejectRequest(processId, new Error(message));
-        } else {
-          this.finalizeFrontendProcess(record, "failed", "failed", message);
-        }
+        this.finalizeFrontendProcess(record, "failed", "failed", message);
         break;
       }
       case "frontend_unloaded": {
         if (record.state === "starting") {
           const message = "Frontend extension unloaded before the process became ready";
-          this.clearFrontendProcessTimers(record);
           this.finalizeFrontendProcess(record, "failed", "frontend_unloaded", message);
-          this.rejectRequest(processId, new Error(message));
           return;
         }
         this.finalizeFrontendProcess(record, "stopped", "frontend_unloaded", error);
@@ -590,7 +571,7 @@ export class WorkerHostProcessApi {
       if (!kind) throw new Error("kind is required");
 
       const userId = this.resolveFrontendProcessUserId(options?.userId);
-      const processId = crypto.randomUUID();
+      const processId = uuidv4();
       const key = typeof options?.key === "string" && options.key.trim() ? options.key.trim() : undefined;
       const startupTimeoutMs = Math.max(1_000, Math.min(120_000, Math.round(options?.startupTimeoutMs ?? 15_000)));
       const heartbeatTimeoutMs = Math.max(0, Math.min(120_000, Math.round(options?.heartbeatTimeoutMs ?? 15_000)));
@@ -605,16 +586,13 @@ export class WorkerHostProcessApi {
               throw new Error(`Frontend process already exists for kind \"${kind}\" and key \"${key}\"`);
             }
             this.requestFrontendProcessStop(existing, "replaced");
-            if (existing.state === "starting") {
-              this.rejectRequest(existing.requestId, new Error("Frontend process was replaced before it became ready"));
-            }
             this.finalizeFrontendProcess(existing, "stopped", "replaced");
           }
         }
       }
 
       const record: FrontendProcessRecord = {
-        requestId,
+        startupRequestId: requestId,
         processId,
         kind,
         ...(key ? { key } : {}),
@@ -643,7 +621,6 @@ export class WorkerHostProcessApi {
         if (!latest || latest.state !== "starting") return;
         this.requestFrontendProcessStop(latest, "timed_out");
         this.finalizeFrontendProcess(latest, "timed_out", "timed_out", "Frontend process startup timed out");
-        this.rejectRequest(requestId, new Error("Frontend process startup timed out"));
       }, startupTimeoutMs);
 
       this.sendFrontendProcessEvent(userId, {
@@ -664,12 +641,7 @@ export class WorkerHostProcessApi {
     filter?: { userId?: string; kind?: string; key?: string; state?: FrontendProcessState }
   ): void {
     try {
-      const userId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof filter?.userId === "string" && filter.userId.trim()
-            ? filter.userId.trim()
-            : undefined;
+      const userId = this.processUserFilter(filter?.userId);
       const items = Array.from(this.frontendProcesses.values())
         .filter((record) => {
           if (userId && record.userId !== userId) return false;
@@ -691,7 +663,7 @@ export class WorkerHostProcessApi {
       this.postToWorker({
         type: "response",
         requestId,
-        result: record ? this.snapshotFrontendProcess(record) : null,
+        result: record && this.matchesProcessUser(record) ? this.snapshotFrontendProcess(record) : null,
       });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message });
@@ -709,13 +681,7 @@ export class WorkerHostProcessApi {
         this.postToWorker({ type: "response", requestId, result: undefined });
         return;
       }
-      const resolvedUserId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof options?.userId === "string" && options.userId.trim()
-            ? options.userId.trim()
-            : undefined;
-      if (resolvedUserId && record.userId !== resolvedUserId) {
+      if (!this.matchesProcessUser(record, options?.userId)) {
         throw new Error("processId does not belong to the requested userId");
       }
       if (record.state === "starting" || record.state === "running") {
@@ -725,6 +691,7 @@ export class WorkerHostProcessApi {
           record.startupTimer = null;
         }
         this.transitionFrontendProcess(record, "stopping");
+        this.respondToStartup(record, { error: "Frontend process stopped before it became ready" });
       }
       this.requestFrontendProcessStop(record, options?.reason ?? "stopped");
       this.postToWorker({ type: "response", requestId, result: undefined });
@@ -736,7 +703,7 @@ export class WorkerHostProcessApi {
   handleFrontendProcessSend(processId: string, payload: unknown, userId?: string): void {
     const record = this.getFrontendProcessRecord(processId);
     if (!record) return;
-    if (this.installScope === "operator" && userId && record.userId !== userId) return;
+    if (!this.matchesProcessUser(record, userId)) return;
     this.sendFrontendProcessEvent(record.userId ?? this.resolveFrontendProcessUserId(userId), {
       action: "message",
       processId,
@@ -758,12 +725,13 @@ export class WorkerHostProcessApi {
       replaceExisting?: boolean;
     }
   ): Promise<void> {
+    let startingRecord: BackendProcessRecord | undefined;
     try {
       const entryPath = await this.resolveBackendProcessEntryPath(options?.entry ?? "");
       const entry = typeof options?.entry === "string" ? options.entry.trim().replace(/\\/g, "/") : "";
       const kind = typeof options?.kind === "string" && options.kind.trim() ? options.kind.trim() : entry;
       const userId = this.resolveFrontendProcessUserId(options?.userId);
-      const processId = crypto.randomUUID();
+      const processId = uuidv4();
       const key = typeof options?.key === "string" && options.key.trim() ? options.key.trim() : undefined;
       const startupTimeoutMs = Math.max(1_000, Math.min(120_000, Math.round(options?.startupTimeoutMs ?? 15_000)));
       const heartbeatTimeoutMs = Math.max(0, Math.min(120_000, Math.round(options?.heartbeatTimeoutMs ?? 15_000)));
@@ -776,9 +744,6 @@ export class WorkerHostProcessApi {
           if (existing) {
             if (!options?.replaceExisting) {
               throw new Error(`Backend process already exists for kind \"${kind}\" and key \"${key}\"`);
-            }
-            if (existing.state === "starting") {
-              this.rejectRequest(existing.requestId, new Error("Backend process was replaced before it became ready"));
             }
             this.clearBackendProcessTimers(existing);
             try {
@@ -818,7 +783,7 @@ export class WorkerHostProcessApi {
       });
 
       const record: BackendProcessRecord = {
-        requestId,
+        startupRequestId: requestId,
         runtime,
         processId,
         entry,
@@ -835,6 +800,7 @@ export class WorkerHostProcessApi {
         heartbeatTimeoutMs,
       };
 
+      startingRecord = record;
       this.backendProcesses.set(processId, record);
       if (key) {
         this.backendProcessKeyIndex.set(
@@ -854,7 +820,6 @@ export class WorkerHostProcessApi {
           // ignore
         }
         this.finalizeBackendProcess(latest, "timed_out", "timed_out", "Backend process startup timed out");
-        this.rejectRequest(requestId, new Error("Backend process startup timed out"));
       }, startupTimeoutMs);
 
       runtime.postMessage({
@@ -870,8 +835,18 @@ export class WorkerHostProcessApi {
           ...(userId ? { userId } : {}),
         },
       } satisfies HostToBackendProcessRuntime);
-    } catch (err: any) {
-      this.postToWorker({ type: "response", requestId, error: err.message });
+    } catch (err: unknown) {
+      const error = err instanceof Error ? err.message : String(err);
+      if (!startingRecord) {
+        this.postToWorker({ type: "response", requestId, error });
+        return;
+      }
+      this.finalizeBackendProcess(startingRecord, "failed", "failed", error);
+      try {
+        startingRecord.runtime.terminate(true);
+      } catch {
+        // The runtime may already have exited.
+      }
     }
   }
 
@@ -880,12 +855,7 @@ export class WorkerHostProcessApi {
     filter?: { userId?: string; kind?: string; key?: string; state?: BackendProcessState }
   ): void {
     try {
-      const userId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof filter?.userId === "string" && filter.userId.trim()
-            ? filter.userId.trim()
-            : undefined;
+      const userId = this.processUserFilter(filter?.userId);
       const items = Array.from(this.backendProcesses.values())
         .filter((record) => {
           if (userId && record.userId !== userId) return false;
@@ -907,7 +877,7 @@ export class WorkerHostProcessApi {
       this.postToWorker({
         type: "response",
         requestId,
-        result: record ? this.snapshotBackendProcess(record) : null,
+        result: record && this.matchesProcessUser(record) ? this.snapshotBackendProcess(record) : null,
       });
     } catch (err: any) {
       this.postToWorker({ type: "response", requestId, error: err.message });
@@ -925,13 +895,7 @@ export class WorkerHostProcessApi {
         this.postToWorker({ type: "response", requestId, result: undefined });
         return;
       }
-      const resolvedUserId =
-        this.installScope === "user"
-          ? this.installedByUserId ?? undefined
-          : typeof options?.userId === "string" && options.userId.trim()
-            ? options.userId.trim()
-            : undefined;
-      if (resolvedUserId && record.userId !== resolvedUserId) {
+      if (!this.matchesProcessUser(record, options?.userId)) {
         throw new Error("processId does not belong to the requested userId");
       }
       if (record.state === "starting" || record.state === "running") {
@@ -941,6 +905,7 @@ export class WorkerHostProcessApi {
           record.startupTimer = null;
         }
         this.transitionBackendProcess(record, "stopping");
+        this.respondToStartup(record, { error: "Backend process stopped before it became ready" });
         this.armBackendStopTimer(record);
       }
       record.runtime.postMessage({
@@ -956,7 +921,7 @@ export class WorkerHostProcessApi {
   handleBackendProcessSend(processId: string, payload: unknown, userId?: string): void {
     const record = this.getBackendProcessRecord(processId);
     if (!record) return;
-    if (this.installScope === "operator" && userId && record.userId !== userId) return;
+    if (!this.matchesProcessUser(record, userId)) return;
     record.runtime.postMessage({ type: "message", payload } satisfies HostToBackendProcessRuntime);
   }
 

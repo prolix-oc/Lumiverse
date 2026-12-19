@@ -10,6 +10,8 @@ API connections, presets, and normal account preferences belong in Lumiverse's s
 
 ## Find and edit the file
 
+With Desktop's built-in server, edit [`server.env` in the data folder](../getting-started/desktop-tray.md#built-in-server-environment).
+
 Your `.env` is in the Lumiverse folder, beside `start.ps1`, `start.sh`, and `.env.example`. Open a terminal in that folder:
 
 === "Windows"
@@ -80,7 +82,7 @@ Prefer **Settings → Operator → Trusted Hostnames** for a specific public add
 |----------|--------------------|-----------------|
 | `TRUSTED_ORIGINS` | Localhost, `127.0.0.1`, and detected LAN IPv4 origins at `PORT` | Comma-separated allowed origins, such as `http://localhost:7860,https://app.example.com`. Include the scheme and any non-default port. Operator-configured trusted hosts also contribute allowed origins. |
 | `TRUST_ANY_ORIGIN` | `false` | Set exactly `true` to enable broad Remote Mode. Allows any origin; use named trusted hosts when you only need a particular address. |
-| `TRUSTED_PROXIES` | Empty | Comma-separated proxy IPs or CIDRs allowed to supply forwarded host/protocol headers. For a local HTTP proxy, for example, `127.0.0.1`. Without this list, forwarded host/protocol headers are not trusted; client-IP handling retains its private-peer fallback. |
+| `TRUSTED_PROXIES` | Empty | Comma-separated proxy IPs or CIDRs allowed to supply forwarded host, protocol, and client IP headers. An empty list leaves Lumiverse using the direct peer address for rate limits and lockouts. |
 | `AUTH_BASE_URL` | Approved request origin | Optional fixed origin for authentication/OAuth, such as `https://app.example.com`. Normally use Trusted Hostnames instead. |
 | `AUTH_SECRET` | Derived from the identity file | Explicit authentication signing secret. Normally leave unset. |
 | `ENCRYPTION_KEY` | Identity-file key | Legacy/manual encryption-key override. Preserve an existing value during migration; do not invent a new one for a working install. |
@@ -89,6 +91,10 @@ Prefer **Settings → Operator → Trusted Hostnames** for a specific public add
 
 !!! note "Unset does not mean unrestricted"
     Leaving `TRUSTED_ORIGINS` unset uses the local/LAN defaults above. It does not enable `TRUST_ANY_ORIGIN`.
+
+If you relied on automatic trust for a local or LAN proxy, add the proxy's connection address to `TRUSTED_PROXIES` and restart Lumiverse. Use exact addresses where possible, such as `127.0.0.1` for a proxy that connects over IPv4 loopback.
+
+At the public-facing proxy, replace or remove incoming `Forwarded`, `X-Forwarded-For`, and `X-Real-IP`. For example, a single proxy can set `X-Forwarded-For` to the client's connection address and clear the other two headers. With multiple proxies, have the public-facing proxy start a fresh chain, have each subsequent proxy append its incoming peer, and list the addresses of those proxy hops.
 
 ## Direct HTTPS certificates
 
@@ -107,7 +113,9 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 
 | Variable | Default | Values and behavior |
 |----------|---------|---------------------|
-| `LUMIVERSE_SMOL` | Enabled | Launcher's lower-memory Bun mode. Set `false`, `0`, `off`, or `no` to disable; other values keep it enabled. Applies to server launches through the start scripts or runner. |
+| `LUMIVERSE_SMOL` | Enabled | Lower-memory mode for the main backend. Set `false` or `0` to disable it. Source launchers also accept `off` and `no`. |
+| `LUMIVERSE_SPINDLE_PREBUNDLE` | Disabled | Set `true` or `1` to try the [prebundled Spindle runtime](#spindle-runtime-prebundle) in backend extension subprocesses. |
+| `BUN_OPTIONS` | Unset | Extra Bun runtime flags. Use `--smol` to also enable smaller heaps for Bun extension subprocesses. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKER` | Enabled when compatible | Set exactly `false` to assemble prompts in the main process. Incompatible extension hooks can also cause an automatic fallback. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_WORKERS` | Requests `2` | Positive worker count, capped by available CPU parallelism. |
 | `LUMIVERSE_PROMPT_ASSEMBLY_IDLE_MS` | `600000` (10 minutes) | Worker idle timeout, clamped to `30000`–`1800000` (30 seconds–30 minutes). |
@@ -116,7 +124,19 @@ These are optional tuning or troubleshooting settings. Keep defaults unless you 
 | `LUMIVERSE_LANCEDB_STARTUP_MAINTENANCE` | Enabled | Deferred LanceDB maintenance after startup. Set `false`, `0`, `no`, or `off` to disable; maintenance can then be run from Operator. |
 | `LUMIVERSE_SQLITE_MMAP_ENABLED` | `false` | Set exactly `true` to opt into SQLite memory-mapped I/O. Normally leave disabled: filesystem or disk-space failures can crash the process. |
 | `LUMIVERSE_SQLITE_MMAP_DISABLED` | Unset | Legacy kill switch: exactly `true` overrides the mmap opt-in. |
-| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | Maximum inline tool rounds per generation; a number of at least `1`, rounded down. |
+| `LUMIVERSE_INLINE_TOOL_MAX_ROUNDS` | `3` | Default rounds of inline tool execution per reply when the account leaves **Max tool rounds** blank in **Settings → MCP Servers**. Accepts a number of at least `1`, rounded down. |
+
+### Spindle runtime prebundle
+
+Add the following line to the checkout's `.env` or Desktop's `server.env`, then restart the server. With Docker Compose, pass the setting through the Lumiverse service's `environment` entries and apply it with `docker compose up -d`.
+
+```dotenv
+LUMIVERSE_SPINDLE_PREBUNDLE=true
+```
+
+Each backend extension loads the shared Spindle runtime bundle in its own subprocess. Lumiverse uses the packaged bundle when available or builds it once per backend session from a source checkout. If the build fails, Lumiverse uses the TypeScript entry.
+
+Look for `Using the packaged worker runtime bundle` or `Built the worker runtime bundle for this backend session` in the backend log. This is experimental, and memory savings vary by platform and workload. To return to the default, remove the entry or set it to `false`, then restart.
 
 ## Disk health
 
@@ -149,7 +169,7 @@ Replace `example.extension` with the installed extension's actual identifier.
 
 ## Vector database overrides
 
-Normally configure this through Operator. Setting `LUMIVERSE_VECTOR_STORE_PROVIDER` overrides the stored configuration and makes the connection read-only in the Operator UI. Provider credentials here are secrets.
+Normally configure this through Operator. Setting `LUMIVERSE_VECTOR_STORE_PROVIDER` overrides the stored provider and connection and makes those fields read-only in the Operator UI. Saved runtime tuning remains effective. Provider credentials here are secrets.
 
 | Variable | Default | What it changes |
 |----------|---------|-----------------|
@@ -157,11 +177,13 @@ Normally configure this through Operator. Setting `LUMIVERSE_VECTOR_STORE_PROVID
 | `LUMIVERSE_QDRANT_URL` | Empty | Qdrant server URL when using that provider. |
 | `LUMIVERSE_QDRANT_API_KEY` | Empty | Optional Qdrant authentication key. |
 | `LUMIVERSE_MILVUS_ADDRESS` | Empty | Milvus server address. |
+| `LUMIVERSE_MILVUS_DATABASE` | Server default | Milvus database shared by runtime and maintenance tools. |
 | `LUMIVERSE_MILVUS_USERNAME` | Empty | Milvus username. |
 | `LUMIVERSE_MILVUS_PASSWORD` | Empty | Milvus password. |
 | `LUMIVERSE_MILVUS_SSL` | `false` | Set exactly `true` for a TLS connection to Milvus. |
 | `LUMIVERSE_MILVUS_CONNECT_TIMEOUT_MS` | Provider default | Positive connection timeout in milliseconds. |
 | `LUMIVERSE_MILVUS_REQUEST_TIMEOUT_MS` | Provider default | Non-negative request timeout in milliseconds; `0` is accepted. |
+| `LUMIVERSE_MILVUS_FLUSH_POLICY` | `per_write` | Set `manual` to flush during explicit maintenance, using Strong reads for visibility. A policy saved in Operator takes precedence. Validate with the [Milvus maintenance tools](../settings/milvus-maintenance.md) before enabling. |
 
 ## Migration and remote files
 

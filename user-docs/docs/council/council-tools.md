@@ -74,6 +74,18 @@ Each Loom Tool has:
 - **Result Variable** — Where the result is stored (accessible via `{{loomCouncilResult::variable_name}}`)
 - **Store in Deliberation** — Whether results appear in the deliberation block
 
+### Giving feedback a distinct voice
+
+By default, sidecar feedback is analytical. To make a custom tool sound like an inner voice, ask for that form in the tool's **Prompt**, not in the chat. For example:
+
+> Give one short, labeled inner aside in the assigned member's voice. Notice one concrete detail from the scene and offer an interpretation. Do not advance the scene or decide what the player's character thinks or does.
+
+That changes what appears in **Council → Feedback**. If you also want the main reply to include inner asides, enable **Store in Deliberation**, include `{{lumiaCouncilDeliberation}}` in the active preset, and add an explicit presentation instruction to that preset:
+
+> Where useful, adapt one or two Council observations into short, labeled inner asides. Keep them separate from character dialogue and leave the player's choices open.
+
+Without a preset instruction for inner voices or active OOC commentary, the main model uses Council feedback silently.
+
 ---
 
 ## MCP Tools
@@ -89,7 +101,9 @@ Use these tools when they help answer the user's request:
 {{/if}}
 ```
 
-The native function definitions are sent automatically with the model request. You can also assign MCP tools to Council members for Council execution.
+The native function definitions are sent automatically with the model request. Lumiverse sends tool results back to the model in the same generation so it can use them in its reply or make another tool call. You can also assign MCP tools to Council members for Council execution.
+
+Set **Max tool rounds** in **Settings → MCP Servers** to change how many rounds of inline tool calls can run per reply on your account. Enter 1–20 or leave the field blank to use the server default, which is normally three rounds.
 
 ---
 

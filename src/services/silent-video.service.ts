@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { existsSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { extname, join } from "path";
@@ -206,10 +207,10 @@ function parseFfmpegSpeed(value: string | undefined): number | null {
 }
 
 async function probeInputVideo(ffmpeg: string, inputPath: string): Promise<VideoInputProbe> {
-  const proc = Bun.spawn([ffmpeg, "-hide_banner", "-i", inputPath], {
+  const proc = subprocessSupervisor.track(Bun.spawn([ffmpeg, "-hide_banner", "-i", inputPath], {
     stdout: "ignore",
     stderr: "pipe",
-  });
+  }), "video-conversion");
   const stderr = proc.stderr ? await Bun.readableStreamToText(proc.stderr as ReadableStream) : "";
   await proc.exited;
   return parseFfmpegVideoProbe(stderr);
@@ -319,7 +320,7 @@ async function runFfmpeg(args: string[], options?: RunFfmpegOptions): Promise<bo
   if (!ffmpeg) return false;
 
   const wantProgress = typeof options?.onProgress === "function";
-  const proc = Bun.spawn([
+  const proc = subprocessSupervisor.track(Bun.spawn([
     ffmpeg,
     "-hide_banner",
     "-loglevel",
@@ -329,7 +330,7 @@ async function runFfmpeg(args: string[], options?: RunFfmpegOptions): Promise<bo
   ], {
     stdout: wantProgress ? "pipe" : "ignore",
     stderr: "ignore",
-  });
+  }), "video-conversion");
   const progressTask =
     wantProgress && proc.stdout
       ? consumeFfmpegProgress(

@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import { Hono } from "hono";
 import { resolve, dirname } from "path";
 import { homedir } from "os";
@@ -411,7 +412,7 @@ app.post("/execute", async (c) => {
   const permissionError = await ensureMigrationTargetAccess(c, targetUserId);
   if (permissionError) return permissionError;
 
-  const migrationId = crypto.randomUUID();
+  const migrationId = uuidv4();
   const migrationScope = {
     characters: !!scope.characters,
     worldBooks: !!scope.worldBooks,
@@ -419,6 +420,8 @@ app.post("/execute", async (c) => {
     chats: !!scope.chats,
     groupChats: !!scope.groupChats,
     connections: !!scope.connections,
+    // Gallery import needs characters to attach images to; ignore it otherwise.
+    gallery: !!scope.gallery && !!scope.characters,
     repairExisting: !!scope.repairExisting,
     dryRun: !!scope.dryRun,
   };

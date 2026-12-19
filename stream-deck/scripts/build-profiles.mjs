@@ -23,8 +23,8 @@ function profileManifest(profile) {
   const actions = {};
   const controls = ["back", "toggle", "previous", "next"];
   const controlPositions = [];
-  for (let column = profile.columns - controls.length; column < profile.columns; column += 1) {
-    controlPositions.push(`${column},${profile.rows - 1}`);
+  for (let index = profile.columns * profile.rows - controls.length; index < profile.columns * profile.rows; index += 1) {
+    controlPositions.push(`${index % profile.columns},${Math.floor(index / profile.columns)}`);
   }
   const reserved = new Set(controlPositions);
   let slot = 0;

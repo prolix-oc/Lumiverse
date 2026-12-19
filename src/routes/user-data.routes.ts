@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 // HTTP surface for user-data export and import.
 //
 // - GET  /api/v1/user-data/export    → streams a .lvbak archive
@@ -9,7 +10,7 @@ import { Hono } from "hono";
 import { buildExportStream } from "../services/user-data/export.service";
 import {
   createTicket,
-  consumePrepareEntry,
+  getPrepareEntry,
   stashPrepareEntry,
 } from "../services/user-data/secret-ticket.service";
 import { listSecretKeys, getSecret as readSecret } from "../services/secrets.service";
@@ -17,6 +18,9 @@ import {
   persistUploadedArchive,
   startImport,
   getJob,
+  listJobsForUser,
+  resumeImport,
+  importUploadSignal,
   reserveImportUpload,
   releaseImportUpload,
   cancelJob,
@@ -24,7 +28,6 @@ import {
   submitTicket,
   skipTicket,
   ArchiveValidationError,
-  MAX_COMPRESSED_BYTES,
 } from "../services/user-data/import.service";
 import { TicketError } from "../services/user-data/secret-ticket.service";
 import { unlinkSync } from "fs";
@@ -60,15 +63,15 @@ function lookupUserSlug(userId: string): string {
 
 // ─── Export ──────────────────────────────────────────────────────────────
 
-function streamingResponse(stream: ReadableStream<Uint8Array>, filename: string): Response {
+function streamingResponse(stream: ReadableStream<Uint8Array> | null, filename: string): Response {
   return new Response(stream, {
     status: 200,
     headers: {
-      "Content-Type": "application/zip",
+      // Android can append .zip when a custom extension is served as application/zip.
+      "Content-Type": "application/octet-stream",
       "Content-Disposition": `attachment; filename="${filename}"`,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
-      "Transfer-Encoding": "chunked",
       // Tell nginx-family proxies (including NPMPlus) to stream this response
       // directly to the client instead of buffering the whole archive into
       // memory / disk first. Without this, archives over the proxy_buffers
@@ -84,11 +87,14 @@ function streamingResponse(stream: ReadableStream<Uint8Array>, filename: string)
 app.get("/export", (c) => {
   const userId = c.get("userId");
   const includeVectors = c.req.query("includeVectors") !== "0";
+  const includeExtensionData = c.req.query("includeExtensionData") === "1";
   const slug = lookupUserSlug(userId);
   const filename = `lumiverse-${slug}-${exportTimestamp()}.lvbak`;
+  if (c.req.raw.method === "HEAD") return streamingResponse(null, filename);
   const stream = buildExportStream({
     userId,
     includeVectors,
+    includeExtensionData,
     signal: c.req.raw.signal,
     producerVersion: null,
   });
@@ -108,7 +114,7 @@ app.get("/export", (c) => {
 // blobs it into a download alongside the archive.
 app.post("/export/prepare", async (c) => {
   const userId = c.get("userId");
-  let body: { includeVectors?: boolean; includeSecrets?: boolean } = {};
+  let body: { includeVectors?: boolean; includeSecrets?: boolean; includeExtensionData?: boolean } = {};
   try {
     body = (await c.req.json()) ?? {};
   } catch {
@@ -116,7 +122,8 @@ app.post("/export/prepare", async (c) => {
   }
   const includeVectors = !!body.includeVectors;
   const includeSecrets = !!body.includeSecrets;
-  const archiveId = crypto.randomUUID();
+  const includeExtensionData = body.includeExtensionData === true;
+  const archiveId = uuidv4();
 
   let ticket: ReturnType<typeof createTicket> extends Promise<infer R>
     ? R extends { ticket: infer T }
@@ -172,6 +179,7 @@ app.post("/export/prepare", async (c) => {
   stashPrepareEntry(archiveId, {
     userId,
     includeVectors,
+    includeExtensionData,
     includeSecrets,
     smk,
     secretKeys,
@@ -198,8 +206,9 @@ app.post("/export/prepare", async (c) => {
 app.get("/export/archive/:archiveId", (c) => {
   const userId = c.get("userId");
   const archiveId = c.req.param("archiveId");
-  const entry = consumePrepareEntry(archiveId);
-  if (!entry || entry.userId !== userId) {
+  const head = c.req.raw.method === "HEAD";
+  const entry = getPrepareEntry(userId, archiveId, !head);
+  if (!entry) {
     return c.json(
       { error: "Export session not found. Call /export/prepare first." },
       404,
@@ -209,9 +218,11 @@ app.get("/export/archive/:archiveId", (c) => {
   // ticket share the exact same HHMMSS suffix on disk.
   const filename =
     entry.archiveFilename || `lumiverse-${lookupUserSlug(userId)}-${exportTimestamp()}.lvbak`;
+  if (head) return streamingResponse(null, filename);
   const stream = buildExportStream({
     userId: entry.userId,
     includeVectors: entry.includeVectors,
+    includeExtensionData: entry.includeExtensionData === true,
     signal: c.req.raw.signal,
     producerVersion: null,
     archiveId,
@@ -239,13 +250,6 @@ app.post("/import", async (c) => {
 
   try {
     const declared = Number(c.req.header("content-length") || "0");
-    if (declared > MAX_COMPRESSED_BYTES) {
-      return c.json(
-        { error: "archive exceeds compressed size cap", maxBytes: MAX_COMPRESSED_BYTES },
-        413,
-      );
-    }
-
     try {
       const ct = c.req.header("content-type") || "";
       if (ct.startsWith("multipart/form-data")) {
@@ -265,7 +269,7 @@ app.post("/import", async (c) => {
       const size = declared > 0 ? declared : null;
       if (!body) return c.json({ error: "request body is empty" }, 400);
 
-      const persisted = await persistUploadedArchive(userId, body, size, jobId);
+      const persisted = await persistUploadedArchive(userId, body, size, jobId, importUploadSignal(jobId));
       archivePath = persisted.path;
     } catch (err: any) {
       if (err instanceof ArchiveValidationError) {
@@ -283,6 +287,7 @@ app.post("/import", async (c) => {
     );
     try {
       await verifyArchiveFast(archivePath);
+      importUploadSignal(jobId)?.throwIfAborted();
     } catch (err: any) {
       try {
         unlinkSync(archivePath);
@@ -313,9 +318,25 @@ app.post("/import", async (c) => {
   }
 });
 
+app.get("/import", (c) => {
+  const jobs = listJobsForUser(c.get("userId"))
+    .filter(job => ["queued", "running", "awaiting_ticket", "interrupted"].includes(job.status))
+    .sort((a, b) => Number(a.status === "interrupted") - Number(b.status === "interrupted") || b.startedAt - a.startedAt);
+  return c.json({ jobs: jobs.map(job => ({ jobId: job.jobId, status: job.status })) });
+});
+
+app.post("/import/:jobId/resume", (c) => {
+  const userId = c.get("userId");
+  if (!getJob(c.req.param("jobId"), userId)) return c.json({ error: "job not found" }, 404);
+  try {
+    const job = resumeImport(userId, c.req.param("jobId"));
+    return c.json({ jobId: job.jobId, status: job.status }, 202);
+  } catch (error) { return c.json({ error: (error as Error).message }, 409); }
+});
+
 app.get("/import/:jobId/status", (c) => {
   const userId = c.get("userId");
-  const job = getJob(c.req.param("jobId"));
+  const job = getJob(c.req.param("jobId"), userId);
   if (!job || job.userId !== userId) {
     return c.json({ error: "job not found" }, 404);
   }
@@ -327,6 +348,7 @@ app.get("/import/:jobId/status", (c) => {
     manifest: job.manifest,
     summary: job.summary,
     fileSummary: job.fileSummary,
+    progress: job.progress,
     error: job.error,
   });
 });

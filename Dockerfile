@@ -18,6 +18,7 @@ WORKDIR /app/frontend
 
 # Install dependencies first (cache layer)
 COPY frontend/package.json frontend/bun.lock* ./
+COPY frontend/patches/ ./patches/
 COPY frontend/scripts/postinstall-bindings.cjs ./scripts/
 # Fail loudly if the lockfile is missing or out of sync. Do NOT fall back to a
 # non-frozen `bun install` — that silently re-resolves caret ranges and lets the
@@ -35,10 +36,20 @@ ARG FRONTEND_REFRESH=unset
 
 # Build frontend
 COPY frontend/ ./
+# Browser-safe modules shared with the server must retain their repository-
+# relative paths in this isolated stage (the backend source is not copied here).
+COPY src/shared/ /app/src/shared/
+COPY src/image-gen/image-input.ts /app/src/image-gen/
+COPY user-docs/docs/ /app/user-docs/docs/
+COPY developer-docs/docs/ /app/developer-docs/docs/
+COPY src/utils/regex-action-signature.ts /app/src/utils/
+COPY src/utils/theme-config.ts /app/src/utils/
+COPY src/utils/theme-pack.ts /app/src/utils/
+COPY src/utils/uuid.ts /app/src/utils/
 RUN echo "frontend-refresh: ${FRONTEND_REFRESH}" && bun run build
 
 # ---------------------------------------------------------------------------
-# Stage 2: Install backend production dependencies
+# Stage 2: Install backend production dependencies and bundle the Spindle runtime
 # ---------------------------------------------------------------------------
 FROM oven/bun:1.5.0-slim@sha256:87bb0c95059d336a4f0eeb75385e4035a6027e7323ac0d91587c2fa83e44123d AS backend-deps
 
@@ -48,6 +59,9 @@ COPY package.json bun.lock* ./
 # Fail loudly if the lockfile is missing or out of sync — no silent re-resolve.
 # (See the frontend stage above for the rationale.) The lockfile is committed.
 RUN bun install --production --frozen-lockfile
+COPY tsconfig.json ./
+COPY src/ ./src/
+RUN bun --no-env-file src/spindle/worker-runtime-bundle.ts
 
 # ---------------------------------------------------------------------------
 # Stage 3: Runtime
@@ -90,7 +104,8 @@ COPY --from=frontend-build /app/frontend/package.json ./frontend/package.json
 
 # Backend source
 COPY package.json ./
-COPY src/ ./src/
+COPY --from=backend-deps /app/src/ ./src/
+COPY --from=backend-deps /app/dist/spindle/ ./dist/spindle/
 
 # User guide docs for built-in help
 COPY user-docs/ ./user-docs/

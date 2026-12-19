@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Plus, Upload, Image as ImageIcon, Ghost, Trash2, Users, Download } from 'lucide-react'
+import { Plus, Upload, Image as ImageIcon, Ghost, Trash2, Users, Download, CheckSquare, Search } from 'lucide-react'
+import clsx from 'clsx'
+import { ApiError } from '@/api/client'
 import { expressionsApi } from '@/api/expressions'
 import { charactersApi } from '@/api/characters'
 import { characterGalleryApi } from '@/api/character-gallery'
@@ -9,10 +11,25 @@ import { fetchConnectionModels } from '@/api/connectionModels'
 import { imagesApi } from '@/api/images'
 import { settingsApi } from '@/api/settings'
 import ExpressionSlotCard from './ExpressionSlotCard'
+import ExpressionBatchBar from './ExpressionBatchBar'
+import {
+  applyBatchRenameFlat,
+  applyBatchRenameGroup,
+  batchDeleteFlatExpressions,
+  batchDeleteGroupExpressions,
+  batchMoveGroupExpressions,
+  filterExpressionSlots,
+  pruneSelectedLabels,
+  selectBatchLabelRange,
+  toggleBatchLabelSelection,
+  toggleSelectAllVisible,
+  type BatchRenamePlan,
+} from './expressionBatch'
 import ImageLightbox from '@/components/shared/ImageLightbox'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import NumericInput from '@/components/shared/NumericInput'
 import ConnectionSelect from '@/components/shared/ConnectionSelect'
+import SearchField from '@/components/shared/SearchField'
 import ModelCombobox from '@/components/panels/connection-manager/ModelCombobox'
 import { Toggle } from '@/components/shared/Toggle'
 import { Spinner } from '@/components/shared/Spinner'
@@ -29,6 +46,9 @@ interface DetectionSettings {
   contextWindow: number
   connectionProfileId?: string
   model?: string
+  selector?: 'sidecar' | 'decision'
+  decisionConnectionProfileId?: string
+  decisionMaxInputTokens?: number
 }
 
 const DETECTION_DEFAULTS: DetectionSettings = { mode: 'auto', contextWindow: 5 }
@@ -54,6 +74,12 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   const [activeGroup, setActiveGroup] = useState<string | null>(null)
   const [deleteLabelTarget, setDeleteLabelTarget] = useState<{ label: string; group: string | null } | null>(null)
   const [deleteGroupTarget, setDeleteGroupTarget] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [batchMode, setBatchMode] = useState(false)
+  const [selectedLabels, setSelectedLabels] = useState<Set<string>>(() => new Set())
+  const [lastSelectedLabel, setLastSelectedLabel] = useState<string | null>(null)
+  const [batchDeleteConfirm, setBatchDeleteConfirm] = useState<{ labels: string[]; group: string | null } | null>(null)
+  const [batchBusy, setBatchBusy] = useState(false)
   const [loading, setLoading] = useState(true)
   const [uploading, setUploading] = useState(false)
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null)
@@ -68,6 +94,17 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   const zipRef = useRef<HTMLInputElement>(null)
   const uploadRef = useRef<HTMLInputElement>(null)
 
+  const clearSelection = useCallback(() => {
+    setSelectedLabels(new Set())
+    setLastSelectedLabel(null)
+  }, [])
+
+  const exitBatchMode = useCallback(() => {
+    setBatchMode(false)
+    clearSelection()
+    setBatchDeleteConfirm(null)
+  }, [clearSelection])
+
   const fetchConfig = useCallback(() => {
     setLoading(true)
     Promise.all([
@@ -77,11 +114,17 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       setConfig(cfg)
       const hasGroups = grps && Object.keys(grps).length > 0
       setGroups(hasGroups ? grps : null)
-      if (hasGroups && !activeGroup) {
-        setActiveGroup(Object.keys(grps).filter((n) => n !== '_default')[0] || Object.keys(grps)[0] || null)
+      if (hasGroups) {
+        setActiveGroup((prev) =>
+          prev && Object.hasOwn(grps, prev)
+            ? prev
+            : Object.keys(grps).filter((n) => n !== '_default')[0] || Object.keys(grps)[0] || null
+        )
+      } else {
+        setActiveGroup(null)
       }
     }).finally(() => setLoading(false))
-  }, [activeGroup, characterId])
+  }, [characterId])
 
   useEffect(() => { fetchConfig() }, [fetchConfig])
 
@@ -141,13 +184,8 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   }, [detection.connectionProfileId])
 
   useEffect(() => {
-    if (!detection.connectionProfileId) {
-      setExprModels([])
-      setExprModelLabels({})
-      return
-    }
-    fetchExprModels()
-  }, [fetchExprModels, detection.connectionProfileId])
+    if (detection.selector !== 'decision') fetchExprModels()
+  }, [detection.selector, fetchExprModels])
 
   const saveDetection = useCallback((updated: DetectionSettings) => {
     setDetection(updated)
@@ -157,7 +195,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   const saveConfig = useCallback(
     (updated: ExpressionConfig) => {
       setConfig(updated)
-      expressionsApi.put(characterId, updated).catch(() => {})
+      return expressionsApi.put(characterId, updated).catch(() => {})
     },
     [characterId]
   )
@@ -189,13 +227,13 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       try {
         const result = await expressionsApi.uploadZip(characterId, file)
         setConfig(result)
-      } catch {
-        // silent
+      } catch (error) {
+        toast.error(error?.body?.error || error?.message || t('characterEditor.expressionEditor.batchActionFailed'))
       } finally {
         setUploading(false)
       }
     },
-    [characterId]
+    [characterId, t]
   )
 
   const handleDelete = useCallback(
@@ -253,7 +291,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         }
 
         if (hasChanges) {
-          saveConfig(updated)
+          await saveConfig(updated)
         }
       } catch {
         // silent
@@ -307,8 +345,9 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       setGroups(grps)
       setConfig((previous) => ({ enabled: false, useAsAvatar: previous?.useAsAvatar ?? false, defaultExpression: '', mappings: {} }))
       setActiveGroup(Object.keys(grps)[0] || null)
+      exitBatchMode()
     }).catch(() => {})
-  }, [characterId])
+  }, [characterId, exitBatchMode])
 
   const handleConvertToFlat = useCallback(() => {
     if (!activeGroup) return
@@ -316,8 +355,9 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       setConfig(cfg)
       setGroups(null)
       setActiveGroup(null)
+      exitBatchMode()
     }).catch(() => {})
-  }, [characterId, activeGroup])
+  }, [characterId, activeGroup, exitBatchMode])
 
   const handleAddGroup = useCallback(() => {
     const name = newGroupName.trim()
@@ -325,10 +365,11 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
     expressionsApi.addGroup(characterId, name).then((grps) => {
       setGroups(grps)
       setActiveGroup(name)
+      clearSelection()
       setShowAddGroup(false)
       setNewGroupName('')
     }).catch(() => {})
-  }, [characterId, newGroupName])
+  }, [characterId, newGroupName, clearSelection])
 
   const handleGroupZipUpload = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -339,10 +380,13 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
       try {
         const updated = await expressionsApi.uploadGroupZip(characterId, activeGroup, file)
         setGroups(updated)
-      } catch { /* silent */ }
-      finally { setUploading(false) }
+      } catch (error) {
+        toast.error(error?.body?.error || error?.message || t('characterEditor.expressionEditor.batchActionFailed'))
+      } finally {
+        setUploading(false)
+      }
     },
-    [characterId, activeGroup]
+    [characterId, activeGroup, t]
   )
 
   const handleGroupDirectUpload = useCallback(
@@ -423,9 +467,46 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
     [t],
   )
 
-  const renderAutoDetectionFields = (showContextWindow: boolean) => (
+  const renderAutoDetectionFields = (grouped: boolean) => (
     <>
-      {showContextWindow && (
+      <div className={styles.detectionField}>
+        <Toggle.Checkbox
+          checked={detection.selector === 'decision'}
+          onChange={(checked) => saveDetection({ ...detection, mode: 'auto', selector: checked ? 'decision' : 'sidecar' })}
+          label={t('characterEditor.expressionEditor.useDecisionModel')}
+          hint={t('characterEditor.expressionEditor.useDecisionModelHint')}
+        />
+      </div>
+      {detection.selector === 'decision' && (
+        <>
+          <div className={styles.detectionField}>
+            <span className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.decisionConnection')}</span>
+            <ConnectionSelect
+              kind="decision"
+              value={detection.decisionConnectionProfileId || ''}
+              onChange={(id) => saveDetection({ ...detection, decisionConnectionProfileId: id })}
+              ariaLabel={t('characterEditor.expressionEditor.decisionConnection')}
+              placeholder={t('characterEditor.expressionEditor.selectDecisionConnection')}
+              emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
+            />
+          </div>
+          <div className={styles.contextRow}>
+            <label htmlFor="expr-decision-tokens">{t('characterEditor.expressionEditor.decisionInputLimit')}</label>
+            <NumericInput
+              id="expr-decision-tokens"
+              value={detection.decisionMaxInputTokens ?? 16384}
+              min={1024}
+              max={262144}
+              step={1024}
+              integer
+              onChange={(value) => saveDetection({
+                ...detection, decisionMaxInputTokens: Math.max(1024, Math.min(262144, value ?? 16384)),
+              })}
+            />
+          </div>
+        </>
+      )}
+      {(!grouped || detection.selector === 'decision') && (
         <div className={styles.contextRow}>
           <label htmlFor="expr-context-window">{t('characterEditor.expressionEditor.messagesToAnalyze')}</label>
           <NumericInput
@@ -442,51 +523,55 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
           />
         </div>
       )}
-      <div className={styles.detectionField}>
-        <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.connectionProfile')}</label>
-        <ConnectionSelect
-          kind="llm"
-          value={detection.connectionProfileId || ''}
-          onChange={(val) => saveDetection({ ...detection, connectionProfileId: val, model: '' })}
-          placeholder={t('characterEditor.expressionEditor.useSidecarDefault')}
-          searchPlaceholder={t('characterEditor.expressionEditor.searchConnections')}
-          emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
-          clearable
-          clearLabel={t('characterEditor.expressionEditor.useSidecarDefault')}
-        />
-      </div>
-      <div className={styles.detectionField}>
-        <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.model')}</label>
-        <ModelCombobox
-          value={detection.model || ''}
-          onChange={(val) => saveDetection({ ...detection, model: val })}
-          placeholder={
-            detection.connectionProfileId
-              ? t('characterEditor.expressionEditor.modelPlaceholderWithConnection')
-              : t('characterEditor.expressionEditor.selectConnectionFirst')
-          }
-          models={exprModels}
-          modelLabels={exprModelLabels}
-          loading={exprModelsLoading}
-          onRefresh={fetchExprModels}
-          autoRefreshOnFocus
-          refreshKey={detection.connectionProfileId}
-          disabled={!detection.connectionProfileId}
-          emptyMessage={
-            detection.connectionProfileId
-              ? t('characterEditor.expressionEditor.noModelsReturned')
-              : t('characterEditor.expressionEditor.selectConnectionProfileFirst')
-          }
-        />
-        {!detection.connectionProfileId && (
-          <span className={styles.detectionFieldHint}>{t('characterEditor.expressionEditor.sidecarFallbackHint')}</span>
-        )}
-      </div>
+      {detection.selector !== 'decision' && (
+        <>
+          <div className={styles.detectionField}>
+            <span className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.connectionProfile')}</span>
+            <ConnectionSelect
+              kind="llm"
+              value={detection.connectionProfileId || ''}
+              onChange={(val) => saveDetection({ ...detection, connectionProfileId: val, model: '' })}
+              placeholder={t('characterEditor.expressionEditor.useSidecarDefault')}
+              searchPlaceholder={t('characterEditor.expressionEditor.searchConnections')}
+              emptyMessage={t('characterEditor.expressionEditor.noConnectionProfiles')}
+              clearable
+              clearLabel={t('characterEditor.expressionEditor.useSidecarDefault')}
+            />
+          </div>
+          <div className={styles.detectionField}>
+            <label className={styles.detectionFieldLabel}>{t('characterEditor.expressionEditor.model')}</label>
+            <ModelCombobox
+              value={detection.model || ''}
+              onChange={(val) => saveDetection({ ...detection, model: val })}
+              placeholder={
+                detection.connectionProfileId
+                  ? t('characterEditor.expressionEditor.modelPlaceholderWithConnection')
+                  : t('characterEditor.expressionEditor.selectConnectionFirst')
+              }
+              models={exprModels}
+              modelLabels={exprModelLabels}
+              loading={exprModelsLoading}
+              onRefresh={fetchExprModels}
+              autoRefreshOnFocus
+              refreshKey={detection.connectionProfileId}
+              disabled={!detection.connectionProfileId}
+              emptyMessage={
+                detection.connectionProfileId
+                  ? t('characterEditor.expressionEditor.noModelsReturned')
+                  : t('characterEditor.expressionEditor.selectConnectionProfileFirst')
+              }
+            />
+            {!detection.connectionProfileId && (
+              <span className={styles.detectionFieldHint}>{t('characterEditor.expressionEditor.sidecarFallbackHint')}</span>
+            )}
+          </div>
+        </>
+      )}
     </>
   )
 
   const renderGalleryPicker = (onConfirm: () => void) => (
-    <div>
+    <div inert={batchMode || uploading}>
       <span className={editorStyles.fieldLabel}>{t('characterEditor.expressionEditor.selectFromGallery')}</span>
       {galleryItems.length === 0 ? (
         <div className={styles.emptyHint} style={{ padding: '20px 0' }}>
@@ -536,9 +621,141 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
   )
 
   const activeGroupSlots: ExpressionSlot[] = useMemo(() => {
-    if (!groups || !activeGroup || !groups[activeGroup]) return []
+    if (!groups || !activeGroup || !Object.hasOwn(groups, activeGroup)) return []
     return Object.entries(groups[activeGroup]).map(([label, imageId]) => ({ label, imageId }))
   }, [groups, activeGroup])
+
+  const flatSlots: ExpressionSlot[] = useMemo(
+    () => (config ? Object.entries(config.mappings).map(([label, imageId]) => ({ label, imageId })) : []),
+    [config],
+  )
+
+  const isGroupedView = Boolean(groups && groupNames.length > 0)
+  const isFiltering = searchQuery.trim().length > 0
+
+  const currentScopeSlots = isGroupedView ? activeGroupSlots : flatSlots
+  const visibleSlots = useMemo(() => filterExpressionSlots(currentScopeSlots, searchQuery), [currentScopeSlots, searchQuery])
+  const visibleLabels = useMemo(() => visibleSlots.map((slot) => slot.label), [visibleSlots])
+  const currentScopeLabels = useMemo(
+    () => currentScopeSlots.map((slot) => slot.label),
+    [currentScopeSlots],
+  )
+  const effectiveSelectedLabels = useMemo(
+    () => pruneSelectedLabels(selectedLabels, currentScopeLabels),
+    [selectedLabels, currentScopeLabels],
+  )
+
+  const handleSelectGroup = (name: string) => {
+    if (name === activeGroup) return
+    setActiveGroup(name)
+    clearSelection()
+    setBatchDeleteConfirm(null)
+  }
+
+  const handleToggleBatchMode = () => {
+    if (batchMode) exitBatchMode()
+    else setBatchMode(true)
+  }
+
+  const handleToggleCardSelection = (label: string, shiftKey: boolean) => {
+    setSelectedLabels((prev) => {
+      const pruned = pruneSelectedLabels(prev, currentScopeLabels)
+      return shiftKey
+        ? selectBatchLabelRange(pruned, visibleLabels, lastSelectedLabel, label)
+        : toggleBatchLabelSelection(pruned, label)
+    })
+    setLastSelectedLabel(label)
+  }
+
+  const runBatch = async (save: () => Promise<boolean>) => {
+    if (batchBusy || uploading || fetchingChub) return false
+    setBatchBusy(true)
+    try {
+      return await save()
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) {
+        toast.error(t('characterEditor.expressionEditor.batchEditConflict'))
+        exitBatchMode()
+        fetchConfig()
+      } else {
+        toast.error(t('characterEditor.expressionEditor.batchActionFailed'))
+      }
+      return false
+    } finally {
+      setBatchBusy(false)
+    }
+  }
+
+  const handleBatchDeleteConfirm = () => {
+    if (!batchDeleteConfirm) return
+    const { labels, group } = batchDeleteConfirm
+    setBatchDeleteConfirm(null)
+    void runBatch(async () => {
+      const labelSet = new Set(labels)
+      if (group && groups && Object.hasOwn(groups, group)) {
+        const updated = batchDeleteGroupExpressions(groups, group, labelSet)
+        const saved = await expressionsApi.commitGroupBatch(characterId, groups, updated)
+        setGroups(Object.keys(saved).length > 0 ? saved : null)
+        if (!Object.hasOwn(saved, group)) {
+          const remainingNames = Object.keys(saved)
+          setActiveGroup(remainingNames.find((name) => name !== '_default') ?? remainingNames[0] ?? null)
+          exitBatchMode()
+        }
+      } else if (group === null && config) {
+        const updated = batchDeleteFlatExpressions(config, labelSet)
+        const saved = await expressionsApi.commitBatch(characterId, config, updated)
+        setConfig(saved)
+        if (Object.keys(saved.mappings).length === 0) exitBatchMode()
+      } else {
+        return false
+      }
+      clearSelection()
+      toast.success(t('characterEditor.expressionEditor.batchDeleteSuccess', { count: labelSet.size }))
+      return true
+    })
+  }
+
+  const handleBatchRename = (plan: BatchRenamePlan) => runBatch(async () => {
+    if (!plan.canApply) return false
+    let renamed: Map<string, string>
+    let savedMappings: Record<string, string>
+    if (groups && activeGroup && Object.hasOwn(groups, activeGroup)) {
+      const { groups: updated, renamedMap } = applyBatchRenameGroup(groups, activeGroup, plan)
+      const saved = await expressionsApi.commitGroupBatch(characterId, groups, updated)
+      setGroups(saved)
+      savedMappings = saved[activeGroup]
+      renamed = renamedMap
+    } else if (!isGroupedView && config) {
+      const { config: updated, renamedMap } = applyBatchRenameFlat(config, plan)
+      const saved = await expressionsApi.commitBatch(characterId, config, updated)
+      setConfig(saved)
+      savedMappings = saved.mappings
+      renamed = renamedMap
+    } else {
+      return false
+    }
+    setSelectedLabels((prev) =>
+      pruneSelectedLabels(new Set([...prev].map((label) => renamed.get(label) ?? label)), Object.keys(savedMappings))
+    )
+    setLastSelectedLabel((prev) => prev ? (renamed.get(prev) ?? prev) : null)
+    toast.success(t('characterEditor.expressionEditor.batchRenameSuccess', { count: plan.renameCount }))
+    return true
+  })
+
+  const handleBatchMoveToGroup = (targetGroup: string) => runBatch(async () => {
+    if (!groups || !activeGroup) return false
+    const { groups: updated, movedCount } = batchMoveGroupExpressions(groups, activeGroup, targetGroup, effectiveSelectedLabels)
+    if (movedCount === 0) return false
+    const saved = await expressionsApi.commitGroupBatch(characterId, groups, updated)
+    setGroups(saved)
+    if (!Object.hasOwn(saved, activeGroup)) setActiveGroup(targetGroup)
+    clearSelection()
+    const displayGroup = targetGroup === '_default'
+      ? t('characterEditor.expressionEditor.defaultGroup')
+      : targetGroup
+    toast.success(t('characterEditor.expressionEditor.batchMoveSuccess', { count: movedCount, group: displayGroup }))
+    return true
+  })
 
   const handleGroupLabelDelete = useCallback(
     (label: string) => {
@@ -624,7 +841,102 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
           onCancel={() => setDeleteGroupTarget(null)}
         />
       )}
+      {batchDeleteConfirm && (
+        <ConfirmationModal
+          isOpen={true}
+          title={t('characterEditor.expressionEditor.batchDeleteConfirmTitle')}
+          message={t('characterEditor.expressionEditor.batchDeleteConfirmMessage', { count: batchDeleteConfirm.labels.length })}
+          variant="danger"
+          confirmText={tc('actions.delete')}
+          onConfirm={() => void handleBatchDeleteConfirm()}
+          onCancel={() => setBatchDeleteConfirm(null)}
+        />
+      )}
     </>
+  )
+
+  const renderFilterAndBatchControls = (
+    allMappings: Record<string, string>,
+    group: string | null,
+  ) => {
+    if (currentScopeSlots.length === 0) return null
+    return (
+      <>
+        <div className={styles.filterRow}>
+          <SearchField
+            value={searchQuery}
+            onChange={setSearchQuery}
+            placeholder={t('characterEditor.expressionEditor.searchPlaceholder')}
+            clearLabel={tc('actions.clear')}
+            className={styles.searchField}
+          />
+          <button
+            type="button"
+            className={clsx(styles.batchToggleBtn, batchMode && styles.batchToggleBtnActive)}
+            onClick={handleToggleBatchMode}
+            disabled={batchBusy || uploading || fetchingChub}
+            aria-pressed={batchMode}
+            title={batchMode ? t('characterEditor.expressionEditor.exitBatchMode') : t('characterEditor.expressionEditor.batchSelect')}
+          >
+            <CheckSquare size={14} aria-hidden />
+            <span>{batchMode ? t('characterEditor.expressionEditor.batchDone') : t('characterEditor.expressionEditor.batchSelect')}</span>
+          </button>
+        </div>
+
+        {isFiltering && !batchMode && (
+          <div className={styles.filterStatus}>
+            <span>
+              {t('characterEditor.expressionEditor.showingMatches', {
+                shown: visibleSlots.length,
+                total: currentScopeSlots.length,
+              })}
+            </span>
+          </div>
+        )}
+
+        {batchMode && (
+          <ExpressionBatchBar
+            key={group}
+            selectedLabels={effectiveSelectedLabels}
+            visibleLabels={visibleLabels}
+            totalCount={currentScopeSlots.length}
+            isFiltered={isFiltering}
+            busy={batchBusy || uploading || fetchingChub}
+            allMappings={allMappings}
+            groupNames={group ? groupNames : undefined}
+            activeGroup={group}
+            groups={group ? groups : undefined}
+            onSelectAllVisible={() => setSelectedLabels((prev) =>
+              toggleSelectAllVisible(pruneSelectedLabels(prev, currentScopeLabels), visibleLabels)
+            )}
+            onClearSelection={clearSelection}
+            onBatchDelete={() => {
+              if (effectiveSelectedLabels.size === 0) return
+              setBatchDeleteConfirm({ labels: Array.from(effectiveSelectedLabels), group })
+            }}
+            onBatchRename={handleBatchRename}
+            onBatchMoveToGroup={group ? handleBatchMoveToGroup : undefined}
+            onExitBatchMode={exitBatchMode}
+          />
+        )}
+      </>
+    )
+  }
+
+  const renderNoMatches = () => (
+    <div className={styles.noMatches}>
+      <Search size={24} className={styles.emptyIcon} aria-hidden />
+      <div className={styles.emptyTitle}>
+        {t('characterEditor.expressionEditor.noMatchesTitle', { query: searchQuery.trim() })}
+      </div>
+      <button
+        type="button"
+        className={styles.controlBtn}
+        onClick={() => setSearchQuery('')}
+      >
+        {t('characterEditor.expressionEditor.clearSearch')}
+      </button>
+    </div>
   )
 
   // ── Multi-character grouped view ────────────────────────────────────────
@@ -653,6 +965,9 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
                   type="radio"
                   name="expr-detection-mode"
                   checked={detection.mode === mode || (detection.mode === 'council' && mode === 'auto')}
+                  onClick={() => {
+                    if (mode === 'auto' && detection.mode === 'council') saveDetection({ ...detection, mode })
+                  }}
                   onChange={() => saveDetection({ ...detection, mode })}
                 />
                 <span className={styles.modeLabel}>
@@ -662,17 +977,17 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </label>
             ))}
           </div>
-          {detection.mode === 'auto' && renderAutoDetectionFields(false)}
+          {detection.mode === 'auto' && renderAutoDetectionFields(true)}
         </div>
 
         {/* Character group tabs + add button */}
-        <div className={styles.groupTabs}>
+        <div className={styles.groupTabs} inert={batchBusy}>
           {groupNames.map((name) => (
             <button
               key={name}
               type="button"
               className={activeGroup === name ? styles.groupTabActive : styles.groupTab}
-              onClick={() => setActiveGroup(name)}
+              onClick={() => handleSelectGroup(name)}
             >
               {name === '_default' ? t('characterEditor.expressionEditor.defaultGroup') : name}
               <span className={styles.groupTabCount}>{Object.keys(groups[name]).length}</span>
@@ -681,6 +996,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
           <button
             type="button"
             className={styles.groupTab}
+            disabled={batchMode || uploading}
             onClick={() => setShowAddGroup(true)}
             title={t('characterEditor.expressionEditor.addCharacterTitle')}
           >
@@ -689,7 +1005,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         </div>
 
         {showAddGroup && (
-          <div className={styles.labelPrompt}>
+          <div className={styles.labelPrompt} inert={batchMode || uploading}>
             <span className={editorStyles.fieldHelper}>{t('characterEditor.expressionEditor.newGroupPrompt')}</span>
             <input
               type="text"
@@ -712,13 +1028,13 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         )}
 
         {/* Active group content */}
-        {activeGroup && groups[activeGroup] && (
+        {activeGroup && Object.hasOwn(groups, activeGroup) && (
           <>
             <div className={styles.groupHeader}>
               <span className={styles.count}>
                 {t('characterEditor.expressionEditor.expressionsCount', { count: activeGroupSlots.length })}
               </span>
-              <div style={{ display: 'flex', gap: '6px' }}>
+              <div inert={batchMode || uploading} style={{ display: 'flex', gap: '6px' }}>
                 {groupNames.length === 1 && (
                   <button type="button" className={styles.groupDeleteBtn} onClick={handleConvertToFlat}>
                     {t('characterEditor.expressionEditor.switchToSingle')}
@@ -730,7 +1046,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </div>
             </div>
 
-            <div className={styles.controls}>
+            <div className={styles.controls} inert={batchMode || uploading}>
               <button type="button" className={styles.controlBtn} onClick={() => groupZipRef.current?.click()}>
                 <Upload size={14} /> {t('characterEditor.expressionEditor.importZip')}
               </button>
@@ -746,6 +1062,8 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
 
             {uploading && <div className={styles.uploading}>{t('characterEditor.expressionEditor.uploading')}</div>}
 
+            {renderFilterAndBatchControls(groups[activeGroup], activeGroup)}
+
             {activeGroupSlots.length === 0 && !uploading && (
               <div className={styles.empty}>
                 <Ghost size={40} className={styles.emptyIcon} />
@@ -754,21 +1072,29 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </div>
             )}
 
-            {activeGroupSlots.length > 0 && (
+            {activeGroupSlots.length > 0 && visibleSlots.length === 0 && renderNoMatches()}
+
+            {visibleSlots.length > 0 && (
               <div className={styles.grid}>
-                {activeGroupSlots.map((slot) => (
+                {visibleSlots.map((slot) => (
                   <ExpressionSlotCard
-                    key={slot.label}
+                    key={JSON.stringify([activeGroup, slot.label])}
                     label={slot.label}
                     imageId={slot.imageId}
+                    batchMode={batchMode}
+                    isSelected={effectiveSelectedLabels.has(slot.label)}
+                    selectionDisabled={batchBusy || uploading || fetchingChub}
+                    onToggleSelect={handleToggleCardSelection}
                     onDelete={(label) => setDeleteLabelTarget({ label, group: activeGroup })}
                     onRename={handleGroupLabelRename}
                     onPreview={setLightboxSrc}
                   />
                 ))}
-                <div className={styles.addCard} onClick={() => groupUploadRef.current?.click()}>
-                  <Plus size={24} />
-                </div>
+                {!batchMode && !isFiltering && (
+                  <div className={styles.addCard} inert={uploading} onClick={() => groupUploadRef.current?.click()}>
+                    <Plus size={24} />
+                  </div>
+                )}
               </div>
             )}
           </>
@@ -786,10 +1112,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
 
   // ── Single-character flat view (existing) ───────────────────────────────
 
-  const slots: ExpressionSlot[] = config
-    ? Object.entries(config.mappings).map(([label, imageId]) => ({ label, imageId }))
-    : []
-
+  const slots = flatSlots
   const hasSlots = slots.length > 0
 
   // One definition, two homes: the empty state (where a fetch is the obvious
@@ -818,6 +1141,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         <Toggle.Checkbox
           checked={config?.enabled ?? false}
           onChange={handleToggleEnabled}
+          disabled={batchBusy || uploading || fetchingChub}
           label={t('characterEditor.expressionEditor.enableDisplay')}
         />
       </div>
@@ -825,7 +1149,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         <Toggle.Checkbox
           checked={config?.useAsAvatar ?? false}
           onChange={handleToggleAvatar}
-          disabled={!config?.enabled}
+          disabled={!config?.enabled || batchBusy || uploading || fetchingChub}
           label={t('characterEditor.expressionEditor.useAsAvatar')}
           hint={t('characterEditor.expressionEditor.useAsAvatarHint')}
         />
@@ -851,7 +1175,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
               </label>
             ))}
           </div>
-          {detection.mode === 'auto' && renderAutoDetectionFields(true)}
+          {detection.mode === 'auto' && renderAutoDetectionFields(false)}
         </div>
       )}
 
@@ -863,6 +1187,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
             className={styles.defaultSelect}
             value={config?.defaultExpression ?? ''}
             onChange={handleDefaultChange}
+            disabled={batchBusy || uploading || fetchingChub}
           >
             <option value="">{t('characterEditor.expressionEditor.none')}</option>
             {slots.map((s) => (
@@ -875,7 +1200,7 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         </div>
       )}
 
-      <div className={styles.controls}>
+      <div className={styles.controls} inert={batchMode || uploading || fetchingChub}>
         <button type="button" className={styles.controlBtn} onClick={() => zipRef.current?.click()}>
           <Upload size={14} /> {t('characterEditor.expressionEditor.importZip')}
         </button>
@@ -895,6 +1220,8 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
 
       {uploading && <div className={styles.uploading}>{t('characterEditor.expressionEditor.uploading')}</div>}
 
+      {config && renderFilterAndBatchControls(config.mappings, null)}
+
       {!hasSlots && !uploading && (
         <div className={styles.empty}>
           <Ghost size={40} className={styles.emptyIcon} />
@@ -912,21 +1239,29 @@ export default function ExpressionEditorTab({ characterId, chubSourcePath }: Pro
         </div>
       )}
 
-      {hasSlots && (
+      {hasSlots && visibleSlots.length === 0 && renderNoMatches()}
+
+      {visibleSlots.length > 0 && (
         <div className={styles.grid}>
-          {slots.map((slot) => (
+          {visibleSlots.map((slot) => (
             <ExpressionSlotCard
               key={slot.label}
               label={slot.label}
               imageId={slot.imageId}
+              batchMode={batchMode}
+              isSelected={effectiveSelectedLabels.has(slot.label)}
+              selectionDisabled={batchBusy || uploading || fetchingChub}
+              onToggleSelect={handleToggleCardSelection}
               onDelete={(label) => setDeleteLabelTarget({ label, group: null })}
               onRename={handleRename}
               onPreview={setLightboxSrc}
             />
           ))}
-          <div className={styles.addCard} onClick={() => uploadRef.current?.click()}>
-            <Plus size={24} />
-          </div>
+          {!batchMode && !isFiltering && (
+            <div className={styles.addCard} inert={uploading || fetchingChub} onClick={() => uploadRef.current?.click()}>
+              <Plus size={24} />
+            </div>
+          )}
         </div>
       )}
 

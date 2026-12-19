@@ -1,3 +1,4 @@
+import { uuidv4 } from "../lib/uuid";
 import { afterAll, afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act, createElement, useEffect } from 'react'
@@ -40,6 +41,11 @@ mock.module('@/api/presets', () => ({
         id: row.id, name: row.name, provider: 'loom', block_count: 2, updated_at: 1,
       }))
       return { data: data.slice(offset, offset + limit), total: data.length }
+    },
+    listRegistryAll: async () => {
+      if (registryGate) await registryGate
+      const data = [...rows.values()].map(row => ({ id: row.id, name: row.name, provider: 'loom', block_count: 2, updated_at: 1 }))
+      return { data, total: data.length }
     },
     create: async (input: CreatePresetInput) => {
       created.push(structuredClone(input))
@@ -86,7 +92,7 @@ mock.restore()
 let root: Root | null = null
 let surface: ReturnType<typeof useLoomBuilder>
 
-/* eslint-disable react-compiler/react-compiler */
+/* eslint-disable react-hooks/globals */
 function Harness() {
   surface = useLoomBuilder()
   const preset = surface.activePreset
@@ -97,7 +103,7 @@ function Harness() {
   }, [preset])
   return createElement('div', null, surface.activePreset?.description.trim())
 }
-/* eslint-enable react-compiler/react-compiler */
+/* eslint-enable react-hooks/globals */
 
 function addPreset(id: string, malformed = false, name = id): Preset {
   const row = { ...marshalPreset(createNewLoomPreset(name)), id, created_at: 1, updated_at: 1 } as Preset
@@ -126,7 +132,7 @@ beforeEach(() => {
   created.length = 0
   registryGate = null
   getError = null
-  presetSaveCoordinator.setScope(crypto.randomUUID())
+  presetSaveCoordinator.setScope(uuidv4())
   configurePresetSelectionCoordinator({
     getActivePresetId: () => useStoreMock.getState().activeLoomPresetId,
     setActivePresetId: (id) => useStoreMock.getState().setActiveLoomPreset(id),
@@ -196,14 +202,30 @@ describe('Loom malformed preset recovery', () => {
     expect(warnings).toContain('loomBuilder.toast.presetRecovered')
   })
 
-  test('still imports portable presets with no stored id', async () => {
-    addPreset('working')
+  test.each(['portable', 'wrapped', 'backend'] as const)('imports a %s preset using definition defaults', async (format) => {
+    const source = createNewLoomPreset('Existing preset')
+    const block = source.blocks[0]
+    block.variables = [{ id: 'tone', name: 'tone', label: 'Tone', type: 'text', defaultValue: 'Neutral' }]
+    source.promptVariables = { [block.id]: { tone: 'My saved choice' } }
+    const working = { ...marshalPreset(source), id: 'working', created_at: 1, updated_at: 1 } as Preset
+    rows.set(working.id, working)
     await mount('working')
-    const exported = createPortableLoomPresetExport(createNewLoomPreset('Portable upload'))
+
+    source.promptVariables = { [block.id]: { tone: 'Choice in file' } }
+    const exported = createPortableLoomPresetExport(source)
     expect(Object.hasOwn(exported, 'id')).toBe(false)
-    await act(async () => { await surface.importFromFile(JSON.parse(JSON.stringify(exported)), 'portable.json') })
-    expect(surface.activePreset?.name).toBe('Portable upload')
+    const payload = format === 'backend'
+      ? { ...working, metadata: { ...working.metadata, promptVariables: source.promptVariables } }
+      : format === 'wrapped'
+        ? { type: 'lumiverse_preset', preset: { ...exported, lumihubMeta: { promptVariables: source.promptVariables } } }
+        : exported
+    await act(async () => { await surface.importFromFile(JSON.parse(JSON.stringify(payload)), 'preset.json') })
+    expect(surface.activePreset?.id).toBe('recovered')
+    expect(surface.activePreset?.promptVariables).toEqual({})
+    expect(surface.activePreset?.blocks[0].variables?.[0].defaultValue).toBe('Neutral')
+    expect(rows.get('working')?.metadata.promptVariables).toEqual({ [block.id]: { tone: 'My saved choice' } })
     expect(created).toHaveLength(1)
+    expect(writes).toEqual([])
     expect(surface.isLoading).toBe(false)
   })
 

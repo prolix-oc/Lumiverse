@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import type { Database } from "bun:sqlite";
 
 export interface RegexDeletionContext {
@@ -144,7 +145,7 @@ function createRegexScript(db: Database, events: RegexDatabaseEvent[],
   const regexErr = validateRegex(nextInput.find_regex, nextInput.flags ?? "gi", nextInput.substitute_macros ?? "none", !!readPromptActivation(nextInput.metadata));
   if (regexErr) return regexErr;
 
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   const activePresetId = normalizeOptionalId(context?.activePresetId);
   const disabled = resolveCreateDisabledState(nextInput, activePresetId, !extensionIdentifier);
@@ -759,7 +760,7 @@ function duplicateRegexScript(db: Database, events: RegexDatabaseEvent[], userId
   const existing = getRegexScript(db, userId, id);
   if (!existing) return null;
 
-  const newId = crypto.randomUUID();
+  const newId = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   const metadata = { ...existing.metadata };
   delete metadata.prompt_activation; // Duplicates are unbound.
@@ -859,6 +860,7 @@ function toggleRegexScriptRows(db: Database, events: RegexDatabaseEvent[],
   const changedIds: string[] = [];
   const skippedIds: string[] = [];
   const targets: Array<{ id: string; preset_id: string | null }> = [];
+  const alreadyDisabledPresetRowIds: string[] = [];
 
   for (const row of rows) {
     const presetActivationManaged = row.owner_extension_identifier == null;
@@ -867,10 +869,13 @@ function toggleRegexScriptRows(db: Database, events: RegexDatabaseEvent[],
       continue;
     }
     if (row.disabled === (disabled ? 1 : 0)) {
+      if (disabled && presetActivationManaged && row.preset_id) alreadyDisabledPresetRowIds.push(row.id);
       continue;
     }
     targets.push({ id: row.id, preset_id: presetActivationManaged ? row.preset_id ?? null : null });
   }
+
+  dropAlreadyDisabledRowsFromRestoreList(db, events, userId, activePresetId, alreadyDisabledPresetRowIds);
 
   if (targets.length === 0) {
     return { changedIds, skippedIds };
@@ -897,6 +902,27 @@ function toggleRegexScriptRows(db: Database, events: RegexDatabaseEvent[],
   }
 
   return { changedIds, skippedIds };
+}
+
+// A stale client can disable rows that a preset switch already turned off. The
+// rows don't change, but the preset's existing restore list must drop them, or
+// switching back would turn them on again. The event tells other clients.
+function dropAlreadyDisabledRowsFromRestoreList(db: Database, events: RegexDatabaseEvent[],
+  userId: string,
+  presetId: string | null,
+  ids: string[],
+): void {
+  if (!presetId || ids.length === 0) return;
+  const stored = readStoredPresetRegexIdsRecord(db, userId, presetId).ids;
+  const disabledIds = new Set(ids);
+  const dropped = new Set(stored.filter((id) => disabledIds.has(id)));
+  if (dropped.size === 0) return;
+
+  writeStoredPresetRegexIdsWithDb(db, userId, presetId, stored.filter((id) => !dropped.has(id)));
+  for (const id of dropped) {
+    const script = getRegexScript(db, userId, id);
+    if (script) events.push({ type: EventType.REGEX_SCRIPT_CHANGED, payload: { id, script } });
+  }
 }
 
 function toggleRegexScriptsByFolder(db: Database, events: RegexDatabaseEvent[],

@@ -32,6 +32,8 @@ export interface CharacterPerspectiveLayer {
   intensity: number;
 }
 
+export type CharacterIndexItem = Pick<Character, 'id' | 'name' | 'avatar_path' | 'image_id' | 'creator' | 'folder' | 'library_scope' | 'tags' | 'created_at' | 'updated_at'> & { avatar_crop_image_id?: string | null };
+
 export interface CreateCharacterInput {
   name: string;
   description?: string;
@@ -618,6 +620,32 @@ export interface TtsConnectionVoicesResult {
   error?: string;
 }
 
+export interface TtsLibraryVoice extends TtsVoice {
+  accent?: string;
+  age?: string;
+  useCase?: string;
+  rate?: number;
+  noticePeriod?: number;
+  liveModeration?: boolean;
+}
+
+export interface TtsVoiceLibraryOptions {
+  page?: number;
+  page_size?: number;
+  search?: string;
+  language?: string;
+  gender?: 'male' | 'female' | 'neutral';
+  sort?: 'trending' | 'created_date' | 'cloned_by_count' | 'usage_character_count_1y';
+}
+
+export interface TtsVoiceLibraryResult {
+  voices: TtsLibraryVoice[];
+  has_more: boolean;
+  total_count?: number;
+  provider: string;
+  error?: string;
+}
+
 export interface TtsConnectionVoicesPreviewInput {
   connection_id?: string;
   provider: string;
@@ -691,6 +719,7 @@ export interface TtsProviderCapabilities {
   apiKeyRequired: boolean;
   voiceListStyle: 'static' | 'dynamic';
   staticVoices?: TtsVoice[];
+  supportsVoiceLibrary?: boolean;
   modelListStyle: 'static' | 'dynamic';
   staticModels?: Array<{ id: string; label: string }>;
   supportsStreaming: boolean;
@@ -822,6 +851,7 @@ export type UpdatePresetInput = Partial<CreatePresetInput> & {
 };
 
 export interface PresetRegistryItem {
+  cache_revision?: number;
   id: string;
   name: string;
   provider: string;
@@ -1600,6 +1630,104 @@ export interface ImportResult {
   character: Character
   message?: string
   lumiverse_lora?: PortableLoraReference
+}
+
+export type CardMatchReason = 'source_filename' | 'name_and_creator' | 'name'
+
+export interface CharacterUpdateMatchCandidate {
+  id: string
+  name: string
+  creator: string
+  image_id: string | null
+  updated_at: number
+  matchReason: CardMatchReason
+}
+
+export interface CardUpdateExtrasSummary {
+  embeddedLorebookEntries: number
+  lumiverseWorldBookCount: number
+  regexScriptCount: number
+  expressionCount: number
+  expressionGroupCount: number
+  galleryCount: number
+  alternateAvatarCount: number
+  alternateFieldKeys: string[]
+  landingPerspectiveLayerCount: number
+}
+
+export interface CardUpdatePreview {
+  format: 'json' | 'png' | 'charx' | 'jpeg_polyglot'
+  filename: string
+  incoming: {
+    name: string
+    description: string
+    personality: string
+    scenario: string
+    first_mes: string
+    mes_example: string
+    creator: string
+    creator_notes: string
+    system_prompt: string
+    post_history_instructions: string
+    tags: string[]
+    alternate_greetings: string[]
+    extensions: Record<string, any>
+  }
+  hasAvatar: boolean
+  avatarPreviewUrl: string | null
+  extras: CardUpdateExtrasSummary
+  matches?: CharacterUpdateMatchCandidate[]
+}
+
+export type CardScalarField =
+  | 'name'
+  | 'description'
+  | 'personality'
+  | 'scenario'
+  | 'mes_example'
+  | 'creator'
+  | 'creator_notes'
+  | 'system_prompt'
+  | 'post_history_instructions'
+
+export type FirstMesUpdateMode = 'keep' | 'replace' | 'replace_and_demote'
+export type AlternateGreetingsUpdateMode = 'keep' | 'append_new' | 'replace_all' | 'select'
+export type GreetingNamesUpdateMode = 'keep' | 'merge_missing' | 'overwrite'
+export type TagsUpdateMode = 'keep' | 'merge' | 'replace'
+export type AvatarUpdateMode = 'keep' | 'replace_primary' | 'add_alternate'
+export type ExtensionsUpdateMode = 'keep' | 'merge_portable' | 'replace_portable'
+export type WorldBookUpdateMode = 'keep' | 'import_new'
+export type RegexUpdateMode = 'keep' | 'merge_new' | 'replace_character_bound'
+export type CharxAssetsUpdateMode = 'keep' | 'merge' | 'replace'
+
+export interface CardUpdateSelection {
+  fields?: CardScalarField[]
+  firstMesMode?: FirstMesUpdateMode
+  alternateGreetingsMode?: AlternateGreetingsUpdateMode
+  keepExistingGreetingIndices?: number[]
+  selectedIncomingGreetingIndices?: number[]
+  greetingNamesMode?: GreetingNamesUpdateMode
+  tagsMode?: TagsUpdateMode
+  avatarMode?: AvatarUpdateMode
+  extensionsMode?: ExtensionsUpdateMode
+  worldBookMode?: WorldBookUpdateMode
+  regexMode?: RegexUpdateMode
+  charxAssetsMode?: CharxAssetsUpdateMode
+}
+
+export interface CardUpdateApplySummary {
+  updatedFields: string[]
+  addedAlternateGreetings: number
+  demotedFirstMes: boolean
+  avatarUpdated: AvatarUpdateMode
+  worldBooksImported: number
+  regexScriptsImported: number
+  charxAssetsApplied: boolean
+}
+
+export interface CardUpdateApplyResult {
+  character: Character
+  summary: CardUpdateApplySummary
 }
 
 export interface BulkImportResultItem {

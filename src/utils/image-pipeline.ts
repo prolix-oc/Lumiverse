@@ -1,4 +1,5 @@
 import sharp from "./sharp-config";
+import { readImageAnimationType, transformAnimatedImage } from "./animated-image";
 
 export type ImagePipelineInput = string | ArrayBuffer | NodeJS.TypedArray | Blob;
 
@@ -35,9 +36,10 @@ export async function readImageMetadata(
     const format = metadata.format === "heif" && metadata.compression === "av1"
       ? "avif"
       : metadata.format ?? null;
+    const size = options.autoOrient ? metadata.autoOrient ?? metadata : metadata;
     return {
-      width: metadata.width ?? null,
-      height: metadata.height ?? null,
+      width: size.width ?? null,
+      height: size.height ?? null,
       format,
     };
   }
@@ -75,6 +77,10 @@ export async function writeInsideWebp(
   quality: number,
   options: ImagePipelineOptions & { withoutEnlargement?: boolean } = {},
 ): Promise<void> {
+  if (await readImageAnimationType(input)) {
+    await Bun.write(destination, await transformAnimatedImage(input, { width, height, quality, withoutEnlargement: options.withoutEnlargement }));
+    return;
+  }
   const autoOrient = options.autoOrient ?? false;
   const withoutEnlargement = options.withoutEnlargement ?? false;
   try {

@@ -1,9 +1,11 @@
 import { get, post, del, put } from './client'
+import { readAccountEpoch, shareRead } from '@/lib/shared-read'
 import type { ExtensionInfo, SpindleManifest, ToolRegistration } from 'lumiverse-spindle-types'
 import type { ExtensionUpdateSnapshot } from '@/types/spindle-updates'
 
 const manifestCache = new Map<string, SpindleManifest>()
 const manifestInFlight = new Map<string, Promise<SpindleManifest>>()
+let manifestAccountEpoch = -1
 
 export interface EphemeralPoolConfig {
   globalMaxBytes: number
@@ -56,7 +58,7 @@ export interface EphemeralOverviewMe {
 
 export const spindleApi = {
   list() {
-    return get<{ extensions: ExtensionInfo[]; isPrivileged: boolean }>('/spindle')
+    return shareRead('spindle-list', () => get<{ extensions: ExtensionInfo[]; isPrivileged: boolean }>('/spindle'))
   },
 
   getUpdates() {
@@ -98,8 +100,11 @@ export const spindleApi = {
     return del<{ success: boolean }>(`/spindle/${id}`)
   },
 
-  enable(id: string, approvedPermissions?: string[]) {
-    return post<{ success: boolean }>(`/spindle/${id}/enable`, approvedPermissions === undefined ? {} : { approved_permissions: approvedPermissions })
+  enable(id: string, approvedPermissions?: string[], acknowledgedPermissions?: string[]) {
+    return post<{ success: boolean; granted?: ExtensionInfo['granted_permissions'] }>(`/spindle/${id}/enable`, {
+      approved_permissions: approvedPermissions,
+      acknowledged_permissions: acknowledgedPermissions,
+    })
   },
 
   disable(id: string) {
@@ -114,11 +119,17 @@ export const spindleApi = {
     return get<{ requested: string[]; granted: string[] }>(`/spindle/${id}/permissions`)
   },
 
-  setPermissions(id: string, grants: { grant?: string[]; revoke?: string[] }) {
+  setPermissions(id: string, grants: { grant?: string[]; revoke?: string[]; acknowledged_permissions?: string[] }) {
     return post<{ requested: string[]; granted: string[] }>(`/spindle/${id}/permissions`, grants)
   },
 
   getManifest(id: string, options?: { force?: boolean }) {
+    const epoch = readAccountEpoch()
+    if (manifestAccountEpoch !== epoch) {
+      manifestCache.clear()
+      manifestInFlight.clear()
+      manifestAccountEpoch = epoch
+    }
     if (!options?.force) {
       const cached = manifestCache.get(id)
       if (cached) return Promise.resolve(cached)
@@ -129,7 +140,9 @@ export const spindleApi = {
 
     const request = get<SpindleManifest>(`/spindle/${id}/manifest`)
       .then((manifest) => {
-        manifestCache.set(id, manifest)
+        if (epoch === readAccountEpoch() && manifestInFlight.get(id) === request) {
+          manifestCache.set(id, manifest)
+        }
         return manifest
       })
       .finally(() => {

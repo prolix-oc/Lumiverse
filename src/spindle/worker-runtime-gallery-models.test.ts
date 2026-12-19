@@ -4,13 +4,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-test("characters.getGallery and connections.getModels send scoped requests over the subprocess RPC", async () => {
+test("gallery reads, links and connection models send scoped requests over the subprocess RPC", async () => {
   const directory = await mkdtemp(join(tmpdir(), "spindle-gallery-models-"));
   const entry = join(directory, "backend.mjs");
   await Bun.write(entry, `
     const gallery = await spindle.characters.getGallery('char-1', 'alice');
+    const item = await spindle.characters.addToGallery('char-1', { image_id: 'image-1', caption: 'Dawn' }, 'alice');
     const models = await spindle.connections.getModels('conn-1', 'alice');
-    spindle.sendToFrontend({ gallery, models });
+    spindle.sendToFrontend({ gallery, item, models });
   `);
   const gallery = [{ id: "item-1", image_id: "image-1", reference: "gallery://1", caption: "", sort_order: 0, created_at: 1, width: null, height: null, mime_type: "image/png" }];
   const models = [{ id: "model-a", label: "Model A" }];
@@ -21,10 +22,13 @@ test("characters.getGallery and connections.getModels send scoped requests over 
     stdout: "ignore", stderr: "pipe",
     ipc(message: any, child) {
       if (message.type === "permissions_get_granted") {
-        child.send({ type: "response", requestId: message.requestId, result: ["characters", "generation"] });
+        child.send({ type: "response", requestId: message.requestId, result: ["characters", "images", "generation"] });
       } else if (message.type === "characters_get_gallery") {
         requests.push(message);
         child.send({ type: "response", requestId: message.requestId, result: gallery });
+      } else if (message.type === "characters_add_to_gallery") {
+        requests.push(message);
+        child.send({ type: "response", requestId: message.requestId, result: gallery[0] });
       } else if (message.type === "connections_models") {
         requests.push(message);
         child.send({ type: "response", requestId: message.requestId, result: models });
@@ -36,10 +40,11 @@ test("characters.getGallery and connections.getModels send scoped requests over 
     },
   });
   try {
-    worker.send({ type: "init", manifest: { identifier: "gallery-models-test", entry_backend: pathToFileURL(entry).href, permissions: ["characters", "generation"] }, storagePath: directory });
-    expect(await completed.promise).toEqual({ gallery, models });
+    worker.send({ type: "init", manifest: { identifier: "gallery-models-test", entry_backend: pathToFileURL(entry).href, permissions: ["characters", "images", "generation"] }, storagePath: directory });
+    expect(await completed.promise).toEqual({ gallery, item: gallery[0], models });
     expect(requests).toMatchObject([
       { type: "characters_get_gallery", characterId: "char-1", userId: "alice" },
+      { type: "characters_add_to_gallery", characterId: "char-1", input: { image_id: "image-1", caption: "Dawn" }, userId: "alice" },
       { type: "connections_models", connectionId: "conn-1", userId: "alice" },
     ]);
   } finally {

@@ -322,6 +322,9 @@ export interface BrokerOriginsUpdateResponse {
   configured: string[]
 }
 
+// Update and branch-switch responses wait for the destination Bun preflight.
+const updateRequestOptions = { timeout: 300_000 }
+
 export const operatorApi = {
   getStatus: () => get<OperatorStatus>('/operator/status'),
   getTrustedHosts: (fresh = false) => get<TrustedHostsResponse>('/operator/trusted-hosts', fresh ? { fresh: 1 } : undefined),
@@ -345,8 +348,8 @@ export const operatorApi = {
   maintainDatabase: (body?: { optimize?: boolean; analyze?: boolean; vacuum?: boolean; refreshTuning?: boolean; checkpointMode?: 'PASSIVE' | 'FULL' | 'RESTART' | 'TRUNCATE' }) =>
     post<DatabaseMaintenanceResult>('/operator/database/maintenance', body ?? {}),
   checkUpdate: () => post<UpdateCheckResult>('/operator/update/check'),
-  applyUpdate: () => post<OperationResult>('/operator/update/apply'),
-  switchBranch: (target: string) => post<OperationResult>('/operator/branch', { target }),
+  applyUpdate: () => post<OperationResult>('/operator/update/apply', undefined, updateRequestOptions),
+  switchBranch: (target: string) => post<OperationResult>('/operator/branch', { target }, updateRequestOptions),
   toggleRemote: (enable: boolean) => post<RemoteToggleResult>('/operator/remote', { enable }),
   restart: () => post<OperationResult>('/operator/restart'),
   shutdown: () => post<OperationResult>('/operator/shutdown'),

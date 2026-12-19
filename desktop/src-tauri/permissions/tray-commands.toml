@@ -12,6 +12,7 @@ commands.allow = [
   "desktop_shell_sha",
   "take_desktop_update_resume",
   "desktop_startup_ready",
+  "take_desktop_activation",
   "show_linux_settings",
   "remote_authorization_cancel",
   "reveal_desktop_artifact",
@@ -25,7 +26,7 @@ commands.allow = [
   "reload_frontend",
   "save_frontend_bounds",
   "frontend_visible",
-  "frontend_exists",
+  "frontend_window_state",
   "show_frontend_url_settings",
   "show_extension_widget",
   "return_extension_widget_from_tray"
@@ -81,6 +82,11 @@ commands.allow = ["set_desktop_widget_catalog", "resize_extension_widget", "retu
 identifier = "desktop-widget-size-sync"
 description = "Allows a native floating widget window to synchronize only its own size."
 commands.allow = ["sync_desktop_widget_size"]
+
+[[permission]]
+identifier = "desktop-widget-return"
+description = "Allows a native floating widget window to return only itself to the page."
+commands.allow = ["return_extension_widget"]
 
 [[permission]]
 identifier = "remote-instance-commands"

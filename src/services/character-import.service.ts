@@ -17,7 +17,7 @@ export interface CharacterFileImportResult {
   skipped?: boolean;
 }
 
-export interface CharacterFileImportOptions {
+export interface CharacterFileImportOptions extends card.CharacterCardSource {
   skipDuplicates?: boolean;
   /** Bulk workflows suppress the large per-character WebSocket payload. */
   emitEvent?: boolean;
@@ -51,15 +51,16 @@ export async function importCharacterFile(
   const filename = file.name || "unknown";
   let cardInput;
   let pngAvatar: File | null = null;
-  let charxResult: card.CharxResult | null = null;
 
   const detectedFormat = await card.detectCharacterImportFormat(file);
-  if (detectedFormat === "png") {
+  await using charxResult = detectedFormat === "charx" || detectedFormat === "jpeg_polyglot"
+    ? await card.extractCardFromCharx(file, options)
+    : null;
+  if (charxResult) {
+    cardInput = charxResult.card;
+  } else if (detectedFormat === "png") {
     cardInput = await card.extractCardFromPng(file);
     pngAvatar = file;
-  } else if (detectedFormat === "charx" || detectedFormat === "jpeg_polyglot") {
-    charxResult = await card.extractCardFromCharx(file);
-    cardInput = charxResult.card;
   } else if (detectedFormat === "jpeg") {
     throw new Error("JPEG file does not contain embedded character card data");
   } else {
@@ -100,16 +101,15 @@ export async function importCharacterFile(
     }
   }
 
+  if (filename !== "unknown" && filename !== "") {
+    cardInput.extensions = { ...cardInput.extensions, _lumiverse_source_filename: filename };
+  }
   const character = characters.createCharacter(userId, cardInput, {
     emitEvent: options.emitEvent,
   });
 
-  if (filename !== "unknown" && filename !== "") {
-    characters.setCharacterSourceFilename(userId, character.id, filename);
-  }
-
   if (charxResult) {
-    await applyCharxModulesAndAssets(userId, character, charxResult);
+    await applyCharxModulesAndAssets(userId, character, charxResult, { signal: options.signal });
   } else {
     if (pngAvatar) {
       const image = await images.uploadImage(userId, pngAvatar, {

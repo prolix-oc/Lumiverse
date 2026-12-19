@@ -1,6 +1,8 @@
+import { uuidv4 } from "../utils/uuid";
 import { getDb } from "../db/connection";
-import { executeDatabaseOperation } from "../db/execution";
+import { executeDatabaseOperation, type DatabaseExecutionOptions } from "../db/execution";
 import { readDatabaseRow, readDatabaseRows } from "../db/queries";
+import { mutateChatWithDb } from "../db/chat-operations";
 import {
   InvalidCharacterLibraryScopeError, normalizeCharacterLibraryScope,
   explicitCharacterInputScope, canonicalCharacterExtensions,
@@ -11,6 +13,7 @@ export { InvalidCharacterLibraryScopeError, normalizeCharacterLibraryScope } fro
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import type { Character, CharacterLibraryScope, CharacterPreview, CharacterSummary, CreateCharacterInput, UpdateCharacterInput } from "../types/character";
+import { libraryHiddenCharacterSqlPredicate } from "./character-library-visibility";
 import type { PaginationParams, PaginatedResult } from "../types/pagination";
 import { paginatedQuery } from "./pagination";
 import * as filesSvc from "./files.service";
@@ -19,6 +22,7 @@ import { deleteAutoManagedCharacterWorldBooks } from "./world-books.service";
 import { getCharacterWorldBookIds } from "../utils/character-world-books";
 import { rowToDeletionOperation } from "../db/deletion-operations";
 import type { DeletionOperation } from "../types/deletion";
+import { buildCharacterSearch, type CharacterSearchScope } from "./character-search";
 
 // ─── Summary queries (lightweight, for character browser) ─────────────────
 
@@ -66,31 +70,9 @@ export function getCharacterDisplayOwner(
   return row?.owner ?? null;
 }
 
-/**
- * Build an FTS5 MATCH query for the trigram tokenizer. Each whitespace-delimited
- * token is wrapped in a quoted phrase (substring needle); tokens are AND-ed
- * together. Embedded double quotes are escaped by doubling per FTS5 syntax.
- *
- * Returns "" when the trimmed input is shorter than the trigram minimum (3
- * chars). Callers must fall back to LIKE in that case — see `buildLikeFallback`.
- */
-function sanitizeFtsQuery(input: string): string {
-  const trimmed = input.trim();
-  if (trimmed.length < 3) return "";
-  return trimmed
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((t) => `"${t.replace(/"/g, '""')}"`)
-    .join(" ");
-}
-
-/** Escape SQL LIKE metacharacters so a raw user query is matched literally. */
-function escapeLike(input: string): string {
-  return input.replace(/[\\%_]/g, "\\$&");
-}
-
 export interface SummaryQueryOptions {
   search?: string;
+  searchIn?: CharacterSearchScope;
   tags?: string[];
   excludeTags?: string[];
   sort?: string;
@@ -100,8 +82,12 @@ export interface SummaryQueryOptions {
   seed?: number;
   scope?: CharacterLibraryScope;
   chatId?: string;
+  includeSystem?: boolean;
 }
 
+export interface ListCharactersOptions {
+  includeSystem?: boolean;
+}
 const UUID_HEX_SQL = "LOWER(REPLACE(c.id, '-', ''))";
 
 function normalizeShuffleSeed(seed?: number): number {
@@ -201,29 +187,17 @@ export function listCharacterSummaries(
     whereClauses.push(`EXISTS (SELECT 1 FROM chats chat_filter WHERE chat_filter.id = ? AND chat_filter.user_id = ? AND (chat_filter.character_id = c.id OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(chat_filter.metadata, '$.character_ids'), '[]')) participant WHERE participant.value = c.id)))`);
     whereParams.push(options.chatId, userId);
   }
-
-  // FTS5 (trigram) search — falls back to LIKE for 1–2 char queries that
-  // trigram cannot match (common for 2-char CJK names like 魔王).
-  let fromClause = "characters c";
-  let usedFts = false;
-  if (search) {
-    const ftsQuery = sanitizeFtsQuery(search);
-    if (ftsQuery) {
-      fromClause = "characters c JOIN characters_fts fts ON fts.rowid = c.rowid";
-      whereClauses.push("characters_fts MATCH ?");
-      whereParams.push(ftsQuery);
-      usedFts = true;
-    } else {
-      const trimmed = search.trim();
-      if (trimmed) {
-        const like = `%${escapeLike(trimmed)}%`;
-        whereClauses.push(
-          "(c.name LIKE ? ESCAPE '\\' OR c.creator LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\')"
-        );
-        whereParams.push(like, like, like);
-      }
-    }
+  if (options.includeSystem === false) {
+    const exclusion = libraryHiddenCharacterSqlPredicate("c");
+    whereClauses.push(`NOT ${exclusion.sql}`);
+    whereParams.push(...exclusion.params);
   }
+
+  const searchSql = buildCharacterSearch(search, options.searchIn, !sort);
+  const fromClause = `characters c${searchSql.join}`;
+  const usedFts = searchSql.usedFts;
+  if (searchSql.condition) whereClauses.push(searchSql.condition);
+  whereParams.push(...searchSql.params);
 
   // Tag AND filter (character must have ALL of these tags)
   if (tags && tags.length > 0) {
@@ -342,12 +316,12 @@ export function listCharacterSummaries(
       }
   }
 
+  // Sorting joins do not change membership. Keep them out of COUNT so a
+  // second chat-recency/group-membership aggregation is not needed per page.
   return paginatedQuery(
     `SELECT ${SUMMARY_COLUMNS} FROM ${fromClause} ${extraJoin} WHERE ${whereStr} ${orderBy}`,
-    `SELECT COUNT(*) as count FROM ${fromClause} ${extraJoin} WHERE ${whereStr}`,
-    queryParams,
-    pagination,
-    rowToSummary
+    `SELECT COUNT(*) as count FROM ${fromClause} WHERE ${whereStr}`,
+    [...searchSql.joinParams, ...queryParams], pagination, rowToSummary, [...searchSql.joinParams, ...whereParams],
   );
 }
 
@@ -378,25 +352,16 @@ function listCharacterSummariesDiscover(
     whereClauses.push(`EXISTS (SELECT 1 FROM chats chat_filter WHERE chat_filter.id = ? AND chat_filter.user_id = ? AND (chat_filter.character_id = c.id OR EXISTS (SELECT 1 FROM json_each(COALESCE(json_extract(chat_filter.metadata, '$.character_ids'), '[]')) participant WHERE participant.value = c.id)))`);
     whereParams.push(options.chatId, userId);
   }
-
-  let extraJoin = "";
-  if (search) {
-    const ftsQuery = sanitizeFtsQuery(search);
-    if (ftsQuery) {
-      extraJoin = "JOIN characters_fts fts ON fts.rowid = c.rowid";
-      whereClauses.push("characters_fts MATCH ?");
-      whereParams.push(ftsQuery);
-    } else {
-      const trimmed = search.trim();
-      if (trimmed) {
-        const like = `%${escapeLike(trimmed)}%`;
-        whereClauses.push(
-          "(c.name LIKE ? ESCAPE '\\' OR c.creator LIKE ? ESCAPE '\\' OR c.tags LIKE ? ESCAPE '\\')"
-        );
-        whereParams.push(like, like, like);
-      }
-    }
+  if (options.includeSystem === false) {
+    const exclusion = libraryHiddenCharacterSqlPredicate("c");
+    whereClauses.push(`NOT ${exclusion.sql}`);
+    whereParams.push(...exclusion.params);
   }
+
+  const searchSql = buildCharacterSearch(search, options.searchIn);
+  const extraJoin = searchSql.join;
+  if (searchSql.condition) whereClauses.push(searchSql.condition);
+  whereParams.push(...searchSql.params);
 
   if (tags && tags.length > 0) {
     for (const tag of tags) {
@@ -427,7 +392,7 @@ function listCharacterSummariesDiscover(
 
   const countRow = db
     .query(`SELECT COUNT(*) as count FROM characters c ${extraJoin} WHERE ${whereStr}`)
-    .get(...whereParams) as { count: number } | null;
+    .get(...searchSql.joinParams, ...whereParams) as { count: number } | null;
   const total = countRow?.count ?? 0;
 
   const dataSql = `
@@ -454,6 +419,7 @@ function listCharacterSummariesDiscover(
   const rows = db
     .query(dataSql)
     .all(
+      ...searchSql.joinParams,
       userId,
       ...whereParams,
       nowSeconds,
@@ -559,7 +525,7 @@ export function normalizeLandingPerspectiveLayers(value: unknown): LandingPerspe
       const imageId = typeof entry.image_id === "string" ? entry.image_id : null;
       if (!imageId || seen.has(imageId)) continue;
       seen.add(imageId);
-      const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : crypto.randomUUID();
+      const id = typeof entry.id === "string" && entry.id.trim() ? entry.id.trim() : uuidv4();
       const label = typeof entry.label === "string" && entry.label.trim() ? entry.label.trim().slice(0, 80) : undefined;
       layers.push({ id, image_id: imageId, label, intensity: clampPerspectiveIntensity(entry.intensity) });
       if (layers.length >= MAX_LANDING_PERSPECTIVE_LAYERS) break;
@@ -674,11 +640,11 @@ function clearRemovedChatAvatarReferences(userId: string, removedImageIds: Itera
       else delete metadata.group_active_avatar_entry_ids;
     }
     if (!changed) continue;
-    const now = Math.floor(Date.now() / 1000);
-    getDb().query("UPDATE chats SET metadata = ?, updated_at = ? WHERE id = ? AND user_id = ?")
-      .run(JSON.stringify(metadata), now, row.id, userId);
+    const partial = Object.fromEntries(["active_avatar_id", "active_avatar_entry_id", "group_active_avatar_ids", "group_active_avatar_entry_ids"].map(key => [key, metadata[key]]));
+    const result = mutateChatWithDb(getDb(), { action: "merge", userId, id: row.id, partial });
+    if (!result) continue;
     eventBus.emit(EventType.CHAT_CHANGED, {
-      chat: { ...row, metadata, updated_at: now },
+      chat: result.after,
       changedFields: ["metadata.active_avatar_id", "metadata.group_active_avatar_ids"],
     }, userId);
   }
@@ -724,13 +690,37 @@ export function listCharacterExtensions(userId: string): Array<{ id: string; nam
   });
 }
 
-export function listCharacters(userId: string, pagination: PaginationParams): PaginatedResult<Character> {
+export function listCharacters(
+  userId: string,
+  pagination: PaginationParams,
+  options: ListCharactersOptions = {},
+): PaginatedResult<Character> {
+  const whereClauses = ["user_id = ?", "deleting = 0"];
+  const whereParams: unknown[] = [userId];
+  if (options.includeSystem === false) {
+    const exclusion = libraryHiddenCharacterSqlPredicate();
+    whereClauses.push(`NOT ${exclusion.sql}`);
+    whereParams.push(...exclusion.params);
+  }
+  const whereStr = whereClauses.join(" AND ");
   return paginatedQuery(
-    "SELECT * FROM characters WHERE user_id = ? AND deleting = 0 ORDER BY updated_at DESC",
-    "SELECT COUNT(*) as count FROM characters WHERE user_id = ? AND deleting = 0",
-    [userId],
+    `SELECT * FROM characters WHERE ${whereStr} ORDER BY updated_at DESC`,
+    `SELECT COUNT(*) as count FROM characters WHERE ${whereStr}`,
+    whereParams,
     pagination,
     rowToCharacter
+  );
+}
+
+/** Complete picker/folder index without greetings, prompt text or extensions. */
+type CharacterIndexItem = Pick<Character, 'id' | 'name' | 'avatar_path' | 'image_id' | 'creator' | 'folder' | 'library_scope' | 'tags' | 'created_at' | 'updated_at'> & { avatar_crop_image_id: string | null };
+export function listCharacterIndex(userId: string, pagination: PaginationParams): PaginatedResult<CharacterIndexItem> {
+  return paginatedQuery<any, CharacterIndexItem>(
+    `SELECT id, name, avatar_path, image_id, creator, folder, library_scope, tags, created_at, updated_at,
+      CASE WHEN json_valid(extensions) THEN json_extract(extensions, '$.avatar_crop_image_id') END AS avatar_crop_image_id
+     FROM characters WHERE user_id = ? AND deleting = 0 ORDER BY id`,
+    'SELECT COUNT(*) AS count FROM characters WHERE user_id = ? AND deleting = 0',
+    [userId], pagination, row => ({ ...row, tags: JSON.parse(row.tags) }),
   );
 }
 
@@ -857,6 +847,14 @@ export function getCharactersByIds(userId: string, ids: string[]): Map<string, C
   return result;
 }
 
+export async function getCharactersByIdsAsync(userId: string, ids: string[], options: { excludeDeleting?: boolean } & DatabaseExecutionOptions = {}): Promise<Map<string, Character>> {
+  if (ids.length === 0) return new Map();
+  const rows = await readDatabaseRows<any>(
+    `SELECT * FROM characters WHERE id IN (${ids.map(() => "?").join(",")}) AND user_id = ?${options.excludeDeleting ? ' AND deleting = 0' : ''}`, [...ids, userId], options,
+  );
+  return new Map(rows.map((row) => [row.id, rowToCharacter(row)]));
+}
+
 export interface CreateCharacterOptions {
   /** Bulk workflows publish one library invalidation after committing. */
   emitEvent?: boolean;
@@ -867,7 +865,7 @@ export function createCharacter(
   input: CreateCharacterInput,
   options: CreateCharacterOptions = {},
 ): Character {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   const createdAt = input.created_at ?? now;
   const libraryScope = explicitCharacterInputScope(input) ?? "mine";
@@ -913,6 +911,7 @@ export function createCharacter(
 }
 
 export interface UpdateCharacterOptions {
+  preserveGalleryReferences?: boolean;
   /** Background enrichment must not reorder the character library. */
   preserveUpdatedAt?: boolean;
   /** Batched workflows publish one update after saving their changes. */
@@ -925,11 +924,32 @@ export function updateCharacter(
   return finishCharacterUpdate(userId, id, input, options, updateCharacterRowWithDb(getDb(), userId, id, input, options));
 }
 
+/** Update only the relevant extensions after checking their current value under the write lock. */
+export function updateCharacterExtensions(
+  userId: string,
+  id: string,
+  apply: (current: NonNullable<Character["extensions"]>) => NonNullable<Character["extensions"]> | undefined,
+): "updated" | "missing" | "conflict" {
+  const db = getDb();
+  const result = db.transaction(() => {
+    const character = getCharacter(userId, id);
+    if (!character) return null;
+    const extensions = apply(character.extensions ?? {});
+    if (!extensions) return false;
+    return { extensions, rows: updateCharacterRowWithDb(db, userId, id, { extensions }) };
+  }).immediate();
+  if (result === null) return "missing";
+  if (result === false) return "conflict";
+  finishCharacterUpdate(userId, id, { extensions: result.extensions }, {}, result.rows);
+  return "updated";
+}
+
 export async function updateCharacterAsync(
   userId: string, id: string, input: UpdateCharacterInput, options: UpdateCharacterOptions = {},
 ): Promise<Character | null> {
   const rows = await executeDatabaseOperation<{ before: any; after: any; changed: boolean } | null>({
     kind: "character-update", userId, id, input, preserveUpdatedAt: options.preserveUpdatedAt,
+    preserveGalleryReferences: options.preserveGalleryReferences,
   });
   if (!rows) return null;
   if (input.extensions !== undefined) {
@@ -1174,7 +1194,7 @@ export async function addCharacterPerspectiveLayer(
   extensions[LANDING_PERSPECTIVE_LAYERS_KEY] = [
     ...currentLayers,
     {
-      id: input.id?.trim() || crypto.randomUUID(),
+      id: input.id?.trim() || uuidv4(),
       image_id: image.id,
       label,
       intensity: clampPerspectiveIntensity(input.intensity),
@@ -1257,7 +1277,7 @@ export function duplicateCharacter(userId: string, id: string): Character | null
   const existing = getCharacter(userId, id);
   if (!existing) return null;
 
-  const newId = crypto.randomUUID();
+  const newId = uuidv4();
   const now = Math.floor(Date.now() / 1000);
 
   getDb()
@@ -1505,6 +1525,10 @@ async function runCharacterDeletionCascade(userId: string, id: string): Promise<
   const imageIds = collectCharacterImageIds(existing);
   const galleryRows = await readDatabaseRows<{ image_id: string }>("SELECT image_id FROM character_gallery WHERE user_id = ? AND character_id = ?", [userId, id]);
   for (const row of galleryRows) if (row.image_id) imageIds.add(row.image_id);
+  await imagesSvc.withImageDeletionGuard(userId, imageIds, () => finishCharacterDeletion(userId, id, existing, imageIds));
+}
+
+async function finishCharacterDeletion(userId: string, id: string, existing: Character, imageIds: Set<string>): Promise<void> {
   const referenced = await imagesSvc.findReferencedImageIdsAsync(userId, imageIds);
   const plan = await imagesSvc.imageDeletePlanAsync(userId, [...imageIds].filter((imageId) => !referenced.has(imageId)));
 
@@ -1571,8 +1595,5 @@ export async function resumePendingCharacterDeletions(): Promise<number> {
 }
 
 async function cleanupUnreferencedImageIdsAsync(userId: string, ids: Iterable<string>): Promise<void> {
-  const candidates = new Set([...ids].filter(Boolean));
-  if (candidates.size === 0) return;
-  const referenced = await imagesSvc.findReferencedImageIdsAsync(userId, candidates);
-  await imagesSvc.deleteImagesBulk(userId, [...candidates].filter((id) => !referenced.has(id)));
+  await imagesSvc.deleteImagesBulk(userId, ids, { onlyUnreferenced: true });
 }

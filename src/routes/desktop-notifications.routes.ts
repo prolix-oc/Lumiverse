@@ -76,9 +76,9 @@ function authenticateDesktopRequest(c: any):
   | { destination: { userId: string; destinationId: string } }
   | { response: Response } {
   const authorization = c.req.header("authorization") ?? "";
-  const match = authorization.match(/^Bearer\s+(.+)$/i);
-  const destination = match
-    ? authenticateDesktopDestinationCredential(match[1].trim())
+  const credential = authorization.match(/^Bearer\s+(.+)$/i)?.[1].trim();
+  const destination = credential
+    ? authenticateDesktopDestinationCredential(credential)
     : null;
   if (destination) {
     authLockoutService.recordSuccess(getClientIp(c), "unauthorized");
@@ -102,7 +102,14 @@ function authenticateDesktopRequest(c: any):
       ),
     };
   }
-  return { response: c.json({ error: "Invalid desktop notification credential" }, 401) };
+  return {
+    response: c.json({
+      error: "Invalid desktop notification credential",
+      code: credential?.startsWith("lvd_")
+        ? "INVALID_DESKTOP_NOTIFICATION_CREDENTIAL"
+        : "DESKTOP_NOTIFICATION_CREDENTIAL_REQUIRED",
+    }, 401),
+  };
 }
 
 function desktopNotificationImageResponse(filepath: string): Response | null {

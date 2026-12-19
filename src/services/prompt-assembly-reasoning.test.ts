@@ -1,6 +1,74 @@
 import { describe, expect, test } from "bun:test";
 
 import { applyProviderReasoningOffSwitch, buildParameters, injectReasoningParams } from "./prompt-assembly.service";
+import { GoogleProvider } from "../llm/providers/google";
+import { GoogleVertexProvider } from "../llm/providers/google-vertex";
+
+describe("Gemini Hydrogen and Neon reasoning", () => {
+  for (const provider of [new GoogleProvider(), new GoogleVertexProvider()]) {
+    test(`${provider.name} sends xhigh through to generationConfig`, () => {
+      for (const model of ["gemini-4-hydrogen", "gemini-4-neon", "publishers/google/models/gemini-4-neon", "gemini-helium"]) {
+        const parameters = buildParameters(null, null, {
+          apiReasoning: true, reasoningEffort: "xhigh",
+        }, provider.name, model);
+        const body = (provider as any).buildBody({
+          model, messages: [{ role: "user", content: "Solve this problem." }], parameters,
+        });
+        expect(body.generationConfig.thinkingConfig).toEqual({
+          thinkingLevel: "xhigh", includeThoughts: true,
+        });
+        expect(body.thinkingConfig).toBeUndefined();
+      }
+    });
+
+    test(`${provider.name} limits generated levels by model and preserves explicit overrides`, () => {
+      for (const model of ["gemini-4-hydrogen", "gemini-4-neon"]) {
+        for (const effort of ["low", "medium", "high", "xhigh"]) {
+          const params: Record<string, any> = {};
+          injectReasoningParams(params, provider.name, effort, model);
+          expect(params.thinkingConfig).toEqual({ thinkingLevel: effort, includeThoughts: true });
+        }
+        const minimal: Record<string, any> = {};
+        injectReasoningParams(minimal, provider.name, "minimal", model);
+        expect(minimal.thinkingConfig.thinkingLevel).toBe("medium");
+
+        const explicit = { thinkingConfig: { thinkingLevel: "LOW", includeThoughts: false } };
+        injectReasoningParams(explicit, provider.name, "xhigh", model);
+        expect(explicit.thinkingConfig).toEqual({ thinkingLevel: "LOW", includeThoughts: true });
+      }
+
+      for (const model of ["gemini-4-carbon", "gemini-4-argon", "gemini-3.8-flash", "gemini-2.5-pro", "gemini-4-neonish", undefined]) {
+        const params: Record<string, any> = {};
+        injectReasoningParams(params, provider.name, "xhigh", model);
+        expect(params.thinkingConfig.thinkingLevel).toBe("medium");
+      }
+    });
+
+    test(`${provider.name} accepts every Helium thinking level`, () => {
+      for (const model of [
+        "gemini-helium",
+        "models/gemini-helium",
+        "publishers/google/models/gemini-helium",
+        "gemini-helium-preview",
+      ]) {
+        for (const effort of ["minimal", "low", "medium", "high", "xhigh"]) {
+          const params: Record<string, any> = {};
+          injectReasoningParams(params, provider.name, effort, model);
+          expect(params.thinkingConfig).toEqual({ thinkingLevel: effort, includeThoughts: true });
+        }
+      }
+
+      for (const model of ["gemini-heliumish", "not-gemini-helium"]) {
+        const params: Record<string, any> = {};
+        injectReasoningParams(params, provider.name, "minimal", model);
+        expect(params.thinkingConfig.thinkingLevel).toBe("minimal");
+        const xhigh: Record<string, any> = {};
+        injectReasoningParams(xhigh, provider.name, "xhigh", model);
+        expect(xhigh.thinkingConfig.thinkingLevel).toBe("medium");
+      }
+    });
+  }
+});
 
 describe("applyProviderReasoningOffSwitch", () => {
   test("removes generic reasoning fields for OpenAI-compatible providers", () => {
@@ -201,8 +269,8 @@ describe("injectReasoningParams (zai)", () => {
     expect(xhigh.reasoning_effort).toBe("xhigh");
   });
 
-  test("limits GLM-5.3 to its documented low, high, and max effort levels", () => {
-    for (const model of ["glm-5.3", "glm-5.3-flash"]) {
+  test("limits GLM-5.3 and GLM-5.4 to their documented low, high, and max effort levels", () => {
+    for (const model of ["glm-5.3", "glm-5.3-flash", "glm-5.4"]) {
       for (const effort of ["low", "high", "max"] as const) {
         const params: Record<string, any> = {};
         injectReasoningParams(params, "zai", effort, model);
@@ -286,8 +354,8 @@ describe("applyProviderReasoningOffSwitch (zai & moonshot)", () => {
     expect(params.reasoning_effort).toBeUndefined();
   });
 
-  test("maps the GLM-5.3 family's off switch to its lightest forced-thinking mode", () => {
-    for (const model of ["glm-5.3", "glm-5.3-flash"]) {
+  test("maps the off switch to low effort when GLM-5.3 and GLM-5.4 require thinking", () => {
+    for (const model of ["glm-5.3", "glm-5.3-flash", "glm-5.4"]) {
       const params: Record<string, any> = {
         thinking: { type: "enabled", clear_thinking: false },
         reasoning_effort: "max",

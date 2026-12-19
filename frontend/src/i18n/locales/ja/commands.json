@@ -8,11 +8,23 @@
   "items": {
     "action-regenerate": {
       "label": "応答を再生成",
-      "description": "最後のAI返信を削除して、新しい返信を生成します"
+      "description": "最後のAI返信の新しいスワイプを生成します"
     },
     "action-continue": {
       "label": "生成を続行",
       "description": "AIに最後の応答を続けるよう促す"
+    },
+    "action-stop-generation": {
+      "label": "生成を停止",
+      "description": "このチャットで生成中の返信を停止します"
+    },
+    "action-swipe-left": {
+      "label": "前のスワイプ",
+      "description": "最後のAI返信の前のスワイプを表示します"
+    },
+    "action-swipe-right": {
+      "label": "次のスワイプ",
+      "description": "最後のAI返信の次のスワイプを表示します。最後のスワイプの後では新しいスワイプを生成します"
     },
     "action-new-chat": {
       "label": "新しいチャット",
@@ -55,7 +67,7 @@
       "description": "組み立てられたプロンプトとトークン数を確認するためのドライラン"
     },
     "action-edit-character": {
-      "label": "[[[// Edit character",
+      "label": "キャラクターを編集",
       "description": "現在のキャラクターのキャラクターエディターを開きます"
     },
     "action-duplicate-character": {
@@ -71,11 +83,11 @@
       "description": "この会話を完全に削除する"
     },
     "panel-profile": {
-      "label": "材料形状",
+      "label": "プロフィール",
       "description": "アクティブなキャラクターの表示と編集"
     },
     "panel-presets": {
-      "label": "理性",
+      "label": "推論",
       "description": "推論、思考の連鎖、プロンプトの動作を設定する"
     },
     "panel-loom": {
@@ -83,7 +95,7 @@
       "description": "物語の構造とストーリーのビートを設定する"
     },
     "panel-dream-weaver": {
-      "label": "夢の編み手",
+      "label": "Dream Weaver",
       "description": "想像力を駆使してキャラクターを作成"
     },
     "panel-connections": {
@@ -95,7 +107,7 @@
       "description": "コンテンツパックの閲覧と管理"
     },
     "panel-characters": {
-      "label": "登場&#12040;物",
+      "label": "キャラクター",
       "description": "キャラクターカードの閲覧と管理"
     },
     "panel-personas": {
@@ -107,11 +119,11 @@
       "description": "ワールドブックとロアブックのエントリーを編集する"
     },
     "panel-cortex": {
-      "label": "記憶皮質",
-      "description": "メモリ皮質エントリの表示と管理"
+      "label": "Memory Cortex",
+      "description": "Memory Cortex のエントリーを表示・管理"
     },
     "panel-databank": {
-      "label": "データベース",
+      "label": "データバンク",
       "description": "AIコンテキストの参照文書をアップロードして管理する"
     },
     "panel-create": {
@@ -120,7 +132,7 @@
     },
     "panel-ooc": {
       "label": "OOC",
-      "description": "文字外のコメント表示設定"
+      "description": "キャラクター外コメントの表示設定"
     },
     "panel-prompt": {
       "label": "構成",
@@ -128,15 +140,15 @@
     },
     "panel-council": {
       "label": "協議会",
-      "description": "Lumia協議会とツールの機能を設定する"
+      "description": "Lumia 協議会とツール機能を設定"
     },
     "panel-summary": {
       "label": "要約",
       "description": "コンテキストの要約と切り捨てを構成する"
     },
     "panel-feedback": {
-      "label": "市議会のフィードバック",
-      "description": "最新の評議会実行結果を表示する"
+      "label": "協議会フィードバック",
+      "description": "最新の協議会実行結果を表示"
     },
     "panel-worldinfo": {
       "label": "ワールドインフォメーション",
@@ -164,7 +176,7 @@
     },
     "panel-spindle": {
       "label": "拡張機能",
-      "description": "スピンドルエクステンションの管理"
+      "description": "Spindle 拡張機能を管理"
     },
     "settings-account": {
       "label": "アカウント設定",
@@ -180,7 +192,7 @@
     },
     "settings-extensions": {
       "label": "拡張機能の設定",
-      "description": "スピンドルエクステンション設定の管理"
+      "description": "Spindle 拡張機能の設定を管理"
     },
     "settings-guided": {
       "label": "ガイド付き世代",
@@ -191,20 +203,20 @@
       "description": "クイック返信セットとメッセージショートカットを管理する"
     },
     "settings-extensionPools": {
-      "label": "エクステンションプール",
+      "label": "拡張機能プール",
       "description": "拡張機能リソースプールの制限を構成する"
     },
     "settings-webSearch": {
       "label": "ウェブ検索",
-      "description": "SearXNGが支援する協議会ツールのWeb検索を構成する"
+      "description": "協議会ツールで使う SearXNG / Exa / Tavily / DeepSeek のウェブ検索を設定"
     },
     "settings-embeddings": {
       "label": "埋め込み",
       "description": "埋め込みモデルとベクトルストレージの設定"
     },
     "settings-memoryCortex": {
-      "label": "メモリ皮質の設定",
-      "description": "メモリ皮質の抽出と顕著性を設定する"
+      "label": "Memory Cortex 設定",
+      "description": "Memory Cortex の抽出と重要度スコアリングを設定"
     },
     "settings-notifications": {
       "label": "通知",
@@ -275,7 +287,7 @@
   "toast": {
     "failedRegenerate": "再生成できませんでした",
     "failedContinue": "続行できませんでした",
-    "importedCharacter": "インポートできませんでした{{name}}",
+    "importedCharacter": "「{{name}}」をインポートしました",
     "failedImportCharacter": "キャラクターをインポートできませんでした",
     "failedForkChat": "チャットをフォークできませんでした",
     "copiedToClipboard": "クリップボードにコピーしました",
@@ -286,7 +298,7 @@
     "messageVisible": "AI コンテキストに表示されるメッセージ",
     "failedUpdateMessage": "メッセージの更新に失敗しました",
     "dryRunFailed": "ドライ ランに失敗しました",
-    "duplicatedCharacter": "複製 {{name}}",
+    "duplicatedCharacter": "「{{name}}」を複製しました",
     "failedDuplicateCharacter": "キャラクターの複製に失敗しました",
     "chatDeleted": "チャットの削除",
     "failedDeleteChat": "チャットの削除に失敗しました"

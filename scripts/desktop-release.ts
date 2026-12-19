@@ -16,12 +16,12 @@ export interface DesktopFeed {
 }
 // Include shipped sources, dependencies, native assets, and packaging policy.
 // A docs-only commit outside this set does not rebuild the desktop nightly.
-export const BUNDLED_SOURCE_PATHS = ["src", "frontend", "desktop", "user-docs/docs", "package.json", "bun.lock", "tsconfig.json", "LICENSE.md",
+export const BUNDLED_SOURCE_PATHS = ["src", "frontend", "desktop", "user-docs/docs", "user-docs/docs-ko", "package.json", "bun.lock", "tsconfig.json", "LICENSE.md",
   "scripts/build-server.ts", "scripts/build-desktop-server.ts", "scripts/build-lancedb-macos.ts", "scripts/lancedb-macos-native.ts", "scripts/lancedb-macos-release.ts", "scripts/reset-password.ts",
   "scripts/input.ts", "scripts/ui.ts", "scripts/tauri-finalized.ts", "scripts/appimage-patchelf.sh", "scripts/finalize-appimage.sh", "scripts/verify-appimage-permissions.sh", "scripts/verify-appimage-gstreamer.sh",
-  "scripts/appimage-apprun.sh", "scripts/appimage-runtime-manifest.ts",
+  "scripts/appimage-apprun.sh", "scripts/appimage-runtime-manifest.ts", "scripts/linux-arm64-cross.ts",
   "scripts/private-linux-release.ts", "scripts/linux-appimage-builder",
-  "scripts/desktop-release.ts", "scripts/prepare-desktop-release.ts", "scripts/publish-desktop-release.ts",
+  "scripts/desktop-release.ts", "scripts/prepare-desktop-release.ts", "scripts/publish-desktop-release.ts", "scripts/sign-macos-release.sh",
   ".github/workflows/server-bundle.yml", ".github/workflows/desktop-release.yml", ".github/workflows/desktop-nightly.yml", ".github/workflows/desktop-linux-complete.yml"];
 const UNSHIPPED_PATHS = ["desktop/README.md", "desktop/LINUX-VALIDATION.md", "desktop/releases", "desktop/tests", "frontend/README.md"];
 export function sourceFingerprint(cwd: string): string {

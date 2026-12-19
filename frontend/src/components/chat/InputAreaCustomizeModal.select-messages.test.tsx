@@ -202,7 +202,25 @@ describe('composer selectMessages catalog and migration', () => {
       order: ['home', 'selectMessages', 'regen'],
       hidden: ['selectMessages'],
     })
-    expect(hidden.hidden).toEqual(['selectMessages'])
+    expect(hidden.hidden).toEqual(['selectMessages', 'lorebook'])
+  })
+
+  test('the native Lorebook picker inherits a pinned drawer slot and visibility with or without Suite', () => {
+    const drawer = { ...drawerLaunchAction(), id: 'lorebook', label: 'Lorebook' }
+    for (const suite of [true, false]) {
+      const catalog = buildComposerActionMap([drawer], suite)
+      expect(catalog.get('lorebook')?.description).toContain('for this chat')
+      expect(catalog.has('qt:lorebook')).toBe(false)
+      expect(toComposerExtraId(drawer.id)).toBe('lorebook')
+    }
+    const order = ['persona', 'lorebook', 'addons']
+    for (const hidden of [[], ['lorebook']]) {
+      const saved = normalizeComposerActionBarState({ order, hidden })
+      expect(saved.order.slice(0, 3)).toEqual(order)
+      expect(saved.hidden.includes('lorebook')).toBe(hidden.includes('lorebook'))
+    }
+    expect(normalizeComposerActionBarState({ order: ['persona'] }).hidden).toContain('lorebook')
+    expect(loadComposerActionBar().hidden).toContain('lorebook')
   })
 
   test('runComposerSelectMessages toggles the existing store setter', () => {

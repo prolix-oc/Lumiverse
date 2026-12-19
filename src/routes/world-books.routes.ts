@@ -23,10 +23,12 @@ import { safeFetch, SSRFError } from "../utils/safe-fetch";
 import { rewriteBotBooruUrl } from "../utils/botbooru";
 import { getCharacterWorldBookIds, setCharacterWorldBookIds } from "../utils/character-world-books";
 import { loadWorldBookVectorSettings } from "../services/world-book-vector-settings.service";
+import { preparedZipDownloads, zipDownloadResponse } from "../utils/zip-download";
 
 const MAX_IMPORT_RESPONSE_BYTES = 100 * 1024 * 1024; // 100 MB
 const MAX_BULK_WORLD_BOOKS = 1000;
 const WORLD_BOOK_EXPORT_FORMATS: svc.WorldBookExportFormat[] = ["lumiverse", "character_book", "sillytavern"];
+const worldBookExports = preparedZipDownloads<{ ids: string[]; format: svc.WorldBookExportFormat }>("/api/v1/world-books/bulk-export");
 
 function parseBulkWorldBookIds(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_BULK_WORLD_BOOKS) return null;
@@ -315,6 +317,10 @@ app.get("/", (c) => {
   return c.json(svc.listWorldBooks(userId, pagination));
 });
 
+app.get("/catalog", async (c) => c.json(await svc.listLorebookCatalog(
+  c.get("userId"), c.req.query("search") ?? "", parsePagination(c.req.query("limit"), c.req.query("offset")),
+)));
+
 app.post("/", async (c) => {
   const userId = c.get("userId");
   const body = await c.req.json();
@@ -364,7 +370,7 @@ app.post("/bulk-delete", async (c) => {
   return c.json({ deleted: result.deleted });
 });
 
-app.post("/bulk-export", async (c) => {
+async function exportWorldBooks(c: import("hono").Context, prepare: boolean) {
   const userId = c.get("userId");
   const body = await c.req.json<{ ids?: unknown; format?: unknown }>().catch(() => null);
   const ids = body ? parseBulkWorldBookIds(body.ids) : null;
@@ -375,13 +381,20 @@ app.post("/bulk-export", async (c) => {
     return c.json({ error: `Invalid format. Must be one of: ${WORLD_BOOK_EXPORT_FORMATS.join(", ")}` }, 400);
   }
 
-  const result = svc.bulkExportWorldBooks(userId, ids, format);
-  return new Response(new Uint8Array(result.bytes), {
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": `attachment; filename="${result.filename}"`,
-    },
-  });
+  const filename = svc.buildWorldBooksExportFilename();
+  if (prepare) return c.json(worldBookExports.prepare(userId, filename, { ids, format }));
+  return zipDownloadResponse(svc.bulkExportWorldBooks(userId, ids, format, c.req.raw.signal), filename);
+}
+
+app.post("/bulk-export", c => exportWorldBooks(c, false));
+app.post("/bulk-export/prepare", c => exportWorldBooks(c, true));
+app.get("/bulk-export/:downloadId", (c) => {
+  const userId = c.get("userId");
+  const head = c.req.raw.method === "HEAD";
+  const prepared = worldBookExports.get(userId, c.req.param("downloadId"), !head);
+  if (!prepared) return c.json({ error: "Export session not found. Prepare the export again." }, 404);
+  const { ids, format } = prepared.input;
+  return zipDownloadResponse(head ? null : svc.bulkExportWorldBooks(userId, ids, format, c.req.raw.signal), prepared.filename);
 });
 
 app.post("/bulk-move-folder", async (c) => {
@@ -904,6 +917,14 @@ app.post("/import-character-book", async (c) => {
 
 const VALID_ENTRY_SORT_KEYS = new Set(["order", "priority", "created", "updated", "name"]);
 
+app.get("/:id/entry-toggles", async (c) => {
+  const book = await svc.getWorldBookAsync(c.get("userId"), c.req.param("id"));
+  if (!book) return c.json({ error: "World book not found" }, 404);
+  return c.json(await svc.listLorebookEntryToggles(
+    book.id, c.req.query("search") ?? "", parsePagination(c.req.query("limit"), c.req.query("offset")),
+  ));
+});
+
 app.get("/:id/entries", (c) => {
   const userId = c.get("userId");
   const book = svc.getWorldBook(userId, c.req.param("id"));
@@ -1024,6 +1045,12 @@ app.post("/:id/entries/bulk", async (c) => {
   }
 });
 
+app.get("/:id/entries/:eid", async (c) => {
+  const entry = await svc.getEntryAsync(c.get("userId"), c.req.param("eid"));
+  if (!entry || entry.world_book_id !== c.req.param("id")) return c.json({ error: "Not found" }, 404);
+  return c.json(entry);
+});
+
 app.put("/:id/entries/:eid", async (c) => {
   const userId = c.get("userId");
   const existing = svc.getEntry(userId, c.req.param("eid"));
@@ -1095,8 +1122,25 @@ app.patch("/:id/entries/:eid/extensions/:namespace", async (c) => {
 
 app.delete("/:id/entries/:eid", async (c) => {
   const userId = c.get("userId");
-  if (!(await svc.deleteEntry(userId, c.req.param("eid")))) return c.json({ error: "Not found" }, 404);
-  return c.json({ success: true });
+  const revision = c.req.query("expected_revision");
+  try {
+    if (revision !== undefined && (revision === "" || /\D/.test(revision))) {
+      throw new svc.WorldBookEntryRevisionInvalidError("expected_revision");
+    }
+    const expectedRevision = revision === undefined ? undefined : Number(revision);
+    if (!(await svc.deleteEntry(userId, c.req.param("eid"), expectedRevision, c.req.param("id")))) {
+      return c.json({ error: "Not found" }, 404);
+    }
+    return c.json({ success: true });
+  } catch (error) {
+    if (error instanceof svc.WorldBookEntryConflictError) {
+      return c.json(error.payload, 409);
+    }
+    if (error instanceof svc.WorldBookEntryRevisionInvalidError) {
+      return c.json({ error: error.code, code: error.code, field: error.field }, 428);
+    }
+    throw error;
+  }
 });
 
 export { app as worldBooksRoutes };

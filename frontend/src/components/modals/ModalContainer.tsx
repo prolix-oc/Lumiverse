@@ -1,37 +1,56 @@
-import { useEffect, Suspense, lazy } from 'react'
+import { useEffect, useState, Suspense, lazy, type ComponentType, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
-import SettingsModal from './SettingsModal'
-import GreetingPickerModal from './GreetingPickerModal'
-import WorldBookEditorModal from './WorldBookEditorModal'
-import LumiaEditorModal from '@/components/panels/creator-workshop/LumiaEditorModal'
-import LoomEditorModal from '@/components/panels/creator-workshop/LoomEditorModal'
-import ToolEditorModal from '@/components/panels/creator-workshop/ToolEditorModal'
-import DryRunModal from './DryRunModal'
-import PromptItemizerModal from './PromptItemizerModal'
-import GroupChatCreatorModal from './GroupChatCreatorModal'
-import AddGroupMemberModal from '@/components/chat/AddGroupMemberModal'
-import MemberVoiceModal from './MemberVoiceModal'
-import ManageChatsModal from './ManageChatsModal'
-import ChatPickerModal from './ChatPickerModal'
-import MemoryCortexDiagnosticsModal from './MemoryCortexDiagnosticsModal'
+import { ModalShell } from '@/components/shared/ModalShell'
 import PermissionRequestModal from './PermissionRequestModal'
-import CommandPalette from './CommandPalette'
-import RegexEditorModal from './RegexEditorModal'
-import RegexImportModal from './RegexImportModal'
-import RegenFeedbackModal from './RegenFeedbackModal'
-import PersonaAddonsModal from './PersonaAddonsModal'
-import GlobalAddonsLibraryModal from './GlobalAddonsLibraryModal'
-import ChatSettingsModal from './GroupSettingsModal'
-import ConfigureDrawerTabsModal from './ConfigureDrawerTabsModal'
-import ImagePromptPreviewModal from './ImagePromptPreviewModal'
-import ImageCaptionModal from './ImageCaptionModal'
-import QwenCustomVoiceModal from './QwenCustomVoiceModal'
-import HiddenFromHomeModal from './HiddenFromHomeModal'
-import { WeaverStudio } from '@/components/weaver/WeaverStudio'
 
-const CustomCSSModal = lazy(() => import('./CustomCSSModal'))
+// Each dialog owns its loading boundary so opening one never hides an
+// already mounted settings editor or permission/confirmation dialog.
+function deferredModal<P extends object>(load: () => Promise<{ default: ComponentType<P> }>, fallback: ReactNode = null) {
+  const Component = lazy(load)
+  return function DeferredModal(props: P) {
+    return <Suspense fallback={fallback}><Component {...props} /></Suspense>
+  }
+}
+
+const SettingsModal = deferredModal(() => import('./SettingsModal'))
+const GreetingPickerModal = deferredModal(() => import('./GreetingPickerModal'))
+const WorldBookEditorModal = deferredModal(() => import('./WorldBookEditorModal'), <WorldBookEditorLoading />)
+const LumiaEditorModal = deferredModal(() => import('@/components/panels/creator-workshop/LumiaEditorModal'))
+const LoomEditorModal = deferredModal(() => import('@/components/panels/creator-workshop/LoomEditorModal'))
+const ToolEditorModal = deferredModal(() => import('@/components/panels/creator-workshop/ToolEditorModal'))
+const DryRunModal = deferredModal(() => import('./DryRunModal'))
+const PromptItemizerModal = deferredModal(() => import('./PromptItemizerModal'))
+const GroupChatCreatorModal = deferredModal(() => import('./GroupChatCreatorModal'))
+const AddGroupMemberModal = deferredModal(() => import('@/components/chat/AddGroupMemberModal'))
+const MemberVoiceModal = deferredModal(() => import('./MemberVoiceModal'))
+const ManageChatsModal = deferredModal(() => import('./ManageChatsModal'))
+const AllChatsSearchModal = deferredModal(() => import('./AllChatsSearchModal'))
+const ChatPickerModal = deferredModal(() => import('./ChatPickerModal'))
+const MemoryCortexDiagnosticsModal = deferredModal(() => import('./MemoryCortexDiagnosticsModal'))
+const CommandPalette = deferredModal(() => import('./CommandPalette'))
+const RegexEditorModal = deferredModal(() => import('./RegexEditorModal'))
+const RegexImportModal = deferredModal(() => import('./RegexImportModal'))
+const RegenFeedbackModal = deferredModal(() => import('./RegenFeedbackModal'))
+const PersonaAddonsModal = deferredModal(() => import('./PersonaAddonsModal'))
+const GlobalAddonsLibraryModal = deferredModal(() => import('./GlobalAddonsLibraryModal'))
+const ChatSettingsModal = deferredModal(() => import('./GroupSettingsModal'))
+const ConfigureDrawerTabsModal = deferredModal(() => import('./ConfigureDrawerTabsModal'))
+const ImagePromptPreviewModal = deferredModal(() => import('./ImagePromptPreviewModal'))
+const ImageCaptionModal = deferredModal(() => import('./ImageCaptionModal'))
+const QwenCustomVoiceModal = deferredModal(() => import('./QwenCustomVoiceModal'))
+const HiddenFromHomeModal = deferredModal(() => import('./HiddenFromHomeModal'))
+const WeaverStudio = deferredModal(() => import('@/components/weaver/WeaverStudio').then(module => ({ default: module.WeaverStudio })))
+const CustomCSSModal = deferredModal(() => import('./CustomCSSModal'))
+
+function WorldBookEditorLoading() {
+  const { t } = useTranslation(['modals', 'common'])
+  const closeModal = useStore(s => s.closeModal)
+  return <ModalShell isOpen onClose={closeModal} zIndex={10001} aria-label={t('worldBookEditor.modalTitle')}>
+    <div role="status" style={{ padding: 16 }}>{t('common:actions.loading')}</div>
+  </ModalShell>
+}
 
 export default function ModalContainer() {
   const { t } = useTranslation('modals')
@@ -49,11 +68,15 @@ export default function ModalContainer() {
     return () => window.removeEventListener('spindle:open-settings', handler)
   }, [])
 
+  const userId = useStore(s => s.user?.id)
   const activeModal = useStore((s) => s.activeModal)
   const modalProps = useStore((s) => s.modalProps)
   const closeModal = useStore((s) => s.closeModal)
   const lastRegenFeedback = useStore((s) => s.lastRegenFeedback)
   const setLastRegenFeedback = useStore((s) => s.setLastRegenFeedback)
+  const commandPaletteOpen = useStore(s => s.commandPaletteOpen)
+  const [paletteUsed, setPaletteUsed] = useState(false)
+  useEffect(() => { if (commandPaletteOpen) setPaletteUsed(true) }, [commandPaletteOpen])
 
   return (
     <>
@@ -106,14 +129,16 @@ export default function ModalContainer() {
       {activeModal === 'groupChatCreator' && <GroupChatCreatorModal />}
       {activeModal === 'addGroupMember' && modalProps.chatId && <AddGroupMemberModal />}
       {activeModal === 'memberVoice' && modalProps.chatId && modalProps.characterId && <MemberVoiceModal />}
-      {activeModal === 'manageChats' && <ManageChatsModal />}
+      {activeModal === 'manageChats' && <ManageChatsModal key={JSON.stringify([userId, modalProps.characterId, modalProps.groupCharacterIds])} />}
       {activeModal === 'hiddenFromHome' && <HiddenFromHomeModal />}
+      {activeModal === 'allChatsSearch' && <AllChatsSearchModal key={userId} initialQuery={modalProps.query}
+        onSelect={(chatId, messageId, query) => { modalProps.onSelect?.(chatId, messageId, query); closeModal() }} onClose={closeModal} />}
       {activeModal === 'chatPicker' && modalProps.characterId && modalProps.characterName && (
-        <ChatPickerModal
+        <ChatPickerModal key={JSON.stringify([userId, modalProps.characterId])}
           characterId={modalProps.characterId}
           characterName={modalProps.characterName}
-          onSelect={(chatId) => {
-            modalProps.onSelect?.(chatId)
+          onSelect={(chatId, messageId, query) => {
+            modalProps.onSelect?.(chatId, messageId, query)
             closeModal()
           }}
           onDismiss={closeModal}
@@ -162,7 +187,7 @@ export default function ModalContainer() {
       {activeModal === 'weaver' && <WeaverStudio />}
 
       <PermissionRequestModal />
-      <CommandPalette />
+      {(commandPaletteOpen || paletteUsed) && <CommandPalette />}
     </>
   )
 }

@@ -52,9 +52,7 @@ export default function ConnectionLostOverlay() {
     return () => window.clearTimeout(timer)
   }, [connectionUnavailable, showConnectionFailure, wsResumeRecovering])
 
-  const visible =
-    isAuthenticated &&
-    (wsUpdatePending || showConnectionFailure)
+  const visible = wsUpdatePending || (isAuthenticated && showConnectionFailure)
 
   useEffect(() => {
     if (!visible) return

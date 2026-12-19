@@ -1,12 +1,14 @@
+import { uuidv4 } from "../utils/uuid";
 import { getDb } from "../db/connection";
 import { executeDatabaseOperation } from "../db/execution";
 import { readDatabaseRow, runDatabaseStatement } from "../db/queries";
 import { mkdir, unlink } from "node:fs/promises";
 import { env } from "../env";
-import { mkdirSync, existsSync, unlinkSync } from "fs";
+import { existsSync, unlinkSync } from "fs";
 import { join, extname } from "path";
 
 const AUDIO_DIR = "audio";
+const AUDIO_FILENAME_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[a-z0-9]{1,8}$/;
 
 export interface AudioFile {
   id: string;
@@ -19,14 +21,12 @@ export interface AudioFile {
   created_at: number;
 }
 
-function ensureDir(dir: string): void {
-  if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-}
-
-function getAudioDir(): string {
-  const dir = join(env.dataDir, AUDIO_DIR);
-  ensureDir(dir);
-  return dir;
+/** Audio in the shared directory is named after its owning row's ID. */
+export function getStoredAudioPath(row: Pick<AudioFile, "id" | "filename">): string | null {
+  const { id, filename } = row;
+  if (typeof filename !== "string" || !filename.startsWith(`${id}.`)
+    || filename.match(AUDIO_FILENAME_RE)?.[0] !== filename) return null;
+  return join(env.dataDir, AUDIO_DIR, row.filename);
 }
 
 function extForMime(mime: string): string {
@@ -109,7 +109,7 @@ export interface SaveAudioInput {
  * (sharp metadata, thumbnail tiers).
  */
 export async function saveAudio(userId: string, input: SaveAudioInput): Promise<AudioFile> {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const ext = extForMime(input.mime_type) || extname(input.original_filename || "") || ".bin";
   const filename = `${id}${ext}`;
   const audioDir = join(env.dataDir, AUDIO_DIR);
@@ -148,16 +148,15 @@ export function getAudio(userId: string, id: string): AudioFile | null {
 
 export function getAudioFilePath(userId: string, id: string): string | null {
   const row = getAudio(userId, id);
-  if (!row) return null;
-  const filepath = join(getAudioDir(), row.filename);
-  return existsSync(filepath) ? filepath : null;
+  const filepath = row && getStoredAudioPath(row);
+  return filepath && existsSync(filepath) ? filepath : null;
 }
 
 export function deleteAudio(userId: string, id: string): boolean {
   const row = getAudio(userId, id);
   if (!row) return false;
-  const filepath = join(getAudioDir(), row.filename);
-  if (existsSync(filepath)) {
+  const filepath = getStoredAudioPath(row);
+  if (filepath) {
     try { unlinkSync(filepath); } catch { /* tolerate races / missing files */ }
   }
   const result = getDb().query("DELETE FROM audio_files WHERE id = ? AND user_id = ?").run(id, userId);
@@ -167,7 +166,8 @@ export function deleteAudio(userId: string, id: string): boolean {
 export async function deleteAudioAsync(userId: string, id: string): Promise<boolean> {
   const row = await getAudioAsync(userId, id);
   if (!row) return false;
-  await unlink(join(env.dataDir, AUDIO_DIR, row.filename)).catch(() => {});
+  const filepath = getStoredAudioPath(row);
+  if (filepath) await unlink(filepath).catch(() => {});
   const [result] = await executeDatabaseOperation<[{ changes: number }]>({
     kind: "transaction", statements: [{ sql: "DELETE FROM audio_files WHERE id = ? AND user_id = ?", bindings: [id, userId] }],
   });
@@ -180,7 +180,6 @@ export function getAudioAsync(userId: string, id: string): Promise<AudioFile | n
 
 export async function getAudioFilePathAsync(userId: string, id: string): Promise<string | null> {
   const row = await getAudioAsync(userId, id);
-  if (!row) return null;
-  const filepath = join(env.dataDir, AUDIO_DIR, row.filename);
-  return await Bun.file(filepath).exists() ? filepath : null;
+  const filepath = row && getStoredAudioPath(row);
+  return filepath && await Bun.file(filepath).exists() ? filepath : null;
 }

@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect, useMemo } from 'react'
+import { Fragment, useRef, useState, useEffect, useMemo, type FragmentInstance } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useScrollGate } from '@/hooks/useScrollGate'
 import { getCharacterAvatarLargeUrl, getCharacterAvatarThumbUrl } from '@/lib/avatarUrls'
@@ -67,7 +67,8 @@ export default function CharacterGrid({
 }: CharacterGridProps) {
   const parentRef = useRef<HTMLDivElement>(null)
   const geometryProbeRef = useRef<HTMLDivElement>(null)
-  const columnStyleProbeRef = useRef<HTMLSpanElement>(null)
+  const themeProbesRef = useRef<FragmentInstance>(null)
+  const hasCharacters = characters.length > 0
   useScrollGate(parentRef)
   const prefetchImages = useImagePrefetch()
 
@@ -97,8 +98,10 @@ export default function CharacterGrid({
   // The dedicated column probe mirrors the unitless theme column value into
   // observable geometry, keeping live theme edits in sync without polling.
   useEffect(() => {
+    if (!hasCharacters) return
     const el = parentRef.current
-    if (!el) return
+    const probes = themeProbesRef.current
+    if (!el || !probes) return
 
     const syncLayout = (entries: ResizeObserverEntry[] = []) => {
       const containerEntry = entries.find((entry) => entry.target === el)
@@ -136,15 +139,13 @@ export default function CharacterGrid({
     syncLayout()
     const observer = new ResizeObserver(syncLayout)
     observer.observe(el)
+    probes.observeUsing(observer)
 
-    const geometryProbe = geometryProbeRef.current
-    if (geometryProbe) observer.observe(geometryProbe)
-
-    const columnStyleProbe = columnStyleProbeRef.current
-    if (columnStyleProbe) observer.observe(columnStyleProbe)
-
-    return () => observer.disconnect()
-  }, [])
+    return () => {
+      probes.unobserveUsing(observer)
+      observer.disconnect()
+    }
+  }, [hasCharacters])
 
   // Compute row height from actual column width: card is 3:4 aspect (matching
   // landing page cards). Info section overlays the image bottom, so no extra
@@ -197,17 +198,14 @@ export default function CharacterGrid({
     prefetchImages(urls)
   }, [visStart, visEnd, characters, columns, rowCount, prefetchImages])
 
-  if (characters.length === 0) return null
+  if (!hasCharacters) return null
 
   return (
     <div ref={parentRef} className={styles.scrollContainer} data-character-grid="">
-      <div ref={geometryProbeRef} className={styles.geometryProbe} aria-hidden="true" />
-      <span
-        ref={columnStyleProbeRef}
-        className={styles.columnCountProbe}
-        data-character-grid-column-probe=""
-        aria-hidden="true"
-      />
+      <Fragment ref={themeProbesRef}>
+        <div ref={geometryProbeRef} className={styles.geometryProbe} aria-hidden="true" />
+        <span className={styles.columnCountProbe} data-character-grid-column-probe="" aria-hidden="true" />
+      </Fragment>
       <div
         style={{
           height: virtualizer.getTotalSize(),

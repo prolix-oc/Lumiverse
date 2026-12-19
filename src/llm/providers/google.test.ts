@@ -388,7 +388,7 @@ describe("GoogleProvider streaming", () => {
       return new Response([
         'data: {"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}\n\n',
         'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Lumiverse Gemini test passed"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":0,"candidatesTokenCount":0,"totalTokenCount":0}}\n\n',
-        'data: {"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":5,"totalTokenCount":168}}\n\n',
+        'data: {"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":9,"candidatesTokenCount":5,"toolUsePromptTokenCount":4,"cachedContentTokenCount":3,"totalTokenCount":168}}\n\n',
       ].join(""), { headers: { "Content-Type": "text/event-stream" } });
     }) as typeof fetch;
 
@@ -425,12 +425,15 @@ describe("GoogleProvider streaming", () => {
         },
         {
           token: "",
-          usage: { prompt_tokens: 9, completion_tokens: 5, total_tokens: 168 },
+          usage: { prompt_tokens: 9, completion_tokens: 155, total_tokens: 168 },
         },
         {
           token: "",
           finish_reason: "stop",
-          usage: { prompt_tokens: 9, completion_tokens: 5, total_tokens: 168 },
+          usage: {
+            prompt_tokens: 9, completion_tokens: 155, total_tokens: 168,
+            provider_raw: { completion_tokens_details: { reasoning_tokens: 150 } },
+          },
         },
       ]);
       expect(typeof chunks.at(-1)?.stopReceivedAt).toBe("number");

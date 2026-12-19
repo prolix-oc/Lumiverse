@@ -176,10 +176,11 @@ export default function ReasoningBlock({ reasoning, reasoningDuration, reasoning
           {renderMode === 'markdown' ? (
             <div
               className={styles.body}
+              data-message-reasoning-text=""
               dangerouslySetInnerHTML={{ __html: html }}
             />
           ) : (
-            <pre className={clsx(styles.body, styles.bodyPlainText)}>{reasoning}</pre>
+            <pre className={clsx(styles.body, styles.bodyPlainText)} data-message-reasoning-text="">{reasoning}</pre>
           )}
         </div>
       </div>

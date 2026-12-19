@@ -76,7 +76,7 @@ Notes for other users (or yourself) about the character. These are **never sent 
 
 ### Original Source
 
-Link back to the character's source on Chub, CharacterHub, LumiHub (`lumi.spot`), or Illarin (`illarin.com`). LumiHub and Illarin links can point to a character or a creator's profile. You can also enter a Chub `creator/character` path.
+Paste a full HTTP or HTTPS URL from any website, such as the original card page, the creator's profile, or their personal site. You can also enter a Chub `creator/character` path.
 
 Press Enter or leave the field to save it. The link button opens the saved source, and the source travels with exported character cards. Clear the field to remove it.
 
@@ -91,6 +91,10 @@ Tags are also available to your prompts through macros, so a character's tags ca
 ## Uploading an Avatar
 
 Click the avatar area in the character editor to upload an image. Supported formats: PNG, JPG, WebP, GIF. The image is stored in Lumiverse's image system with an auto-generated thumbnail.
+
+Animated WebP and animated PNG (APNG, including files ending in `.png`) keep their animation in the gallery, landing page, and avatar crops. The original file is retained; resized animated previews use WebP.
+
+Existing animated originals receive new previews automatically when viewed. If an avatar was previously saved as a still crop, upload and crop the animated original again to restore animation in that crop.
 
 ---
 

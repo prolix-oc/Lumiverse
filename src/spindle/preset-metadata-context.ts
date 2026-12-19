@@ -24,13 +24,18 @@ const LOOM_OWNED_PRESET_METADATA_KEYS = new Set([
   "promptVariables",
 ]);
 
+/** True when `key` is an extension-owned namespace on `preset.metadata`. */
+export function isExtensionPresetMetadataNamespace(key: string): boolean {
+  return !!key && !LOOM_OWNED_PRESET_METADATA_KEYS.has(key) && !key.startsWith("_lumiverse_");
+}
+
 /** The extension's own preset metadata namespace on a shared context, uncloned. */
 export function readOwnPresetMetadata(
   context: unknown,
   identifier: string | undefined,
 ): unknown {
   if (!identifier || !context || typeof context !== "object") return undefined;
-  if (LOOM_OWNED_PRESET_METADATA_KEYS.has(identifier) || identifier.startsWith("_lumiverse_")) {
+  if (!isExtensionPresetMetadataNamespace(identifier)) {
     return undefined;
   }
   const metadata = (context as Record<string, unknown>)[INTERNAL_PRESET_METADATA_KEY];

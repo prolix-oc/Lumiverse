@@ -1,3 +1,4 @@
+import { subprocessSupervisor } from "../utils/subprocess-supervisor";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -314,10 +315,10 @@ async function runFfmpeg(args: string[]): Promise<{ ok: boolean; stderr: string 
   const ffmpeg = await resolveFfmpegBinary();
   if (!ffmpeg) return { ok: false, stderr: "ffmpeg unavailable" };
 
-  const proc = Bun.spawn([ffmpeg, "-hide_banner", "-loglevel", "error", ...args], {
+  const proc = subprocessSupervisor.track(Bun.spawn([ffmpeg, "-hide_banner", "-loglevel", "error", ...args], {
     stdout: "ignore",
     stderr: "pipe",
-  });
+  }), "audio-mux");
   const stderr = await new Response(proc.stderr).text();
   const code = await proc.exited;
   return { ok: code === 0, stderr };

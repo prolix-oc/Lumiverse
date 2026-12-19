@@ -90,6 +90,17 @@ To use **Flex**, save your connection with an API key, select a model, and expan
 
 Selecting the base **OpenAI** provider does not opt into Flex. Flex offers lower pricing in exchange for higher latency and lower availability. Routing restrictions belong to the connection and remain in place if you change its model. [OpenRouter service tiers](https://openrouter.ai/docs/guides/features/service-tiers)
 
+### Reasoning replay and continuation
+
+Two optional controls are available on each OpenRouter connection. Both start disabled:
+
+- **Replay encrypted reasoning** sends retained reasoning traces back on later turns to the same model. Traces without a recorded source provider and model are skipped. Lumiverse preserves the provider's reasoning sequence unchanged and respects **Keep in History** in reasoning settings. Required traces for active tool calls are preserved regardless of this toggle. See [OpenRouter's reasoning documentation](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens).
+- **Automatically continue at the output limit** resumes a truncated response when the model supplies a continuation token. **Continuation output budget** limits total reasoning and visible output across requests, defaulting to 262,144 tokens. Your initial response limit takes precedence if it is higher. Lumiverse raises an exhausted budget in increments of the initial response limit, up to this ceiling, and allows at most 16 continuations.
+
+Continuation currently uses OpenRouter's Gemini long-decode tokens. Models without a token keep their usual behavior. Each continuation is billed separately, including its prompt; input costs can grow with each request. Text and usage from all requests are combined. Stop cancels continuation, and reaching the budget leaves a partial response with the usual output-limit notice. A failed request surfaces its error without an automatic retry. See [OpenRouter's continuation process](https://openrouter.ai/docs/cookbook/evaluate-and-optimize/model-migrations/gemini-4).
+
+Automatic continuation preserves the exact original prompt and settings between requests. The chat's **Continue** action still assembles a new prompt using your current preset; it does not reuse a saved continuation checkpoint.
+
 ---
 
 ## Anthropic Prompt Caching
@@ -167,6 +178,20 @@ Only managed API (MaaS) models can be called directly by this connection. A self
 ---
 
 ## NanoGPT Usage
+
+### API endpoint
+
+The built-in NanoGPT connection defaults to `https://api.nano-gpt.com/api/v1`. NanoGPT's direct API host allows up to 32 MiB for an authenticated chat request, including any images embedded in the JSON body, and supports longer runtimes. The website host's request limit is about 4.5 MB. Individual models and upstream providers can impose their own limits. [NanoGPT API hosts](https://docs.nano-gpt.com/api-reference/miscellaneous/api-hosts)
+
+### Prompt caching
+
+For NanoGPT Claude models, **Enable Prompt Caching** sends NanoGPT's explicit caching helper. When **Cache Cutoff Message Index** is blank, Lumiverse derives a cutoff before the newest assistant turn and reserves six more history messages to reduce cache misses from recent prompt rewrites. Short prompts and requests without a completed assistant turn retain NanoGPT's automatic placement. Other model families keep their existing implicit caching behavior.
+
+A pinned cutoff always takes precedence. Advanced connection metadata under `nanogpt_caching` also accepts `autoCut: false` to delegate placement to NanoGPT, and `tailReserveMessages` (a nonnegative integer, default `6`) to adjust the reserve. Snake-case aliases `auto_cut` and `tail_reserve_messages` are accepted. Connection edits preserve these settings. **Explicit Cache Control** uses existing inline markers; the cutoff does not reposition them. [NanoGPT prompt caching](https://docs.nano-gpt.com/api-reference/miscellaneous/prompt-caching)
+
+The reserve is a heuristic, not a guarantee of cache hits. Presets with deeper regex windows may need a larger reserve. Changing content earlier in the prompt or trimming old context can still invalidate the cached prefix. The eight-message minimum for a derived cutoff is separate from the provider's minimum token requirement.
+
+### Balance and routing
 
 The active NanoGPT connection shows your **PAYG account balance**, today's spend, this month's spend, and any available subscription quotas. Spend is net of refunds for **this connection's API key** and follows **UTC** dates. Other API keys' usage is not included. Unavailable account data appears as Unknown; refresh the card to retry. [NanoGPT Usage API](https://docs.nano-gpt.com/api-reference/endpoint/usage)
 

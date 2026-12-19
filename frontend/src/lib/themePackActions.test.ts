@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
+import { strToU8, zipSync } from 'fflate'
 import { createThemePackActions } from './themePackActions'
-import type { ThemePack } from './themePack'
+import { encodeThemePackArchive, type ThemePack } from './themePack'
+import { triggerUrlDownload } from './downloads'
 import { DEFAULT_THEME } from '../theme/presets'
 
 // Real schema fields, including all three layers and a portable asset.
@@ -41,30 +42,16 @@ type InputMock = {
 
 let selectedFile: File | null
 let inputs: InputMock[]
-let downloads: Array<{ filename: string; blob: Blob }>
 const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document')
-const originalCreateURL = URL.createObjectURL
-const originalRevokeURL = URL.revokeObjectURL
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
 
 beforeEach(() => {
   selectedFile = null
   inputs = []
-  downloads = []
-  const blobs = new Map<string, Blob>()
-  URL.createObjectURL = (blob: Blob) => {
-    const url = `blob:unit-test-${blobs.size}`
-    blobs.set(url, blob)
-    return url
-  }
-  URL.revokeObjectURL = () => {}
   // Minimal in-memory DOM boundary. No browser, rendering, or server involved.
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
+    body: { appendChild() {}, removeChild() {} },
     createElement(tag: string) {
-      if (tag === 'a') {
-        return { href: '', download: '', click() {
-          downloads.push({ filename: this.download, blob: blobs.get(this.href)! })
-        } }
-      }
       if (tag !== 'input') throw new Error(`Unexpected element: ${tag}`)
       let cancel = () => {}
       const input: InputMock = {
@@ -82,22 +69,17 @@ beforeEach(() => {
 afterEach(() => {
   if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument)
   else Reflect.deleteProperty(globalThis, 'document')
-  URL.createObjectURL = originalCreateURL
-  URL.revokeObjectURL = originalRevokeURL
+  if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow)
+  else Reflect.deleteProperty(globalThis, 'window')
 })
 
 function setup(stateOverrides: Partial<Parameters<typeof createThemePackActions>[0]> = {}) {
   const applied: ThemePack[] = []
-  const asset = fixture.assets[0]
+  const downloadThemePack = mock(async (_pack: ThemePack) => {})
   const services: Parameters<typeof createThemePackActions>[1] = {
     t: ((key: string, options?: unknown) => `${key}${options ? JSON.stringify(options) : ''}`) as Parameters<typeof createThemePackActions>[1]['t'],
     themeAssetsApi: {
-      list: mock(async () => [{
-        id: 'asset-id', bundle_id: fixture.bundleId, slug: asset.slug,
-        original_filename: asset.originalFilename, mime_type: asset.mimeType,
-        tags: asset.tags, metadata: asset.metadata,
-      }] as Awaited<ReturnType<Parameters<typeof createThemePackActions>[1]['themeAssetsApi']['list']>>),
-      getBlob: mock(async () => new Blob([Uint8Array.from(atob(asset.dataBase64), c => c.charCodeAt(0))])),
+      downloadThemePack,
       upload: mock(async () => ({} as Awaited<ReturnType<Parameters<typeof createThemePackActions>[1]['themeAssetsApi']['upload']>>)),
     },
     toast: { success: mock(() => ''), info: mock(() => ''), error: mock(() => '') },
@@ -112,7 +94,7 @@ function setup(stateOverrides: Partial<Parameters<typeof createThemePackActions>
     addSavedTheme,
     ...stateOverrides,
   }, services)
-  return { ...actions, applied, addSavedTheme, ...services }
+  return { ...actions, applied, addSavedTheme, ...services, downloadThemePack }
 }
 
 describe('shared LumiTheme entry points', () => {
@@ -151,14 +133,11 @@ describe('shared LumiTheme entry points', () => {
 
     await io.handleExportPack()
 
-    expect(downloads).toHaveLength(1)
-    expect(downloads[0].filename).toBe('starry-elegance.lumitheme')
-    const archive = unzipSync(new Uint8Array(await downloads[0].blob.arrayBuffer()))
-    const manifest = JSON.parse(strFromU8(archive['theme.json']))
-    expect(manifest.name).toBe('Starry Elegance')
-    expect(manifest.theme.name).toBe('Starry Elegance')
-
-    selectedFile = new File([downloads[0].blob], downloads[0].filename, { type: 'application/zip' })
+    const [draft] = io.downloadThemePack.mock.calls[0]
+    expect(draft.name).toBe('Starry Elegance')
+    expect(draft.theme?.name).toBe('Starry Elegance')
+    expect(draft.assets).toEqual([])
+    selectedFile = new File([Uint8Array.from(encodeThemePackArchive(draft))], 'starry-elegance.lumitheme')
     await io.handleImportPack()
     expect(io.addSavedTheme).toHaveBeenLastCalledWith(expect.objectContaining({
       kind: 'pack',
@@ -173,19 +152,12 @@ describe('shared LumiTheme entry points', () => {
   test('canonical archive round-trip preserves CSS, overrides and assets, and disables imported TSX', async () => {
     const io = setup()
     await io.handleExportPack()
-    expect(downloads).toHaveLength(1)
-    expect(downloads[0].filename).toBe('bundle-fixture.lumitheme')
-    expect(downloads[0].blob.type).toBe('application/zip')
-    const archive = unzipSync(new Uint8Array(await downloads[0].blob.arrayBuffer()))
-    const manifest = JSON.parse(strFromU8(archive['theme.json']))
-    expect(manifest.format).toBe(3)
-    expect(manifest.globalCSS).toBe(fixture.globalCSS)
-    expect(manifest.components).toEqual(fixture.components)
-    expect(manifest.assets[0].archivePath).toBe('assets/001-pixel.png')
-    expect(io.themeAssetsApi.list).toHaveBeenCalledWith(fixture.bundleId)
-    expect(io.themeAssetsApi.getBlob).toHaveBeenCalledWith('asset-id')
-
-    selectedFile = new File([downloads[0].blob], downloads[0].filename, { type: 'application/zip' })
+    const [draft] = io.downloadThemePack.mock.calls[0]
+    expect(draft).toMatchObject({
+      bundleId: fixture.bundleId, globalCSS: fixture.globalCSS, components: fixture.components, assets: [],
+    })
+    const bytes = Uint8Array.from(encodeThemePackArchive({ ...draft, assets: fixture.assets }))
+    selectedFile = new File([bytes], 'bundle-fixture.lumitheme')
     await io.handleImportPack()
     const pack = io.applied[0]
     expect(pack.theme).toEqual(fixture.theme)
@@ -206,6 +178,39 @@ describe('shared LumiTheme entry points', () => {
     expect(io.applied).toHaveLength(2)
     expect(io.applied[1].bundleId).not.toBe(pack.bundleId)
     expect(inputs[1].value).toBe('')
+  })
+
+  test.each(['success', 'failure'])('Android theme exports await native publication: %s', async (outcome) => {
+    let finish!: () => void
+    let fail!: (error: Error) => void
+    const completion = new Promise<void>((resolve, reject) => { finish = resolve; fail = reject })
+    const saveBlob = mock(async () => {})
+    const saveUrl = mock((_url: string, _filename: string) => completion)
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: {
+      location: { href: 'https://lumiverse.example/' },
+      lumiverseNativeDownloads: { saveBlob, saveUrl },
+    } })
+    const io = setup()
+    io.downloadThemePack.mockImplementation(() =>
+      triggerUrlDownload('/api/v1/theme-assets/export/download-id', 'bundle-fixture.lumitheme'))
+    let completed = false
+    const exporting = io.handleExportPack().then(() => { completed = true })
+    await Bun.sleep(0)
+    expect(saveBlob).not.toHaveBeenCalled()
+    expect(saveUrl).toHaveBeenCalledWith('/api/v1/theme-assets/export/download-id', 'bundle-fixture.lumitheme')
+    expect(completed).toBe(false)
+    expect(io.toast.success).not.toHaveBeenCalled()
+
+    if (outcome === 'success') finish()
+    else fail(new Error('Storage full'))
+    await exporting
+    if (outcome === 'success') {
+      expect(io.toast.success).toHaveBeenCalledWith('exportSuccess')
+      expect(io.toast.error).not.toHaveBeenCalled()
+    } else {
+      expect(io.toast.error).toHaveBeenCalledWith('Storage full')
+      expect(io.toast.success).not.toHaveBeenCalled()
+    }
   })
 
   test.each([1, 2])('retains canonical legacy version %i support', async format => {
@@ -249,9 +254,9 @@ describe('shared LumiTheme entry points', () => {
 
   test('keeps export failures in the existing error presentation', async () => {
     const io = setup()
-    io.themeAssetsApi.list = mock(async () => { throw new Error('Asset listing failed') })
+    io.downloadThemePack.mockRejectedValue(new Error('Archive download failed'))
     await io.handleExportPack()
-    expect(io.toast.error).toHaveBeenCalledWith('Asset listing failed')
-    expect(downloads).toHaveLength(0)
+    expect(io.toast.error).toHaveBeenCalledWith('Archive download failed')
+    expect(io.toast.success).not.toHaveBeenCalled()
   })
 })

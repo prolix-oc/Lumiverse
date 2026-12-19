@@ -5,6 +5,8 @@ import type { SpindleManifest } from 'lumiverse-spindle-types'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import type { DecoratorOptions } from './dom-decorator-service'
+import type { AuthSlice } from '@/types/store'
 
 type FakeRoot = {
   parentElement: object | null
@@ -220,6 +222,17 @@ const presetAccessMock = {
 }
 
 mock.module('@/store', () => ({ useStore: useStoreMock }))
+mock.module('@/api/auth', () => ({
+  authClient: {
+    signIn: { username: async (input: { username: string }) => ({
+      data: { user: { id: input.username, name: input.username, role: 'user' }, token: 'test-token' },
+      error: null,
+    }) },
+    signOut: async () => {},
+  },
+  getAuthErrorMessage: (error: Error) => error.message,
+  readAuthErrorResponseMeta: async () => null,
+}))
 mock.module('@/i18n', () => ({
   UI_LANGUAGE_STORAGE_KEY: 'lumiverse-ui-language',
   changeUiLanguage: async () => {},
@@ -314,6 +327,9 @@ mock.module('./display-resolver-registry', () => ({
   registerDisplayResolver: () => () => {},
   unregisterDisplayResolver() {},
   revokeInlineCardWrappingOptOut() {},
+  shouldSkipFormattingHealing: () => false,
+  shouldSkipInlineCardWrapping: () => false,
+  subscribeDisplayFormatting: () => () => {},
 }))
 mock.module('@/hooks/useDisplayRegex', () => ({
   invalidateDisplayRegexCache() {},
@@ -451,6 +467,11 @@ globalThis.fetch = (async () => new Response(lifecycleModuleSource)) as unknown 
 
 
 const { getLoadedExtensions, loadFrontendExtension, unloadFrontendExtension, unloadAllFrontendExtensions, routeBackendMessage, routeFrontendProcessEvent } = await import('./loader')
+const { flushDomDecoratorWork } = await import('./dom-decorator-service')
+const { notifyUserLoggedOut } = await import('./auth-events')
+const { createAuthSlice } = await import('@/store/slices/auth')
+const { resetUserScopedStoreState } = await import('@/store/user-scoped-reset')
+const lazyLoader = await import('./lazy-loader')
 mock.restore()
 trackWindowHandlers = true
 
@@ -465,9 +486,13 @@ const manifest: SpindleManifest = {
 }
 
 type LifecycleContext = {
+  events: { on(event: string, handler: (payload: unknown) => void): () => void }
   ready(): void
+  host: { capabilities: Readonly<Record<string, number>> }
+  uuid: { v4(): string; v7(): string }
   ui: {
     mount(point: string): FakeRoot
+    registerDomDecorator(options: Omit<DecoratorOptions, 'owner' | 'generation'>): () => void
     presetEditor: {
       extension: {
         getState(): unknown
@@ -607,6 +632,101 @@ function installFailureResources(
 }
 
 beforeAll(() => resetHarness())
+for (const nextUser of ['user-a', 'user-b']) {
+  test(`logout followed by login as ${nextUser} tears down and reruns setup without a refresh`, async () => {
+    const auth = {} as AuthSlice
+    Object.assign(auth, createAuthSlice(
+      ((patch: Partial<AuthSlice>) => Object.assign(auth, patch)) as never,
+      (() => auth) as never,
+      {} as never,
+    ))
+    Object.assign(auth, { user: { id: 'user-a' }, isAuthenticated: true, isAuthLoading: false })
+    const setupUsers: Array<string | undefined> = []
+    const logoutUsers: string[] = []
+    lifecycleGlobals.__lifecycleExerciseSetup = (ctx: LifecycleContext) => {
+      setupUsers.push(auth.user?.id)
+      ctx.events.on('USER_LOGGED_OUT', (payload) => {
+        logoutUsers.push((payload as { userId: string }).userId)
+        expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(0)
+      })
+      ctx.ui.mount('main')
+    }
+    await loadFrontendExtension('account-switch', manifest)
+    const outgoing = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    await loadFrontendExtension('account-switch', manifest)
+    expect(setupUsers).toEqual(['user-a']) // Ordinary resyncs keep the same instance.
+
+    await auth.logout()
+    expect(logoutUsers).toEqual(['user-a'])
+    expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(1)
+    expect(getLoadedExtensions().size).toBe(0)
+    expect(removedRoots.every(root => root.removed)).toBe(true)
+    expect(() => outgoing.uuid.v4()).toThrow('SPINDLE_FRONTEND_INACTIVE')
+
+    await auth.login(nextUser, 'password')
+    await loadFrontendExtension('account-switch', manifest)
+    expect(setupUsers).toEqual(['user-a', nextUser])
+    const incoming = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    expect(incoming).not.toBe(outgoing)
+    expect(incoming.uuid.v4()).toMatch(/^uuid-v4-/)
+    await unloadFrontendExtension('account-switch')
+    expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(2)
+  })
+}
+
+test('account reset detaches pending bundles and prevents a queued old version from reviving', async () => {
+  const previousFetch = globalThis.fetch
+  let resolveOld!: (response: Response) => void
+  let fetchCount = 0
+  globalThis.fetch = (async () => {
+    if (++fetchCount === 1) return new Promise<Response>(resolve => { resolveOld = resolve })
+    return new Response(lifecycleModuleSource)
+  }) as unknown as typeof fetch
+  try {
+    const old = loadFrontendExtension('pending-account', manifest)
+    await flushLifecycleTasks()
+    const queued = loadFrontendExtension('pending-account', { ...manifest, version: 'old-queued' })
+    resetUserScopedStoreState()
+    await loadFrontendExtension('pending-account', manifest)
+    const fresh = lifecycleGlobals.__lifecycleContext as LifecycleContext
+    expect(fresh).toBeDefined()
+    resolveOld(new Response(lifecycleModuleSource))
+    await Promise.all([old, queued])
+    expect(fetchCount).toBe(2)
+    expect(lifecycleGlobals.__lifecycleContext).toBe(fresh)
+    expect(fresh.uuid.v4()).toMatch(/^uuid-v4-/)
+    await unloadFrontendExtension('pending-account')
+  } finally {
+    globalThis.fetch = previousFetch
+  }
+})
+
+test('a lazy load requested before account reset cannot start in the next session', async () => {
+  const pending = lazyLoader.loadFrontendExtension('lazy-account', manifest)
+  resetUserScopedStoreState()
+  await pending
+  expect(getLoadedExtensions().size).toBe(0)
+  expect(lifecycleGlobals.__lifecycleContext).toBeUndefined()
+})
+
+test('logout subscriptions are local and are removed on unsubscribe and extension unload', async () => {
+  const calls: unknown[] = []
+  await loadFrontendExtension('logout-lifecycle', { ...manifest, identifier: 'logout_lifecycle' })
+  const context = lifecycleGlobals.__lifecycleContext as LifecycleContext
+  const unsub = context.events.on('USER_LOGGED_OUT', payload => calls.push(payload))
+  const payload = { userId: 'user-a', reason: 'logout' as const }
+  expect(wsHandlers.get('USER_LOGGED_OUT')?.size ?? 0).toBe(0)
+  notifyUserLoggedOut(payload)
+  expect(calls).toEqual([payload])
+  unsub()
+  unsub()
+  notifyUserLoggedOut(payload)
+  expect(calls).toHaveLength(1)
+  context.events.on('USER_LOGGED_OUT', value => calls.push(value))
+  await unloadFrontendExtension('logout-lifecycle')
+  notifyUserLoggedOut(payload)
+  expect(calls).toHaveLength(1)
+})
 afterEach(async () => {
   try {
     assertNoTrackedWindowHandlers()
@@ -644,6 +764,54 @@ afterAll(async () => {
 })
 
 describe('loader lifecycle orchestration', () => {
+  test('prepares extension roots and decorators before chat reveal and cleans up during entry', async () => {
+    const extensionId = 'chat_entry_mounts'
+    const createChat = (chatId: string) => {
+      const chat = documentMock.createElement('section')
+      chat.innerHTML = `<div data-spindle-mount="chat_top_dock"></div>
+        <div data-spindle-mount="chat_composer_above" data-spindle-scope="chat:${chatId}:composer-above"></div>`
+      return chat
+    }
+    let chat = createChat('first')
+    let root: FakeRoot | undefined
+    documentMock.body.setAttribute('data-chat-chrome-entering', 'true')
+    documentMock.body.append(chat)
+    lifecycleGlobals.__lifecycleExerciseSetup = (context: LifecycleContext) => {
+      root = context.ui.mount('chat_top_dock')
+      context.ui.registerDomDecorator({
+        mount: 'chat_composer_above',
+        html: '<span data-entry-decorator>Ready before reveal</span>',
+      })
+    }
+    try {
+      await loadFrontendExtension(extensionId, { ...manifest, identifier: extensionId })
+      flushDomDecoratorWork()
+      expect(documentMock.body.hasAttribute('data-chat-chrome-entering')).toBe(true)
+      expect(root?.parentElement === chat.firstElementChild).toBe(true)
+      expect(chat.querySelector('[data-entry-decorator]')?.textContent).toBe('Ready before reveal')
+
+      // A second chat can replace the first before either entrance finishes.
+      const nextChat = createChat('second')
+      chat.replaceWith(nextChat)
+      chat = nextChat
+      await flushLifecycleTasks()
+      flushDomDecoratorWork()
+      expect(root?.parentElement === chat.firstElementChild).toBe(true)
+      expect(chat.querySelectorAll('[data-entry-decorator]').length).toBe(1)
+
+      await unloadFrontendExtension(extensionId)
+      chat.append(documentMock.createElement('div'))
+      await flushLifecycleTasks()
+      flushDomDecoratorWork()
+      expect(root?.parentElement === null).toBe(true)
+      expect(chat.querySelectorAll('[data-spindle-extension-root]').length).toBe(0)
+    } finally {
+      await unloadFrontendExtension(extensionId)
+      chat.remove()
+      documentMock.body.removeAttribute('data-chat-chrome-entering')
+    }
+  })
+
   test('unload purges retained UI registrations without a live loader record', async () => {
     await unloadFrontendExtension('disabled_without_loaded_record')
 
@@ -825,6 +993,19 @@ describe('loader lifecycle orchestration', () => {
 
       expect(fetchCount).toBe(2)
       expect(getLoadedExtensions().has('reload_after_invalidation')).toBe(true)
+      const context = lifecycleGlobals.__lifecycleContext as LifecycleContext
+      expect(context.host.capabilities['frontend-uuid-v1']).toBe(1)
+      expect(context.uuid.v4()).toMatch(/^uuid-v4-/)
+      expect(context.uuid.v7()).toMatch(/^uuid-v7-/)
+      const retained = context.uuid.v4
+      await unloadFrontendExtension('reload_after_invalidation')
+      expect(() => retained()).toThrow('SPINDLE_FRONTEND_INACTIVE')
+      expect(() => context.uuid.v7()).toThrow('SPINDLE_FRONTEND_INACTIVE')
+      await loadFrontendExtension('reload_after_invalidation', { ...manifest, identifier: 'reload_after_invalidation' })
+      const remounted = lifecycleGlobals.__lifecycleContext as LifecycleContext
+      expect(remounted.uuid).not.toBe(context.uuid)
+      expect(remounted.uuid.v4()).toMatch(/^uuid-v4-/)
+      expect(() => retained()).toThrow('SPINDLE_FRONTEND_INACTIVE')
       await unloadFrontendExtension('reload_after_invalidation')
     } finally {
       globalThis.fetch = originalFetch
@@ -1173,7 +1354,7 @@ test('tab takeover disposes the runtime and rejects retained or newly loaded fro
   const release = activeTab.claim('takeover-account')
   try {
     await loadFrontendExtension('tab_takeover', { ...manifest, identifier: 'tab_takeover' })
-    const context = lifecycleGlobals.__lifecycleContext as { sendToBackend(value: unknown): void }
+    const context = lifecycleGlobals.__lifecycleContext as LifecycleContext & { sendToBackend(value: unknown): void }
     expect(getLoadedExtensions().has('tab_takeover')).toBe(true)
     window.localStorage.setItem('lumiverse:active-tab:takeover-account', 'replacement')
     window.dispatchEvent(new dom.window.StorageEvent('storage', {
@@ -1183,6 +1364,8 @@ test('tab takeover disposes the runtime and rejects retained or newly loaded fro
     expect(getLoadedExtensions().has('tab_takeover')).toBe(false)
     expect(lifecycleGlobals.__lifecycleTeardownCalls).toBe(1)
     expect(() => context.sendToBackend({ type: 'late-write' })).toThrow('Another tab is active')
+    expect(() => context.uuid.v4()).toThrow('Another tab is active')
+    expect(() => context.uuid.v7()).toThrow('Another tab is active')
     await expect(loadFrontendExtension('late_load', manifest)).rejects.toThrow('Another tab is active')
   } finally { release() }
 })

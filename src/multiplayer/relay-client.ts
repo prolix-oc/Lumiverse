@@ -74,11 +74,18 @@ export async function startRelayBridge(roomId: string): Promise<boolean> {
   };
   bridges.set(roomId, bridge);
 
-  // Mirror the room's full broadcast stream to remote peers.
+  // The relay can still have sockets for peers who left or were removed.
+  // Address the room feed only to members admitted by this host.
   bridge.unsubs.push(
     eventBus.onRoomBroadcast((rid, event, payload) => {
       if (rid !== bridge.roomId) return;
-      sendFrame(bridge, { v: 1, t: "msg", d: { event, payload } });
+      for (const [memberId, participantId] of bridge.memberToParticipant) {
+        if (participantId === payload?.participantId && (event === EventType.ROOM_PARTICIPANT_LEFT || event === EventType.ROOM_PARTICIPANT_KICKED)) {
+          bridge.memberToParticipant.delete(memberId);
+          if (event === EventType.ROOM_PARTICIPANT_LEFT) continue;
+        }
+        sendFrame(bridge, { v: 1, t: "msg", to: memberId, d: { event, payload } });
+      }
     }),
   );
 
@@ -117,6 +124,7 @@ async function connect(bridge: Bridge): Promise<void> {
   try {
     const secret = await deriveRoomSecret(bridge.roomId);
     const token = await mintHostToken(bridge.roomId, secret, mpidConfig.url, 300);
+    if (bridge.stopped) return;
     const url = `${mpidConfig.relayWsUrl}?token=${encodeURIComponent(token)}&role=host`;
     const ws = new WebSocket(url);
     bridge.ws = ws;
@@ -201,8 +209,10 @@ function stopHeartbeat(bridge: Bridge): void {
 function rehydratePeers(bridge: Bridge): void {
   if (bridge.memberToParticipant.size === 0) return;
   const room = mp.getRoom(bridge.roomId);
-  if (!room) return;
-  for (const [memberId, participantId] of bridge.memberToParticipant) {
+  if (!room || room.status === "closed") return;
+  for (const memberId of bridge.memberToParticipant.keys()) {
+    const participantId = getActiveParticipantId(bridge, memberId);
+    if (!participantId) continue;
     sendFrame(bridge, {
       v: 1,
       t: "msg",
@@ -210,6 +220,17 @@ function rehydratePeers(bridge: Bridge): void {
       d: { event: "ROOM_STATUS", payload: mp.buildHydrationPayload(room, participantId) },
     });
   }
+}
+
+function getActiveParticipantId(bridge: Bridge, memberId: string): string | undefined {
+  const participantId = bridge.memberToParticipant.get(memberId);
+  if (!participantId) return;
+  const participant = mp.getParticipant(participantId);
+  if (participant?.room_id === bridge.roomId && participant.role === "peer" && participant.status === "active"
+    && participant.identity_kind === "token" && participant.identity_ref === memberId) {
+    return participantId;
+  }
+  bridge.memberToParticipant.delete(memberId);
 }
 
 /** Tear down a (likely dead) socket and reconnect, without waiting on onclose —
@@ -259,42 +280,36 @@ function handleRelayFrame(bridge: Bridge, raw: string): void {
   const d = frame.d as Record<string, any> | undefined;
   if (!d || typeof d.type !== "string") return;
 
-  // Lazily materialize the remote member as a room participant.
-  let participantId = bridge.memberToParticipant.get(memberId);
-  if (!participantId) {
-    const join = mp.joinByToken(bridge.roomId, memberId, {
-      displayName: typeof d.displayName === "string" ? d.displayName : undefined,
-      persona: d.persona,
-    });
-    if (!join.ok) {
-      // Tell the peer WHY (full / closed / banned) instead of dropping silently,
-      // so they don't sit "connected but never in the room".
-      sendFrame(bridge, {
-        v: 1,
-        t: "msg",
-        to: memberId,
-        d: { event: "ROOM_JOIN_REJECTED", payload: { roomId: bridge.roomId, reason: join.reason } },
-      });
-      return;
-    }
-    participantId = join.participant.id;
-    bridge.memberToParticipant.set(memberId, participantId);
-  }
-
-  // A peer announcing itself → unicast the room snapshot + message history back
-  // (the broadcast ROOM_PARTICIPANT_JOINED reaches everyone else separately).
+  let participantId = getActiveParticipantId(bridge, memberId);
   if (d.type === "room_join") {
-    const room = mp.getRoom(bridge.roomId);
-    if (room) {
-      sendFrame(bridge, {
-        v: 1,
-        t: "msg",
-        to: memberId,
-        d: { event: "ROOM_STATUS", payload: mp.buildHydrationPayload(room, participantId) },
+    let room = participantId ? mp.getRoom(bridge.roomId) : null;
+    if (!participantId || !room || room.status === "closed") {
+      const join = mp.joinByToken(bridge.roomId, memberId, {
+        displayName: typeof d.displayName === "string" ? d.displayName : undefined,
+        persona: d.persona,
       });
+      if (!join.ok) {
+        sendFrame(bridge, {
+          v: 1,
+          t: "msg",
+          to: memberId,
+          d: { event: "ROOM_JOIN_REJECTED", payload: { roomId: bridge.roomId, reason: join.reason } },
+        });
+        return;
+      }
+      room = join.room;
+      participantId = join.participant.id;
+      bridge.memberToParticipant.set(memberId, participantId);
     }
+    sendFrame(bridge, {
+      v: 1,
+      t: "msg",
+      to: memberId,
+      d: { event: "ROOM_STATUS", payload: mp.buildHydrationPayload(room, participantId) },
+    });
     return;
   }
+  if (!participantId) return;
 
   switch (d.type) {
     case "room_message":
@@ -314,7 +329,6 @@ function handleRelayFrame(bridge: Bridge, raw: string): void {
       break;
     case "room_leave":
       mp.leaveParticipant(bridge.roomId, participantId);
-      bridge.memberToParticipant.delete(memberId);
       break;
     default:
       break; // unknown action — ignore

@@ -105,6 +105,8 @@ mock.module('react-i18next', () => ({
 mock.module('@/i18n', () => ({
   default: { t: translate },
   changeUiLanguage: async () => {},
+  applyLoginLanguage: async () => {},
+  changeLoginLanguage: async () => {},
   ensureLanguageLoaded: async () => {},
   initI18n: async () => ({ t: translate }),
   UI_LANGUAGE_STORAGE_KEY: 'lumiverse-ui-language',
@@ -160,6 +162,8 @@ beforeEach(() => {
   root = createRoot(host)
   useStore.setState({
     longMessageCollapseEnabled: true,
+    longMessageCollapseUserMessages: false,
+    longMessageCollapseDepth: 0,
     longMessageCollapsePreset: 'comfortable',
     expandedLongMessageKeys: [],
   })
@@ -173,7 +177,242 @@ afterEach(async () => {
   resetMessageTagRuntimeReadinessForTests()
 })
 
+describe('MessageContent display readiness', () => {
+  test('renders raw while the owner is unavailable and ignores a replaced resolver’s completion', async () => {
+    const previous = useStore.getState()
+    const stale = Promise.withResolvers<{ content: string }>()
+    const selected = {
+      ready: () => true,
+      resolveBody: () => stale.promise,
+      resolveTemplates: async () => null,
+      applyScripts: async () => null,
+    }
+    const other = registerDisplayResolver('another-owner', {
+      ...selected, resolveBody: async () => ({ content: 'Unrelated output' }),
+    })
+    useStore.setState({ activeChatId: 'resolver-change', activeChatDisplayOwner: 'selected-owner', messages: [], regexScripts: [] })
+    let first: (() => void) | undefined
+    let latest: (() => void) | undefined
+    try {
+      await act(async () => {
+        root?.render(<MessageContent content="Original text" chatId="resolver-change" messageId="resolver-message" isUser={false} userName="Reader" />)
+      })
+      await flushLayout()
+      expect(host.textContent).toContain('Original text')
+
+      await act(async () => { first = registerDisplayResolver('selected-owner', selected) })
+      await flushLayout()
+      await act(async () => {
+        latest = registerDisplayResolver('selected-owner', {
+          ...selected, resolveBody: async () => ({ content: 'Current output' }),
+        })
+        first?.()
+      })
+      await flushLayout()
+      expect(host.textContent).toContain('Current output')
+      await act(async () => { stale.resolve({ content: 'Obsolete output' }) })
+      await flushLayout()
+      expect(host.textContent).toContain('Current output')
+    } finally {
+      await act(async () => {
+        root?.unmount()
+        root = null
+        first?.()
+        latest?.()
+        other()
+        useStore.setState({ activeChatId: previous.activeChatId, activeChatDisplayOwner: previous.activeChatDisplayOwner, messages: previous.messages, regexScripts: previous.regexScripts })
+      })
+    }
+  })
+
+  test.each(['Unchanged ordinary text', '<div><style>p{color:purple}</style><p>Unchanged HTML</p></div>'])(
+    'notifies the row when processing finishes without changing its content: %s', async content => {
+      const previous = useStore.getState()
+      const pending = Promise.withResolvers<{ content: string }>()
+      const events: Array<{ ready: boolean; pending: boolean }> = []
+      const record = (event: Event) => {
+        const detail = (event as CustomEvent).detail
+        if (detail?.displayReady) events.push({ ready: true, pending: host.querySelector('[data-display-pending]') !== null })
+      }
+      host.addEventListener('lumiverse:message-content-layout', record)
+      useStore.setState({ activeChatId: 'ready-chat', activeChatDisplayOwner: 'ready-owner', messages: [], regexScripts: [] })
+      const dispose = registerDisplayResolver('ready-owner', {
+        ready: () => true, finalizeWithoutScripts: true,
+        resolveBody: () => pending.promise,
+        resolveTemplates: async ({ templates }) => ({ resolved: templates }),
+        applyScripts: async ({ content }) => ({ content }),
+      })
+      try {
+        const { resetDisplayRegexCachesForTests } = await import('@/hooks/useDisplayRegex')
+        resetDisplayRegexCachesForTests()
+        await act(async () => { root?.render(<MessageContent content={content} chatId="ready-chat" messageId="ready-message" isUser={false} userName="Reader" />) })
+        expect(host.querySelector('[data-display-pending]')).not.toBeNull()
+        // Provisional source must never enter the rendered tree, including
+        // authored HTML whose descendants override inherited visibility.
+        expect(host.textContent).not.toContain('Unchanged')
+        expect(host.querySelector('[data-lumiverse-html-island]')).toBeNull()
+        expect(events).toEqual([])
+        await act(async () => { pending.resolve({ content }); await Promise.resolve() })
+        for (let i = 0; i < 10 && host.querySelector('[data-display-pending]'); i++) await flushLayout()
+        expect(host.querySelector('[data-display-pending]')).toBeNull()
+        expect(events).toEqual([{ ready: true, pending: false }])
+      } finally {
+        await act(async () => {
+          root?.unmount(); root = null; dispose()
+          useStore.setState({ activeChatId: previous.activeChatId, activeChatDisplayOwner: previous.activeChatDisplayOwner, messages: previous.messages, regexScripts: previous.regexScripts })
+        })
+        host.removeEventListener('lumiverse:message-content-layout', record)
+      }
+    },
+  )
+})
+
+describe('MessageContent streaming height lock', () => {
+  async function render(isStreaming: boolean, content = 'Streaming text') {
+    await act(async () => {
+      root?.render(<MessageContent content={content} isUser={false} userName="Reader" isStreaming={isStreaming} disableInterceptors />)
+    })
+  }
+
+  function controlFrames() {
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrame = 0
+    const request = spyOn(domWindow, 'requestAnimationFrame').mockImplementation(callback => {
+      frames.set(++nextFrame, callback)
+      return nextFrame
+    })
+    const cancel = spyOn(domWindow, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id) })
+    return {
+      async flush() {
+        await act(async () => {
+          const pending = [...frames.values()]
+          frames.clear()
+          for (const callback of pending) callback(performance.now())
+        })
+      },
+      restore() { request.mockRestore(); cancel.mockRestore() },
+    }
+  }
+
+  test('coalesces growth outside resize delivery while retaining the largest streamed height', async () => {
+    await render(false)
+    await flushLayout()
+    let body = setRenderedBodyHeight(100)
+    const frames = controlFrames()
+    try {
+      await render(true)
+      expect(body.style.minHeight).toBe('100px')
+      body = setRenderedBodyHeight(200)
+      for (const observer of resizeObservers) observer.trigger()
+      // Writing to the observed box during delivery can trigger a native
+      // ResizeObserver loop error; only the next frame may update the lock.
+      expect(body.style.minHeight).toBe('100px')
+      body = setRenderedBodyHeight(300)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('300px')
+
+      body = setRenderedBodyHeight(120)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('300px')
+    } finally {
+      await act(async () => { root?.unmount(); root = null })
+      frames.restore()
+    }
+  })
+
+  test('rebases to a newly closed island without dropping the lock for the following prose', async () => {
+    const openWidget = '<section class="widget"><style>.widget { display: grid }</style><p>One</p><p>Two</p>'
+    await render(false)
+    const body = setRenderedBodyHeight(100)
+    const frames = controlFrames()
+    try {
+      await render(true, openWidget)
+      setRenderedBodyHeight(400)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('400px')
+
+      setRenderedBodyHeight(460)
+      for (const observer of resizeObservers) observer.trigger()
+      setRenderedBodyHeight(140)
+      const closedWidget = `${openWidget}</section>`
+      await render(true, `${closedWidget}\n\nMore prose`)
+      expect(host.querySelector('[data-lumiverse-html-island]')?.shadowRoot?.querySelector('.widget')).not.toBeNull()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('140px')
+
+      setRenderedBodyHeight(110)
+      await render(true, `${closedWidget}\n\nMore prose after closing the widget`)
+      for (const observer of resizeObservers) observer.trigger()
+      await frames.flush()
+      expect(body.style.minHeight).toBe('140px')
+    } finally {
+      await act(async () => { root?.unmount(); root = null })
+      frames.restore()
+    }
+  })
+
+  test.each(['stop', 'unmount'] as const)('cancels pending height writes on %s', async action => {
+    await render(false)
+    await flushLayout()
+    let body = setRenderedBodyHeight(100)
+    const frames = controlFrames()
+    try {
+      await render(true)
+      body = setRenderedBodyHeight(240)
+      for (const observer of resizeObservers) observer.trigger()
+      if (action === 'stop') await render(false)
+      else await act(async () => { root?.unmount(); root = null })
+      const heightAfterCleanup = body.style.minHeight
+      await frames.flush()
+      expect(body.style.minHeight).toBe(heightAfterCleanup)
+      if (action === 'stop') expect(body.style.minHeight).toBe('')
+    } finally {
+      await act(async () => { root?.unmount(); root = null })
+      frames.restore()
+    }
+  })
+})
+
 describe('MessageContent inline HTML rendering', () => {
+  test('action activation identifies displayed captures while retaining configured effect templates', async () => {
+    const { REGEX_ACTION_EVENT } = await import('@/lib/regex/actionBus')
+    const { regexActionSignature } = await import('../../../../src/utils/regex-action-signature')
+    const payload = { id: 'go', scriptId: 'capture-rule', instanceId: 'capture-rule:0:6', type: 'send', multi_select: false,
+      cost: 1, limit: 0, content: 'Take north', title: '', subtitle: '', effects: [{ type: 'set_state', key: 'route', value: 'north' }] }
+    const configured = { ...payload, content: 'Take $1', effects: [{ type: 'set_state', key: 'route', value: '$1' }] }
+    const html = `<button data-lumiverse-regex-action="${encodeURIComponent(JSON.stringify(payload))}">North</button>`
+    const previous = useStore.getState()
+    const activations: any[] = []
+    const record = (event: Event) => activations.push((event as CustomEvent).detail)
+    window.addEventListener(REGEX_ACTION_EVENT, record)
+    useStore.setState({ activeChatId: 'capture-chat', activeChatDisplayOwner: 'capture-owner',
+      messages: [{ id: 'capture-message', content: 'choice', is_user: false, swipe_id: 0, swipes: ['choice'] }] as any,
+      regexScripts: [{ id: 'capture-rule', disabled: false, scope: 'global', target: ['display'], placement: ['ai_output'], find_regex: 'choice',
+        replace_string: '', flags: 'g', substitute_macros: 'none', trim_strings: [], min_depth: null, max_depth: null, actions: [configured] }] as any,
+    })
+    const dispose = registerDisplayResolver('capture-owner', { ready: () => true,
+      resolveBody: async () => ({ content: 'choice' }), resolveTemplates: async () => ({ resolved: {} }), applyScripts: async () => ({ content: html }) })
+    try {
+      await act(async () => { root?.render(<MessageContent content="choice" isUser={false} userName="Reader" chatId="capture-chat" messageId="capture-message" />) })
+      const findAction = () => host.querySelector<HTMLButtonElement>('button[data-lumiverse-regex-action]')
+        ?? host.querySelector('[data-lumiverse-html-island]')?.shadowRoot?.querySelector<HTMLButtonElement>('button[data-lumiverse-regex-action]')
+      for (let i = 0; i < 40 && !findAction(); i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+      expect(findAction()).toBeTruthy()
+      findAction()!.dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true, composed: true }))
+      expect(activations).toHaveLength(1)
+      expect(activations[0].actionSignature).toBe(regexActionSignature(payload))
+      expect(activations[0].effects).toEqual(configured.effects)
+    } finally {
+      await act(async () => {
+        root?.unmount(); root = null; dispose()
+        window.removeEventListener(REGEX_ACTION_EVENT, record)
+        useStore.setState({ activeChatId: previous.activeChatId, activeChatDisplayOwner: previous.activeChatDisplayOwner, messages: previous.messages, regexScripts: previous.regexScripts })
+      })
+    }
+  })
   test('read-only previews resolve owned display but never deliver tags or activate regex actions', async () => {
     const { registerTagInterceptor } = await import('@/lib/spindle/message-interceptors')
     const { REGEX_ACTION_EVENT } = await import('@/lib/regex/actionBus')
@@ -232,12 +471,15 @@ describe('MessageContent inline HTML rendering', () => {
       resolveBody: async () => null, resolveTemplates: async () => null, applyScripts: async () => null }
     useStore.setState({ activeChatId: 'format-chat', activeChatDisplayOwner: 'format-owner' })
     let dispose: (() => void) | undefined
+    let disposeOther: (() => void) | undefined
     try {
       await act(async () => { root?.render(<MessageContent content='Before * padded * after' isUser={false} userName="User" chatId="format-chat" disableInterceptors />) })
       expect(host.querySelector('em')).not.toBeNull()
       await act(async () => { dispose = registerDisplayResolver('format-owner', resolver) })
       expect(host.querySelector('em')).toBeNull()
       expect(host.textContent).toContain('* padded *')
+      await act(async () => { disposeOther = registerDisplayResolver('other-owner', { ...resolver, skipFormattingHealing: false }) })
+      expect(host.querySelector('em')).toBeNull()
       await act(async () => { useStore.setState({ activeChatDisplayOwner: 'other-owner' }) })
       expect(host.querySelector('em')).not.toBeNull()
       await act(async () => { useStore.setState({ activeChatDisplayOwner: 'format-owner' }) })
@@ -245,8 +487,11 @@ describe('MessageContent inline HTML rendering', () => {
       await act(async () => { dispose?.() })
       expect(host.querySelector('em')).not.toBeNull()
     } finally {
-      unregisterDisplayResolver('format-owner')
-      useStore.setState({ activeChatId: null, activeChatDisplayOwner: null })
+      await act(async () => {
+        disposeOther?.()
+        unregisterDisplayResolver('format-owner')
+        useStore.setState({ activeChatId: null, activeChatDisplayOwner: null })
+      })
     }
   })
 
@@ -259,6 +504,26 @@ describe('MessageContent inline HTML rendering', () => {
       root?.render(<MessageContent content={content} isUser={false} userName="User" isStreaming={isStreaming} disableInterceptors />)
     })
   }
+
+  test('keeps image presentation controls outside an authored HTML island', async () => {
+    const { chatImageSize, chatImageAlignment } = useStore.getState()
+    try {
+      useStore.setState({ chatImageSize: '100', chatImageAlignment: 'center' })
+      const content = '<div><style>.portrait { width: 120px }</style><img class="portrait" src="https://images.example/card.png" alt="Card"></div>'
+      await act(async () => {
+        root?.render(<MessageContent content={content} isUser={false} userName="User" chatId="chat" messageId="image-test" isStreaming disableInterceptors />)
+      })
+      const message = host.querySelector('[data-component="MessageContent"]')
+      expect(message?.getAttribute('data-chat-image-size')).toBe('100')
+      const island = message?.querySelector('[data-lumiverse-html-island]')
+      expect(island?.hasAttribute('data-chat-image-size')).toBe(false)
+      expect(island?.shadowRoot?.querySelector('img.portrait')).toBeTruthy()
+      expect(island?.shadowRoot?.textContent).toContain('.portrait { width: 120px }')
+      expect(island?.shadowRoot?.querySelector('[data-lumi-image-presentation]')).toBeNull()
+    } finally {
+      await act(async () => { useStore.setState({ chatImageSize, chatImageAlignment }) })
+    }
+  })
 
   test('keeps adjacent buttons with trailing class whitespace as HTML', async () => {
     await render('<div class="grid"><div class="btn " risu-btn="one">One</div><div class="btn active" risu-btn="two">Two</div></div>')
@@ -316,6 +581,26 @@ describe('MessageContent inline HTML rendering', () => {
     expect(host.querySelector('[data-lumiverse-html-island]')?.shadowRoot?.textContent).toContain(
       content.includes('Widget') ? 'Widget' : 'Document',
     )
+  })
+
+  test('keeps inline styled glossary elements inside their prose paragraph without splitting into islands', async () => {
+    const glossA = '<button type="button" class="tb-gloss" tabindex="0"><style>.tb-gloss{display:inline-block}</style><span class="tb-gloss-term">Thiren</span><span class="tb-gloss-pop" role="tooltip">Beast-kin citizens.</span></button>'
+    const glossB = '<span class="tb-gloss" data-no-island tabindex="0"><style>.tb-gloss{display:inline-block}</style><span class="tb-gloss-term">Sovereign&#39;s Mile</span><span class="tb-gloss-pop" role="tooltip">Final uphill furlong.</span></span>'
+    const content = [
+      `Then we both reach for each other's waistbands at the same instant — both of us flinching back a half-step, ears flat, the ${glossA} wiring humming a chord neither of us asked for.`,
+      '',
+      `<font color="#E8534A" style="font-weight:bold">"Take the ${glossB} and they'll still call it a fluke."</font>`,
+    ].join('\n')
+
+    await render(content)
+
+    expect(host.querySelectorAll('[data-lumiverse-html-island]')).toHaveLength(0)
+    const paragraphs = host.querySelectorAll('p')
+    expect(paragraphs).toHaveLength(2)
+    expect(paragraphs[0]?.querySelector('button.tb-gloss .tb-gloss-term')?.textContent).toBe('Thiren')
+    expect(paragraphs[0]?.textContent).toContain('ears flat, the ThirenBeast-kin citizens. wiring humming a chord')
+    expect(paragraphs[1]?.querySelector('span.tb-gloss .tb-gloss-term')?.textContent).toBe("Sovereign's Mile")
+    expect(host.querySelectorAll('style')).toHaveLength(1)
   })
 })
 
@@ -469,10 +754,10 @@ describe('MessageContent long-message collapsing', () => {
       )
     })
 
-    expect(host.querySelector<HTMLImageElement>('img[src*="images.example"]')).not.toBeNull()
     await act(async () => {
       await new Promise((resolve) => domWindow.setTimeout(resolve, 20))
     })
+    expect(host.querySelector<HTMLImageElement>('img[src*="images.example"]')).not.toBeNull()
     expect(getChatDisplaySettleDiagnostics('chat-images').blockers).toEqual([])
     expect(isChatDisplaySettled('chat-images')).toBe(true)
   })
@@ -515,7 +800,7 @@ describe('MessageContent long-message collapsing', () => {
     expect(useStore.getState().expandedLongMessageKeys).not.toContain('chat-1:message-1')
   })
 
-  test('does not constrain short assistant messages or any user message', async () => {
+  test('does not constrain short assistant messages or user messages by default', async () => {
     await act(async () => {
       root?.render(
         <MessageContent content="Short" isUser={false} userName="User" chatId="chat-1" messageId="short" />,
@@ -541,6 +826,32 @@ describe('MessageContent long-message collapsing', () => {
     const viewport = host.querySelector<HTMLElement>('[data-component="MessageContent"] > div')
     expect(viewport?.style.maxHeight).toBe('')
     expect(host.querySelector('[data-long-message-toggle]')).toBeNull()
+  })
+
+  test('opts user messages into collapse and preserves expansion across remounts', async () => {
+    await act(async () => {
+      useStore.setState({ longMessageCollapseUserMessages: true })
+      root?.render(<MessageContent content={'Long user content '.repeat(80)} isUser userName="User" chatId="chat-1" messageId="user-1" />)
+    })
+    setRenderedBodyHeight(900)
+    await flushLayout()
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-controls="long-message-body-user-1"]')!
+    expect(toggle.textContent).toBe('Read more')
+    expect(toggle.getAttribute('aria-expanded')).toBe('false')
+    expect(document.getElementById(toggle.getAttribute('aria-controls')!)?.style.maxHeight).toBe('500px')
+    await act(async () => toggle.click())
+    expect(toggle.textContent).toBe('Show less')
+    expect(toggle.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => { root?.unmount(); root = createRoot(host) })
+    await act(async () => {
+      root?.render(<MessageContent content={'Long user content '.repeat(80)} isUser userName="User" chatId="chat-1" messageId="user-1" />)
+    })
+    setRenderedBodyHeight(900)
+    await flushLayout()
+    expect(host.querySelector('button[aria-expanded="true"]')?.textContent).toBe('Show less')
+    await act(async () => useStore.setState({ longMessageCollapseUserMessages: false }))
+    expect(host.querySelector('[data-long-message-toggle]')).toBeNull()
+    expect(host.querySelector<HTMLElement>('[data-component="MessageContent"] > div')?.style.maxHeight).toBe('')
   })
 
   test('uses every preset height and honors the disabled setting', async () => {
@@ -597,14 +908,121 @@ describe('MessageContent long-message collapsing', () => {
 })
 
 describe('MessageContent image reuse', () => {
+  test('tag display slots preserve Markdown immediately after a tag on its own line', async () => {
+    const { registerTagInterceptor } = await import('@/lib/spindle/message-interceptors')
+    const dispose = registerTagInterceptor('slot-markdown-test', 'Markdown test', {
+      tagName: 'display-window', displaySlot: () => ({ key: 'window', aspectRatio: 1 }),
+    }, () => {})
+    try {
+      await act(async () => { root?.render(<MessageContent
+        content={'<display-window>packet</display-window>\n**After**'}
+        chatId="slot-chat" messageId="slot-msg" isUser={false} userName="Reader" tagDisplaySwipeIndex={0}
+      />) })
+      await flushLayout()
+      expect(host.querySelector('[data-spindle-tag-display]')).not.toBeNull()
+      expect(host.querySelector('strong')?.textContent).toBe('After')
+    } finally { await act(async () => { dispose() }) }
+  })
+
+  test.each([false, true])('opt-in tag display slot survives updates and completion and is scoped to the swipe (island=%s)', async island => {
+    const { registerTagInterceptor } = await import('@/lib/spindle/message-interceptors')
+    const previous = useStore.getState()
+    const body = 'Before\n\n<display-window>private packet</display-window>\n\nAfter'
+    const raw = island ? `<div><style>.slot-test{color:red}</style>${body}</div>` : body
+    const findSlot = () => host.querySelector<HTMLElement>('[data-spindle-tag-display]')
+      ?? host.querySelector('[data-lumiverse-html-island]')?.shadowRoot?.querySelector<HTMLElement>('[data-spindle-tag-display]')
+    const dispose = registerTagInterceptor('display-window-test', 'Window test', {
+      tagName: 'display-window', displaySlot: () => ({ key: 'window', aspectRatio: 4 / 3 }),
+    }, () => {})
+    useStore.setState({ activeChatId: 'slot-chat', activeChatDisplayOwner: 'slot-owner', messages: [], regexScripts: [] })
+    const render = async (tail: string, swipe: number, isStreaming = true) => {
+      await act(async () => { root?.render(<MessageContent content={raw + tail} chatId="slot-chat" messageId="slot-msg" isUser={false} userName="Reader" isStreaming={isStreaming} tagDisplaySwipeIndex={swipe} />) })
+      for (let i = 0; i < 10 && !findSlot(); i++) await flushLayout()
+    }
+    try {
+      await render('', 0)
+      const slot = findSlot()!
+      expect(slot).not.toBeNull()
+      expect(slot.dataset.spindleTagSwipe).toBe('0')
+      expect(host.textContent).not.toContain('private packet')
+      const image = document.createElement('img')
+      slot.attachShadow({ mode: 'open' }).append(image)
+      await render(' more prose', 0)
+      expect(findSlot()).toBe(slot)
+      expect(slot.shadowRoot?.firstChild).toBe(image)
+      expect(slot.dataset.spindleTagStreaming).toBe('true')
+      await render(' more prose', 0, false)
+      expect(findSlot()).toBe(slot)
+      expect(slot.shadowRoot?.firstChild).toBe(image)
+      expect(slot.dataset.spindleTagStreaming).toBe('false')
+      await render(' more prose', 1, false)
+      const next = findSlot()!
+      expect(next.dataset.spindleTagSwipe).toBe('1')
+      expect(next).not.toBe(slot)
+      expect(next.shadowRoot).toBeNull()
+    } finally {
+      await act(async () => { dispose(); useStore.setState({ activeChatId: previous.activeChatId, activeChatDisplayOwner: previous.activeChatDisplayOwner, messages: previous.messages, regexScripts: previous.regexScripts }) })
+    }
+  })
   for (const island of [false, true]) {
     const imageRoot = () => island ? host.firstElementChild!.shadowRoot! : host
-    const render = async (html: string) => {
+    const render = async (html: string, isStreaming = false) => {
       const { ProseHtml, IsolatedHtml } = await import('./MessageContent')
       await act(async () => {
-        root?.render(island ? <IsolatedHtml html={html} isStreaming={false} /> : <ProseHtml html={html} />)
+        root?.render(island ? <IsolatedHtml html={html} isStreaming={isStreaming} /> : <ProseHtml html={html} />)
       })
     }
+    test(`streamed ${island ? 'island' : 'prose'} text never detaches existing media or animation containers`, async () => {
+      const frame = (tail: string) => '<style>.animated{animation:spin 1s infinite}</style>'
+        + `<div class="animated"><img src="/animated.gif"><video src="/clip.webm"></video><span>${tail}</span></div>`
+      await render(frame('one'), true)
+      const container = imageRoot().querySelector<HTMLElement>('.animated')!
+      const image = container.querySelector('img')!
+      const video = container.querySelector('video')!
+      const stylesheet = imageRoot().querySelector<HTMLStyleElement>('style:last-of-type')!
+      const text = container.querySelector('span')!.firstChild
+      const mutations: MutationRecord[] = []
+      const observer = new MutationObserver(records => mutations.push(...records))
+      observer.observe(imageRoot(), { subtree: true, childList: true, attributes: true, characterData: true })
+
+      for (const tail of ['one two', 'one two three', 'final']) await render(frame(tail), true)
+      await render(frame('final'), false)
+      mutations.push(...observer.takeRecords())
+      observer.disconnect()
+
+      expect(imageRoot().querySelector<HTMLElement>('.animated')).toBe(container)
+      expect(container.querySelector('img')).toBe(image)
+      expect(container.querySelector('video')).toBe(video)
+      expect(imageRoot().querySelector<HTMLStyleElement>('style:last-of-type')).toBe(stylesheet)
+      expect(container.querySelector('span')!.firstChild).toBe(text)
+      expect(text?.textContent).toBe('final')
+      // Identity alone is insufficient: detach/reinsert also restarts media
+      // and CSS animations. Streaming should produce text mutations only.
+      expect(mutations.length).toBeGreaterThan(0)
+      expect(mutations.every(record => record.type === 'characterData')).toBe(true)
+    })
+
+    test(`streaming preserves interaction state in ${island ? 'islands' : 'prose'} until source attributes change`, async () => {
+      const frame = (tail: string, style = 'color:red') => `<details><summary>More</summary><input value="initial"><button style="${style}">Action</button><span>${tail}</span></details>`
+      await render(frame('one'))
+      const details = imageRoot().querySelector('details')!
+      const input = imageRoot().querySelector('input')!
+      const button = imageRoot().querySelector('button')!
+      details.open = true
+      input.value = 'user value'
+      button.style.opacity = '0.5'
+
+      await render(frame('one two'))
+      expect(imageRoot().querySelector('details')).toBe(details)
+      expect(details.open).toBe(true)
+      expect(imageRoot().querySelector('input')).toBe(input)
+      expect(input.value).toBe('user value')
+      expect(button.style.opacity).toBe('0.5')
+
+      await render(frame('one two three', 'color:blue'))
+      expect(button.style.color).toBe('blue')
+    })
+
     test(`skips unchanged image attributes when surrounding ${island ? 'island' : 'prose'} content changes`, async () => {
       await render('<p>Before</p><img src="/scene.png" class="scene" alt="Scene" width="400">')
       const original = imageRoot().querySelector('img')!
@@ -738,5 +1156,257 @@ describe('owned display spacing', () => {
     } finally {
       await act(async () => { unregisterDisplayResolver('padding-owner'); useStore.setState({ activeChatId: null, activeChatDisplayOwner: null }) })
     }
+  })
+})
+
+describe('Streaming details completion', () => {
+  test.each([
+    ['<details><summary>Title', '<details><summary>Title</summary></details>'],
+    ['<DETAILS open><SUMMARY>Title', '<DETAILS open><SUMMARY>Title</summary></details>'],
+    ['<details><summary>Title</summary></details>', '<details><summary>Title</summary></details>'],
+    ['</details><details>', '</details><details>'],
+    ['<details <summary>', '<details <summary></details>'],
+    ['<details title="a>b"><summary>', '<details title="a>b"><summary></summary></details>'],
+    ['<detailsx><summary_extra>', '<detailsx><summary_extra>'],
+    ['```\n<details><summary>\n```\n<summary>Title', '```\n<details><summary>\n```\n<summary>Title</summary>'],
+    ['~~~\n<details>\n~~~\n<summary>Title', '~~~\n<details>\n~~~\n<summary>Title</summary>'],
+    ['<details>\n```\n</details>\n```\n', '<details>\n```\n</details>\n```\n</details>'],
+  ])('retains completion boundaries in %s', async (raw, expected) => {
+    const { balanceStreamingDetails } = await import('./MessageContent')
+    expect(balanceStreamingDetails(raw)).toBe(expected)
+  })
+
+  test('leaves many unfinished detail tags unchanged', async () => {
+    const { balanceStreamingDetails } = await import('./MessageContent')
+    const raw = '<details <summary '.repeat(256)
+    expect(balanceStreamingDetails(raw)).toBe(raw)
+    expect(balanceStreamingDetails(raw + '>')).toBe(raw + '></details>')
+  })
+})
+
+describe('Trusted video extraction', () => {
+  test('retains video attributes and the surrounding text', async () => {
+    const { extractTrustedYouTubeEmbeds } = await import('./MessageContent')
+    const raw = 'Before<IFRAME src="https://www.youtube-nocookie.com/embed/abcdef?autoplay=1&amp;start=4" title=" Example "></IFRAME \n>After'
+    expect(extractTrustedYouTubeEmbeds(raw)).toEqual({
+      content: 'Before<!--LUMIVERSE_YOUTUBE_EMBED_0-->After',
+      embeds: [{ src: 'https://www.youtube-nocookie.com/embed/abcdef?autoplay=1&start=4', title: 'Example' }],
+    })
+  })
+
+  test.each([
+    'https://www.youtube-nocookie.com.evil.test/embed/abcdef',
+    'https://www.youtube.com/embed/abcdef',
+    'http://www.youtube-nocookie.com/embed/abcdef',
+    'https://www.youtube-nocookie.com/embed/short',
+    'https://www.youtube-nocookie.com/embed/abcdef#fragment',
+    'https://www.youtube-nocookie.com/embed/abcdef?autoplay=2',
+    'https://www.youtube-nocookie.com/embed/abcdef?start=1234567',
+    'https://www.youtube-nocookie.com/embed/abcdef?unknown=1',
+    'javascript:alert(1)',
+  ])('leaves rejected video URL %s unchanged', async (src) => {
+    const { extractTrustedYouTubeEmbeds } = await import('./MessageContent')
+    const raw = `<iframe src="${src}"></iframe>`
+    expect(extractTrustedYouTubeEmbeds(raw)).toEqual({ content: raw, embeds: [] })
+  })
+
+  test('leaves many unfinished video frames unchanged after a complete frame', async () => {
+    const { extractTrustedYouTubeEmbeds } = await import('./MessageContent')
+    const incomplete = '<iframe '.repeat(256)
+    for (const ending of ['', '\n', '\r\n', '\u2028', '\u2029']) {
+      expect(extractTrustedYouTubeEmbeds(incomplete + ending)).toEqual({ content: incomplete + ending, embeds: [] })
+      const complete = '<iframe src="https://www.youtube-nocookie.com/embed/abcdef" title="Example"></iframe>'
+      expect(extractTrustedYouTubeEmbeds(complete + incomplete + ending)).toEqual({
+        content: '<!--LUMIVERSE_YOUTUBE_EMBED_0-->' + incomplete + ending,
+        embeds: [{ src: 'https://www.youtube-nocookie.com/embed/abcdef', title: 'Example' }],
+      })
+    }
+  })
+})
+describe('Image lazy loading', () => {
+  test.each([
+    ['<IMG src="/scene.png">', '<img loading="lazy" src="/scene.png">'],
+    ['<img loading=eager>', '<img loading=eager>'],
+    ['<img LOADING="lazy">', '<img LOADING="lazy">'],
+    ['<img loading = eager>', '<img loading="lazy" loading = eager>'],
+    ['<img data-loading=x>', '<img data-loading=x>'],
+    ['<img title="loading=x">', '<img title="loading=x">'],
+    ['<img title=">loading=x">', '<img loading="lazy" title=">loading=x">'],
+    ['<img <IMG loading=x <IMG>', '<img <IMG loading=x <img loading="lazy">'],
+    ['<imgx><img_name><img-ok>', '<imgx><img_name><img loading="lazy"-ok>'],
+    ['<img\r\nsrc="/scene.png">', '<img loading="lazy"\r\nsrc="/scene.png">'],
+  ])('preserves attribute handling in %s', async (html, expected) => {
+    const { addLazyLoadingToImages } = await import('./MessageContent')
+    expect(addLazyLoadingToImages(html)).toBe(expected)
+  })
+
+  test('handles many image prefixes before one closing delimiter', async () => {
+    const { addLazyLoadingToImages } = await import('./MessageContent')
+    const raw = '<img '.repeat(256)
+    const expected = '<img loading="lazy" '.repeat(256)
+    expect(addLazyLoadingToImages(raw)).toBe(expected)
+    expect(addLazyLoadingToImages(raw + '>')).toBe(expected + '>')
+    expect(addLazyLoadingToImages(raw + 'loading=eager>')).toBe(raw + 'loading=eager>')
+  })
+
+  test('does not replace images that already specify loading', async () => {
+    const { addLazyLoadingToImages } = await import('./MessageContent')
+    const raw = '<img src="/image.png" loading=eager>'.repeat(256)
+    const nativeExec = RegExp.prototype.exec
+    let replacements = 0
+    const exec = spyOn(RegExp.prototype, 'exec').mockImplementation(function (this: RegExp, input: string) {
+      const match = nativeExec.call(this, input)
+      if (match?.[0].startsWith('<img')) replacements++
+      return match
+    })
+    let output: string
+    try {
+      output = addLazyLoadingToImages(raw)
+    } finally { exec.mockRestore() }
+    expect(output).toBe(raw)
+    expect(replacements).toBe(0)
+  })
+})
+describe('Dialogue HTML boundaries', () => {
+  test.each([
+    ['<x<y>"word"', '<x<y><span class="dialogue">&quot;word&quot;</span>'],
+    ['<x "word"', '<x <span class="dialogue">&quot;word&quot;</span>'],
+    ['<x title="a>b">"word"', '<x title="a>b<span class="dialogue">&quot;>&quot;</span>word<span class="dialogue">&quot;</span>'],
+    ['<code>"code"</code>"word"', '<code>"code"</code><span class="dialogue">&quot;word&quot;</span>'],
+    ['<pre>"code"</pre>"word"', '<pre>"code"</pre><span class="dialogue">&quot;word&quot;</span>'],
+    ['"start <strong>middle</strong> end"', '<span class="dialogue">&quot;start <strong>middle</strong> end&quot;</span>'],
+    ['<p>"first</p><p>"next</p>', '<p><span class="dialogue">&quot;first</span></p><p><span class="dialogue">&quot;next</span></p>'],
+  ])('preserves existing boundaries in %s', async (raw, expected) => {
+    const { colorizeDialogue } = await import('./MessageContent')
+    expect(colorizeDialogue(raw).replace(/class="[^"]*"/g, 'class="dialogue"')).toBe(expected)
+  })
+
+  test('keeps a long unfinished HTML tail as text', async () => {
+    const { colorizeDialogue } = await import('./MessageContent')
+    const tail = '<'.repeat(4096) + '"word"'
+    const expected = '<'.repeat(4096) + '<span class="dialogue">&quot;word&quot;</span>'
+    expect(colorizeDialogue(tail).replace(/class="[^"]*"/g, 'class="dialogue"')).toBe(expected)
+    expect(colorizeDialogue('<code>"code"</code>' + tail).replace(/class="[^"]*"/g, 'class="dialogue"'))
+      .toBe('<code>"code"</code>' + expected)
+  })
+})
+describe('Dialogue measurement quotes', () => {
+  test.each(["'", '&#39;', '&#00039;', '&#x27;', '&#X00027;', '&apos;', '&APOS;'])(
+    'preserves a measurement written with %s', async (apostrophe) => {
+      const { colorizeDialogue } = await import('./MessageContent')
+      for (const quote of ['"', '&quot;']) {
+        const raw = `Height 5${apostrophe}11${quote}.`
+        expect(colorizeDialogue(raw)).toBe(`Height 5${apostrophe}11&quot;.`)
+      }
+    },
+  )
+
+  test.each(["five'11", "5'", "5'Ù¡", '5&#38;11', '5&#03911', '5&aposx;11', '5&amp;apos;11'])(
+    'keeps a dialogue quote after %s', async (prefix) => {
+      const { colorizeDialogue } = await import('./MessageContent')
+      expect(colorizeDialogue(`${prefix}"hello"`).replace(/class="[^"]*"/g, 'class="dialogue"'))
+        .toBe(`${prefix}<span class="dialogue">&quot;hello&quot;</span>`)
+    },
+  )
+
+  test('does not copy the accumulated message before every quote', async () => {
+    const { colorizeDialogue } = await import('./MessageContent')
+    const raw = 'prefix '.repeat(256) + '"word" '.repeat(256)
+    let inspectedLength = 0
+    const originalSlice = String.prototype.slice
+    const slice = spyOn(String.prototype, 'slice').mockImplementation(function (this: string, start?: number, end?: number) {
+      const result = originalSlice.call(this, start, end)
+      inspectedLength += result.length
+      return result
+    })
+    try {
+      colorizeDialogue(raw)
+    } finally {
+      slice.mockRestore()
+    }
+    expect(inspectedLength).toBeLessThan(raw.length * 4)
+  })
+})
+
+describe('HTML image asset resolution', () => {
+  test.each([
+    ['<img src="first" src="last">', '\n\n![last](/api/v1/images/last-id)\n\n'],
+    ['<img src="first" src="https://example.com/image.png">', '<img src="first" src="https://example.com/image.png">'],
+    ['<img src="/image.png"><img src="data:image/png;base64,x">', '<img src="/image.png"><img src="data:image/png;base64,x">'],
+    ['<img src="missing" class="unchanged">', '<img src="missing" class="unchanged">'],
+    ['<img src="folder/portrait.webp">', '\n\n![folder/portrait.webp](/api/v1/images/portrait-id)\n\n'],
+    ['<img src="first\'>', '\n\n![first](/api/v1/images/first-id)\n\n'],
+    ['<img src="a>b">', '\n\n![a>b](/api/v1/images/greater-id)\n\n'],
+    ['<img src="first" src="later>value"', '\n\n![first](/api/v1/images/first-id)\n\nvalue"'],
+    ['<img src="first src="last">', '\n\n![last](/api/v1/images/last-id)\n\n'],
+  ])('preserves asset selection and surrounding text for %s', async (raw, expected) => {
+    const { resolveImgSrcAssetTags } = await import('./MessageContent')
+    expect(resolveImgSrcAssetTags(raw, { first: 'first-id', last: 'last-id', portrait: 'portrait-id', 'a>b': 'greater-id' })).toBe(expected)
+  })
+
+  test('uses the supplied asset map for every resolution', async () => {
+    const { resolveImgSrcAssetTags } = await import('./MessageContent')
+    const raw = '<img src="portrait">'
+    expect(resolveImgSrcAssetTags(raw, { portrait: 'first-chat' })).toContain('/api/v1/images/first-chat')
+    expect(resolveImgSrcAssetTags(raw, { portrait: 'second-chat' })).toContain('/api/v1/images/second-chat')
+    expect(resolveImgSrcAssetTags(raw, {})).toBe(raw)
+  })
+
+  test('preserves unfinished images and later complete images', async () => {
+    const { resolveImgSrcAssetTags } = await import('./MessageContent')
+    const raw = '<img '.repeat(512) + 'src="a" '.repeat(512)
+    expect(resolveImgSrcAssetTags(raw, { a: 'image-id' })).toBe(raw)
+    expect(resolveImgSrcAssetTags(raw + '>tail<img src="a">', { a: 'image-id' })).toBe(
+      '\n\n![a](/api/v1/images/image-id)\n\ntail\n\n![a](/api/v1/images/image-id)\n\n',
+    )
+  })
+})
+
+describe('Markdown image asset boundaries', () => {
+  test.each([
+    ['![a](portrait)', '![a](/api/v1/images/image-id)'],
+    ['![![nested](portrait)', '![![nested](/api/v1/images/image-id)'],
+    ['![]() ![a](portrait)', '![]() ![a](/api/v1/images/image-id)'],
+    ['![a] x ![b](portrait)', '![a] x ![b](/api/v1/images/image-id)'],
+    ['![a](missing) ![b](portrait)', '![a](missing) ![b](/api/v1/images/image-id)'],
+    ['![a](https://example.com/x) ![b](/x) ![c](data:x)', '![a](https://example.com/x) ![b](/x) ![c](data:x)'],
+    ['![a](portrait', '![a](portrait'],
+    ['![a](portrait "title")', '![a](/api/v1/images/image-id)'],
+    ['![a](<portrait>)', '![a](/api/v1/images/image-id)'],
+    ['![a](<portrait> "title")', '![a](/api/v1/images/image-id)'],
+  ])('preserves Markdown resolution for %s', async (raw, expected) => {
+    const { resolveMarkdownImgTags } = await import('./MessageContent')
+    expect(resolveMarkdownImgTags(raw, { portrait: 'image-id' })).toBe(expected)
+  })
+
+  test('keeps incomplete labels literal and still resolves a later complete image', async () => {
+    const { resolveMarkdownImgTags } = await import('./MessageContent')
+    const prefix = '!['.repeat(4096)
+    expect(resolveMarkdownImgTags(prefix, { portrait: 'image-id' })).toBe(prefix)
+    expect(resolveMarkdownImgTags(prefix + '] ordinary ![a](portrait)', { portrait: 'image-id' })).toBe(prefix + '] ordinary ![a](/api/v1/images/image-id)')
+    expect(resolveMarkdownImgTags('![a](portrait)', {})).toBe('![a](portrait)')
+  })
+})
+
+describe('Markdown image title whitespace', () => {
+  test.each([
+    ['![a](portrait "title")', '![a](/api/v1/images/image-id)'],
+    ["![a](portrait \t'title')", '![a](/api/v1/images/image-id)'],
+    ['![a](portrait "title\')', '![a](/api/v1/images/image-id)'],
+    ['![a](portrait "")', '![a](/api/v1/images/image-id)'],
+    ['![a](portrait "unfinished)', '![a](portrait "unfinished)'],
+    ['![a](portrait "a"b")', '![a](portrait "a"b")'],
+    ['![a](portrait"title")', '![a](portrait"title")'],
+    ['![a](  portrait  )', '![a](/api/v1/images/image-id)'],
+  ])('preserves title handling for %s', async (raw, expected) => {
+    const { resolveMarkdownImgTags } = await import('./MessageContent')
+    expect(resolveMarkdownImgTags(raw, { portrait: 'image-id' })).toBe(expected)
+  })
+
+  test('leaves long whitespace runs without a title unchanged', async () => {
+    const { resolveMarkdownImgTags } = await import('./MessageContent')
+    const raw = '![a](portrait' + ' '.repeat(8192) + 'x)'
+    expect(resolveMarkdownImgTags(raw, { portrait: 'image-id' })).toBe(raw)
+    expect(resolveMarkdownImgTags('![a](portrait' + ' '.repeat(8192) + '"title")', { portrait: 'image-id' })).toBe('![a](/api/v1/images/image-id)')
   })
 })

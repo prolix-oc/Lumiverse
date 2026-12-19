@@ -1,11 +1,11 @@
+import { useCharacterCatalog } from '@/hooks/useCharacterCatalog'
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Search, MessageSquare, Pencil, Download, Upload, Trash2,
+  MessageSquare, Pencil, Download, Upload, Trash2,
   ArrowRight, Check, SortAsc, FileText, Clock, Plus, Gamepad2,
   ListChecks, X, Square, CheckSquare,
 } from 'lucide-react'
-import { strToU8, zipSync } from 'fflate'
 import { useNavigate } from 'react-router'
 import { CloseButton } from '@/components/shared/CloseButton'
 import { Button } from '@/components/shared/FormComponents'
@@ -21,7 +21,8 @@ import { formatRelativeTime } from '@/lib/formatRelativeTime'
 import { previewText } from '@/lib/previewText'
 import { triggerBlobDownload } from '@/lib/downloads'
 import styles from './ManageChatsModal.module.css'
-import { clearSearchOnEscape } from '@/lib/clearableSearch'
+import { ChatSearchField, ChatSearchResults, SearchPager, titlePageBounds, useChatPickerSearch, type OpenChatResult } from './ChatHistorySearch'
+import { chatHistoryPath } from '@/lib/chatHistoryPath'
 
 interface ChatSummary {
   id: string
@@ -53,7 +54,7 @@ export default function ManageChatsModal() {
 
   const navigate = useNavigate()
   const closeModal = useStore((s) => s.closeModal)
-  const characters = useStore((s) => s.characters)
+  const characters = useCharacterCatalog()
   const modalProps = useStore((s) => s.modalProps) as {
     characterId: string
     characterName: string
@@ -71,7 +72,8 @@ export default function ManageChatsModal() {
 
   const [chats, setChats] = useState<ChatSummary[]>([])
   const [loading, setLoading] = useState(true)
-  const [search, setSearch] = useState('')
+  const search = useChatPickerSearch()
+  const scope = useMemo(() => isGroupContext ? { memberIds: groupCharacterIds } : { characterId }, [characterId, groupCharacterIds, isGroupContext])
   const [sortMode, setSortMode] = useState<SortMode>('date')
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameValue, setRenameValue] = useState('')
@@ -152,13 +154,8 @@ export default function ManageChatsModal() {
   }, [bulkDeleteTarget, bulkMode, closeModal, deleteTarget, renamingId])
 
   // Filter + sort
-  const filteredChats = useMemo(() => {
-    let list = chats
-    if (search.trim()) {
-      const q = search.toLowerCase()
-      list = list.filter((c) => formatChatName(c).toLowerCase().includes(q))
-    }
-    const sorted = [...list]
+  const orderedChats = useMemo(() => {
+    const sorted = [...chats]
     switch (sortMode) {
       case 'date':
         sorted.sort((a, b) => b.updated_at - a.updated_at)
@@ -170,8 +167,13 @@ export default function ManageChatsModal() {
         sorted.sort((a, b) => b.message_count - a.message_count)
         break
     }
-    return sorted
-  }, [chats, search, sortMode, formatChatName])
+    return sorted.map(chat => ({ chat, label: formatChatName(chat).toLocaleLowerCase() }))
+  }, [chats, sortMode, formatChatName])
+  const filteredChats = useMemo(() => {
+    const needle = search.term.toLocaleLowerCase()
+    return orderedChats.filter(({ label }) => label.includes(needle)).map(({ chat }) => chat)
+  }, [orderedChats, search.term])
+  const bounds = titlePageBounds(search, filteredChats.length)
 
   const filteredChatIds = useMemo(() => filteredChats.map((chat) => chat.id), [filteredChats])
   const selectedChats = useMemo(() => chats.filter((chat) => selectedIds.has(chat.id)), [chats, selectedIds])
@@ -225,9 +227,9 @@ export default function ManageChatsModal() {
   }, [allFilteredSelected, filteredChatIds])
 
   // Actions
-  const handleSwitch = useCallback(
-    (chatId: string) => {
-      navigate('/chat/' + chatId)
+  const handleSwitch = useCallback<OpenChatResult>(
+    (chatId, messageId, query) => {
+      navigate(chatHistoryPath(chatId, messageId), { state: messageId ? { historyQuery: query } : null })
       closeModal()
     },
     [navigate, closeModal]
@@ -262,7 +264,7 @@ export default function ManageChatsModal() {
     try {
       const data = await chatsApi.exportChat(chatId)
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-      triggerBlobDownload(blob, `${sanitizeDownloadSegment(chatName, 'chat')}_export.json`)
+      await triggerBlobDownload(blob, `${sanitizeDownloadSegment(chatName, 'chat')}_export.json`)
     } catch (err) {
       console.error('[ManageChats] Failed to export chat:', err)
     }
@@ -272,30 +274,12 @@ export default function ManageChatsModal() {
     if (selectedChats.length === 0) return
     setBulkBusy(true)
     try {
-      const exportResults = await Promise.allSettled(selectedChats.map(async (chat, index) => ({
-        chat,
-        index,
-        data: await chatsApi.exportChat(chat.id),
-      })))
-      const files: Record<string, Uint8Array> = {}
-      let exportedCount = 0
-      for (const result of exportResults) {
-        if (result.status !== 'fulfilled') continue
-        const item = result.value
-        const displayName = formatChatName(item.chat)
-        const baseName = sanitizeDownloadSegment(displayName, `chat-${item.index + 1}`)
-        const idSuffix = item.chat.id.slice(0, 8)
-        files[`${baseName}-${idSuffix}.json`] = strToU8(JSON.stringify(item.data, null, 2))
-        exportedCount++
-      }
-      const failedCount = selectedChats.length - exportedCount
-      if (exportedCount === 0) {
-        toast.error(t('bulkExportFailed'))
-        return
-      }
-      const archive = Uint8Array.from(zipSync(files, { level: 6 }))
       const contextName = sanitizeDownloadSegment(groupLabel || characterName, 'chats')
-      triggerBlobDownload(new Blob([archive], { type: 'application/zip' }), `${contextName}-chats.zip`)
+      const exportedCount = await chatsApi.downloadChatArchive(contextName, selectedChats.map((chat, index) => ({
+        id: chat.id,
+        name: `${sanitizeDownloadSegment(formatChatName(chat), `chat-${index + 1}`)}-${chat.id.slice(0, 8)}`,
+      })))
+      const failedCount = selectedChats.length - exportedCount
       if (failedCount > 0) {
         toast.warning(t('bulkExportPartial', { exported: exportedCount, failed: failedCount }))
       } else {
@@ -464,7 +448,7 @@ export default function ManageChatsModal() {
 
   return (
     <>
-    <ModalShell isOpen={true} onClose={closeModal} closeOnEscape={false} maxWidth="clamp(340px, 94vw, min(560px, var(--lumiverse-content-max-width, 560px)))" className={styles.modal}>
+    <ModalShell aria-label={t('title')} isOpen={true} onClose={closeModal} closeOnEscape={false} style={{ height: 'min(660px, 100%)' }} maxWidth="clamp(340px, 94vw, min(560px, var(--lumiverse-content-max-width, 560px)))" className={styles.modal}>
           <CloseButton onClick={closeModal} variant="solid" position="absolute" />
 
           <div className={styles.header}>
@@ -476,24 +460,11 @@ export default function ManageChatsModal() {
             </div>
           </div>
 
+          <div className={styles.searchRow}><ChatSearchField search={search} lockMode={bulkMode} /></div>
+          {search.mode === 'messages' ? <div className={styles.body}>
+            <ChatSearchResults search={search} scope={scope} onOpen={handleSwitch} />
+          </div> : <div className={styles.management}>
           <div className={styles.toolbar}>
-            <div className={styles.searchWrap}>
-              <Search size={14} className={styles.searchIcon} />
-              <input
-                type="text"
-                className={styles.searchInput}
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                onKeyDown={(e) => clearSearchOnEscape(e, search, () => setSearch(''))}
-                placeholder={t('searchPlaceholder')}
-                aria-label={t('searchPlaceholder')}
-              />
-              {search && (
-                <button type="button" className={styles.searchClear} onClick={() => setSearch('')} aria-label={tc('actions.clear')}>
-                  <X size={13} />
-                </button>
-              )}
-            </div>
             <Button size="sm" icon={<SortAsc size={13} />} onClick={cycleSortMode}>
               {sortLabel}
             </Button>
@@ -601,12 +572,12 @@ export default function ManageChatsModal() {
 
             {!loading && filteredChats.length === 0 && (
               <div className={styles.empty}>
-                {search.trim() ? t('noMatch') : t('noChats')}
+                {search.term ? t('noMatch') : t('noChats')}
               </div>
             )}
 
             {!loading &&
-              filteredChats.map((chat) => {
+              filteredChats.slice(bounds.start, bounds.end).map((chat) => {
                 const isActive = chat.id === activeChatId
                 const displayName = formatChatName(chat)
                 const selected = selectedIds.has(chat.id)
@@ -739,6 +710,7 @@ export default function ManageChatsModal() {
                 )
               })}
 
+            <SearchPager back={bounds.back} next={bounds.next} />
             {!bulkMode && (
               <button type="button" className={styles.newChatBtn} onClick={handleNewChat}>
                 <Plus size={15} />
@@ -746,6 +718,7 @@ export default function ManageChatsModal() {
               </button>
             )}
           </div>
+          </div>}
     </ModalShell>
 
       <ConfirmationModal

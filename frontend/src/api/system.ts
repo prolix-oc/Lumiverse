@@ -4,6 +4,10 @@ import { get } from './client'
 // are redacted server-side for non-admin sessions: strings arrive empty and
 // counts arrive as 0. Treat "empty/zero" as "not available".
 export interface SystemInfo {
+  subprocesses?: {
+    parentPid: number
+    processes: { pid: number; parentPid: number; purpose: string; owner: string; startedAt: number; state: 'running' | 'stopping' }[]
+  }
   os: {
     platform: string
     arch: string

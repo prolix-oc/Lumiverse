@@ -24,7 +24,7 @@ test("legacy image callers retain their original first-image selection", () => {
   expect(findComfyMediaResult(outputs, "image")?.filename).toBe("saved.png");
 });
 
-test("ComfyUI HTTP/WebSocket transport collects a video rather than its preview", async () => {
+test.each([false, true])("ComfyUI collects a video with early completion=%s", async (early) => {
   let socket: { send(data: string): unknown } | undefined;
   let viewed = "";
   const server = Bun.serve({
@@ -34,7 +34,16 @@ test("ComfyUI HTTP/WebSocket transport collects a video rather than its preview"
       const url = new URL(request.url);
       if (url.pathname === "/ws" && server.upgrade(request)) return;
       if (url.pathname === "/prompt") {
-        setTimeout(() => socket?.send(JSON.stringify({ type: "executing", data: { prompt_id: "job", node: null } })), 10);
+        const sendCompletion = () => {
+          socket?.send(JSON.stringify({ type: "execution_error", data: { prompt_id: "other-job" } }));
+          socket?.send(JSON.stringify({ type: "executing", data: { prompt_id: "job", node: null } }));
+        };
+        if (early) {
+          sendCompletion();
+          await Bun.sleep(25);
+        } else {
+          setTimeout(sendCompletion, 25);
+        }
         return Response.json({ prompt_id: "job" });
       }
       if (url.pathname === "/history/job") return Response.json({ job: { outputs: {

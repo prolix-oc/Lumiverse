@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { strToU8, zipSync } from "fflate";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
@@ -46,10 +47,25 @@ beforeEach(initTestDb);
 afterEach(closeDatabase);
 
 describe("importCharacterFile", () => {
+  test("retains the source filename when applying CharX modules", async () => {
+    const archive = zipSync({
+      "card.json": strToU8(await jsonCard("card.json", "CharX fixture").text()),
+      "lumiverse_modules.json": strToU8(JSON.stringify({ version: 1, avatar_bindings: { default: "main" } })),
+    });
+    const file = new File([archive], "module-card.charx", { type: "application/zip" });
+    const imported = await importCharacterFile("user-1", file, { emitEvent: false, skipDuplicates: true });
+    expect(imported.character?.extensions).toMatchObject({
+      _lumiverse_source_filename: file.name, avatar_bindings: { default: "main" },
+    });
+    const duplicate = await importCharacterFile("user-1", file, { emitEvent: false, skipDuplicates: true });
+    expect(duplicate).toMatchObject({ skipped: true, character: { id: imported.character?.id } });
+  });
+
   test.each([
     "https://lumi.spot/@creator",
     "https://lumi.spot/characters/card-id",
     "https://illarin.com/a/card-id/card-name",
+    "https://creator.example/characters/card?version=2#credits",
   ])("preserves original source %s through card export and reimport", async (url) => {
     const extensions = { _lumiverse_source_url: url, unrelated: { keep: true } };
     const imported = await importCharacterFile("user-1", jsonCard("source.json", "Source Test", extensions), {

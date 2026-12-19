@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import { join, resolve } from "node:path";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hashPassword } from "../crypto/password";
@@ -54,8 +55,8 @@ export function getFirstUserId(): string | null {
  * only the pre-hashed value from the credentials file is used.
  */
 function seedOwnerDirectly(db: ReturnType<typeof getDb>, username: string, passwordHash: string): string {
-  const userId = crypto.randomUUID();
-  const accountId = crypto.randomUUID();
+  const userId = uuidv4();
+  const accountId = uuidv4();
   const now = Math.floor(Date.now() / 1000);
   const normalizedUsername = username.toLowerCase();
   const email = `${normalizedUsername}@lumiverse.local`;
@@ -71,8 +72,8 @@ function seedOwnerDirectly(db: ReturnType<typeof getDb>, username: string, passw
     );
 
     db.run(
-      `INSERT INTO "account" (id, accountId, providerId, issuer, userId, password, createdAt, updatedAt)
-       VALUES (?, ?, 'credential', 'local:credential', ?, ?, ?, ?)`,
+      `INSERT INTO "account" (id, accountId, providerId, userId, password, createdAt, updatedAt)
+       VALUES (?, ?, 'credential', ?, ?, ?, ?)`,
       [accountId, userId, userId, passwordHash, now, now]
     );
   })();
@@ -147,34 +148,15 @@ async function migrateOwnerPassword(credentialsPath: string): Promise<boolean> {
   return true;
 }
 
-/**
- * Strip secrets from .env that are now handled by data/ files:
- *  - ENCRYPTION_KEY  → stored in data/lumiverse.identity
- *  - AUTH_SECRET     → derived from identity key at startup
- *  - OWNER_PASSWORD  → stored hashed in data/owner.credentials
- */
-function cleanupLegacyEnvSecrets(): void {
+/** Remove the legacy encryption key after migration to data/lumiverse.identity. */
+function cleanupLegacyEncryptionKey(): void {
   if (process.env.LUMIVERSE_BUNDLE_ID) return;
   const envPath = resolve(process.cwd(), ".env");
   const identityPath = join(env.dataDir, "lumiverse.identity");
-
-  // Only strip encryption/auth keys if the identity file exists (proves migration is done)
   if (!existsSync(identityPath)) return;
 
-  const stripped: string[] = [];
-
-  // Check the raw process.env values — env.authSecret may have been derived
-  // at runtime by initIdentity(), so we can't rely on it to detect a .env entry.
   if (process.env.ENCRYPTION_KEY && stripEnvKey(envPath, "ENCRYPTION_KEY")) {
-    stripped.push("ENCRYPTION_KEY");
-  }
-  if (process.env.AUTH_SECRET && stripEnvKey(envPath, "AUTH_SECRET")) {
-    stripped.push("AUTH_SECRET");
-  }
-
-  if (stripped.length > 0) {
-    console.log(`[Auth] Removed legacy secrets from .env: ${stripped.join(", ")}`);
-    console.log("[Auth] These are now managed by data/lumiverse.identity.");
+    console.log("[Auth] Removed legacy ENCRYPTION_KEY from .env (stored in data/lumiverse.identity).");
   }
 }
 
@@ -184,7 +166,7 @@ export async function seedOwner(): Promise<void> {
 
   // Migrate legacy secrets from .env → data/ files
   await migrateOwnerPassword(credentialsPath);
-  cleanupLegacyEnvSecrets();
+  cleanupLegacyEncryptionKey();
 
   const userCount = db.query('SELECT COUNT(*) as count FROM "user"').get() as { count: number } | null;
   if (userCount && userCount.count > 0) {

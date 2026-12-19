@@ -192,6 +192,10 @@ function getPragmaValue<T extends string | number>(db: Database, pragma: string)
   return value as T;
 }
 
+export function getDatabaseMmapSize(db: Database): number {
+  return Number(getPragmaValue<number>(db, "mmap_size")) || 0;
+}
+
 function normalizeSettings(raw: any): DatabaseTuningSettings {
   const next: DatabaseTuningSettings = {};
   if (!raw || typeof raw !== "object") return next;
@@ -420,7 +424,7 @@ export function collectDatabaseStats(db: Database, dbPath?: string): DatabaseSta
     journalMode: String(getPragmaValue<string>(db, "journal_mode") || "unknown"),
     synchronous: String(getPragmaValue<string>(db, "synchronous") || "unknown"),
     tempStore: String(getPragmaValue<string>(db, "temp_store") || "unknown"),
-    mmapSize: Number(getPragmaValue<number>(db, "mmap_size")) || 0,
+    mmapSize: getDatabaseMmapSize(db),
     cacheSize,
     cacheBytesApprox,
     walAutocheckpoint: Number(getPragmaValue<number>(db, "wal_autocheckpoint")) || 0,
@@ -469,23 +473,24 @@ function computeCacheBytes(stats: DatabaseStats, settings: DatabaseTuningSetting
   };
 }
 
-function computeMmapBytes(stats: DatabaseStats, settings: DatabaseTuningSettings): {
-  bytes: number;
-  source: "auto" | "settings" | "disabled";
-} {
-  if (!mmapEnabled()) {
-    return { bytes: 0, source: "disabled" };
+export function resolveDatabaseMmapTuning(
+  stats: DatabaseStats,
+  db: Database,
+  settings: DatabaseTuningSettings,
+): Pick<AppliedDatabaseTuning, "mmapSizeBytes" | "mmapSource"> {
+  if (mmapDisabledConnections.has(db) || !mmapEnabled()) {
+    return { mmapSizeBytes: 0, mmapSource: "disabled" };
   }
 
   if (typeof settings.mmapSizeBytes === "number" && Number.isFinite(settings.mmapSizeBytes)) {
-    return { bytes: Math.max(0, Math.floor(settings.mmapSizeBytes)), source: "settings" };
+    return { mmapSizeBytes: Math.max(0, Math.floor(settings.mmapSizeBytes)), mmapSource: "settings" };
   }
 
   const hostBudgetMax = Math.max(MIN_MMAP_BYTES, Math.min(Math.floor(stats.hostMemoryBytes / 4), MMAP_AUTO_CEILING_BYTES));
   const autoTarget = Math.max(MIN_MMAP_BYTES, Math.ceil(Math.max(stats.logicalBytes, stats.fileBytes) * 2));
   return {
-    bytes: clamp(autoTarget, MIN_MMAP_BYTES, hostBudgetMax),
-    source: "auto",
+    mmapSizeBytes: clamp(autoTarget, MIN_MMAP_BYTES, hostBudgetMax),
+    mmapSource: "auto",
   };
 }
 
@@ -496,9 +501,6 @@ export function resolveDatabaseTuning(
 ): AppliedDatabaseTuning {
   const settings = readDatabaseTuningSettings(db, userId);
   const cache = computeCacheBytes(stats, settings);
-  const mmap = mmapDisabledConnections.has(db)
-    ? { bytes: 0, source: "disabled" as const }
-    : computeMmapBytes(stats, settings);
 
   return {
     settingsKey: DB_TUNING_SETTINGS_KEY,
@@ -506,8 +508,7 @@ export function resolveDatabaseTuning(
     cacheMemoryPercent: cache.percent,
     cacheBytes: cache.bytes,
     cacheSource: cache.source,
-    mmapSizeBytes: mmap.bytes,
-    mmapSource: mmap.source,
+    ...resolveDatabaseMmapTuning(stats, db, settings),
     journalSizeLimitBytes: DEFAULT_JOURNAL_SIZE_LIMIT_BYTES,
   };
 }
@@ -735,7 +736,7 @@ export function startDatabaseMonitor(getDb: () => Database, dbPath?: string, int
   stopDatabaseMonitor();
   monitorTimer = setInterval(() => {
     try {
-      logDatabaseStats("periodic", collectDatabaseStats(getDb(), dbPath));
+      logDatabaseStats("database subprocess periodic", collectDatabaseStats(getDb(), dbPath));
     } catch (err) {
       console.warn("[db] Periodic stats probe failed:", err);
     }

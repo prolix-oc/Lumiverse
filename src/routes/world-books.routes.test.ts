@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
 
 mock.module("../services/embeddings.service", () => ({
+  getChatMemoryDistanceThreshold: async () => 0,
+  isChatMemoryVectorizationEnabled: () => false,
   deleteWorldBookEntryEmbeddings: async () => {},
   deleteWorldBookEntryEmbeddingsBeforeSourceDelete: async <T>(
     _userId: string,
@@ -34,7 +36,69 @@ beforeEach(async () => {
 });
 afterEach(() => closeDatabase());
 
+test("composer catalog searches names and folders with bounded summary pages", async () => {
+  const first = svc.createWorldBook(USER_ID, { name: "Arctic fox", folder: "North_100%", description: "Large description" });
+  const second = svc.createWorldBook(USER_ID, { name: "Arctic hare", folder: "North_100%" });
+  svc.createWorldBook(USER_ID, { name: "Polar bear", folder: "NorthX1000" });
+  const localized = svc.createWorldBook(USER_ID, { name: "Élysée" });
+  svc.createWorldBook("other-user", { name: "Foreign", folder: "North_100%" });
+  const path = `/world-books/catalog?search=${encodeURIComponent("north_100%")}&limit=1`;
+  const result = await app.request(path);
+  expect(result.status).toBe(200);
+  expect(await result.json()).toEqual({ data: [{ id: first.id, name: first.name, folder: first.folder }], total: 2, limit: 1, offset: 0 });
+  expect(await (await app.request(`${path}&offset=1`)).json()).toMatchObject({ data: [{ id: second.id }] });
+  expect(await (await app.request(`/world-books/catalog?search=${encodeURIComponent("éLYSÉE")}`)).json())
+    .toMatchObject({ data: [{ id: localized.id }], total: 1 });
+});
+
+test("entry summaries are private, omit content, and support existing revision-aware switches", async () => {
+  const book = svc.createWorldBook(USER_ID, { name: "Scenarios" });
+  const entry = svc.createEntry(USER_ID, book.id, { key: ["arrival"], content: "Long scene", disabled: true })!;
+  const path = `/world-books/${book.id}/entry-toggles?search=arrival`;
+  expect((await app.request(path, { headers: { "x-test-user": "other-user" } })).status).toBe(404);
+  expect(await (await app.request(path)).json()).toMatchObject({
+    data: [{ id: entry.id, revision: entry.revision, comment: "arrival", disabled: true }], total: 1,
+  });
+  expect(Object.keys((await (await app.request(path)).json()).data[0]).sort()).toEqual(["comment", "disabled", "id", "revision"]);
+  const saved = await app.request(`/world-books/${book.id}/entries/${entry.id}`, {
+    method: "PUT", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ disabled: false, expected_revision: entry.revision }),
+  });
+  expect(saved.status).toBe(200);
+  expect((await (await app.request(path)).json()).data[0]).toMatchObject({ disabled: false, revision: entry.revision + 1 });
+});
+
 describe("world-book P8 REST mutation contracts", () => {
+  test("reads and deletes entries in the named book, honoring the delete revision", async () => {
+    const book = svc.createWorldBook(USER_ID, { name: "Owned book" });
+    const otherBook = svc.createWorldBook(USER_ID, { name: "Another book" });
+    const entry = svc.createEntry(USER_ID, book.id, { content: "Original" })!;
+    const edited = svc.updateEntry(USER_ID, entry.id, { content: "New revision" })!;
+    const path = `/world-books/${book.id}/entries/${entry.id}`;
+    const wrongBookPath = `/world-books/${otherBook.id}/entries/${entry.id}`;
+    const foreign = { headers: { "x-test-user": "other-user" } };
+    const deleteEntry = { method: "DELETE" };
+
+    expect(await (await app.request(path)).json()).toMatchObject({ content: edited.content, revision: edited.revision });
+    expect((await app.request(path, foreign)).status).toBe(404);
+    expect((await app.request(wrongBookPath)).status).toBe(404);
+    expect((await app.request(path, { ...foreign, ...deleteEntry })).status).toBe(404);
+    expect((await app.request(wrongBookPath, deleteEntry)).status).toBe(404);
+    for (const revision of ["", "0", "1e1", "9007199254740992"]) {
+      expect((await app.request(`${path}?expected_revision=${revision}`, deleteEntry)).status).toBe(428);
+    }
+
+    const stale = await app.request(`${path}?expected_revision=${entry.revision}`, deleteEntry);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      code: "WORLD_BOOK_ENTRY_CONFLICT",
+      conflicts: [{ id: entry.id, current: { content: edited.content, revision: edited.revision } }],
+    });
+    expect((await app.request(path)).status).toBe(200);
+    expect((await app.request(`${path}?expected_revision=${edited.revision}`, deleteEntry)).status).toBe(200);
+    expect((await app.request(path)).status).toBe(404);
+  });
+
   test("forwards reorder expected revisions", async () => {
     const book = svc.createWorldBook(USER_ID, { name: "Reorder fixture" });
     const first = svc.createEntry(USER_ID, book.id, { comment: "first", content: "lore" })!;

@@ -1,3 +1,4 @@
+import { uuidv4 } from "../utils/uuid";
 import { readDatabaseRow, readDatabaseRows, runDatabaseStatement } from "../db/queries";
 import { isImageReferenced as isImageReferencedWithDb, findReferencedImageIds as findReferencedImageIdsWithDb } from "../db/image-reference-operations";
 import { executeDatabaseOperation } from "../db/execution";
@@ -8,6 +9,8 @@ import { EventType } from "../ws/events";
 import { env } from "../env";
 import { currentWorkerBudget } from "../utils/cpu-budget";
 import { classifyUserMediaContentType } from "../utils/user-media-headers";
+import { readImageAnimationType } from "../utils/animated-image";
+import { THUMBNAIL_VERSION } from "../shared/image-animation";
 import {
   convertImageToWebp,
   readImageMetadata,
@@ -19,9 +22,11 @@ import {
   type ThumbnailCodec,
 } from "./sharp-settings.service";
 import type { Image } from "../types/image";
-import { mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
-import { unlink } from "fs/promises";
+import { createWriteStream, mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
+import { lstat, rename, unlink } from "fs/promises";
 import { join, extname } from "path";
+import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import {
   extractVideoPosterBuffer,
   isLikelyVideoUpload,
@@ -175,7 +180,7 @@ interface ThumbnailEncodingSettings {
 function buildImageUrl(id: string, specificity: ImageSpecificity = "full"): string {
   return specificity === "full"
     ? `/api/v1/images/${id}`
-    : `/api/v1/images/${id}?size=${specificity}`;
+    : `/api/v1/images/${id}?size=${specificity}&thumbnail_version=${THUMBNAIL_VERSION}`;
 }
 
 function normalizeOwnershipValue(value?: string): string | null {
@@ -226,13 +231,41 @@ function getImagesDir(): string {
 
 /**
  * Write an image asset and verify that the complete payload is present before
- * its database record can be created. Bun.write reports the byte count, but a
- * short write would otherwise still leave the upload flow able to create a row
- * for an incomplete or missing file.
+ * its database record can be created. Stream file-backed inputs so a batch of
+ * large archive assets does not need one in-memory buffer per image.
  */
-async function writeImageFile(filepath: string, data: Uint8Array): Promise<void> {
-  const expectedBytes = data.byteLength;
-  const bytesWritten = await Bun.write(filepath, data);
+async function writeImageFile(filepath: string, data: UploadImagesItem["data"], signal?: AbortSignal): Promise<number> {
+  const expectedBytes = data instanceof Blob ? data.size : data.byteLength;
+  if (!expectedBytes) throw new Error("Image data must be non-empty");
+
+  if (!(data instanceof Uint8Array || data instanceof Blob)) {
+    const staged = await lstat(data.stagedPath);
+    if (!staged.isFile() || staged.size !== expectedBytes) {
+      throw new Error("Staged image does not match its expected size");
+    }
+    signal?.throwIfAborted();
+    try {
+      await rename(data.stagedPath, filepath);
+      return expectedBytes;
+    } catch (error) {
+      // Some operators mount the gallery on a separate filesystem.
+      if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+      data = Bun.file(data.stagedPath);
+    }
+  }
+
+  let bytesWritten = expectedBytes;
+  try {
+    if (data instanceof Blob) {
+      const source = Readable.fromWeb(data.stream() as unknown as Parameters<typeof Readable.fromWeb>[0]);
+      await pipeline(source, createWriteStream(filepath), { signal });
+    } else {
+      bytesWritten = await Bun.write(filepath, data);
+    }
+  } catch (err) {
+    await unlink(filepath).catch(() => {});
+    throw err;
+  }
 
   let actualBytes: number;
   try {
@@ -240,19 +273,11 @@ async function writeImageFile(filepath: string, data: Uint8Array): Promise<void>
   } catch (err) {
     throw new Error(`Image file was not created at ${filepath}`, { cause: err });
   }
+  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) return actualBytes;
 
-  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) return;
-
-  // The filename is a new UUID, so removing a partial result cannot affect an
-  // existing upload. Do this best-effort; either way the DB insert is skipped.
-  try {
-    unlinkSync(filepath);
-  } catch {
-    // Preserve the original write-validation error below.
-  }
-  throw new Error(
-    `Image file write was incomplete at ${filepath}: expected ${expectedBytes} bytes, wrote ${bytesWritten}, found ${actualBytes}`,
-  );
+  // The filename is a new UUID. Remove incomplete files before returning an error.
+  await unlink(filepath).catch(() => {});
+  throw new Error(`Image file write was incomplete at ${filepath}: expected ${expectedBytes} bytes, found ${actualBytes}`);
 }
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -357,7 +382,7 @@ async function deriveMediaMetadataAndThumbnails(
     height = metadata.height;
 
     const sizes = getThumbnailSettings(userId);
-    const encoding = getThumbnailEncodingSettings();
+    const encoding = await getThumbnailEncodingSettings(thumbnailSource);
     const [smOk, lgOk] = await Promise.all([
       generateThumbnail(
         thumbnailSource,
@@ -408,9 +433,11 @@ export function getThumbnailSettings(userId: string): ThumbnailSettings {
   return { smallSize: DEFAULT_SMALL_SIZE, largeSize: DEFAULT_LARGE_SIZE };
 }
 
-function getThumbnailEncodingSettings(): ThumbnailEncodingSettings {
+async function getThumbnailEncodingSettings(source: ThumbnailSource): Promise<ThumbnailEncodingSettings> {
   const settings = getSharpSettingsStatus().effectiveSettings;
-  const codec = settings.thumbnailCodec;
+  // AVIF's still-image path cannot represent the animation. Animated previews
+  // always use WebP, independently of the operator's still thumbnail codec.
+  const codec = await readImageAnimationType(source) ? "webp" : settings.thumbnailCodec;
   return {
     codec,
     quality: codec === "avif" ? settings.avifQuality : settings.webpQuality,
@@ -418,7 +445,7 @@ function getThumbnailEncodingSettings(): ThumbnailEncodingSettings {
 }
 
 function thumbSuffix(tier: ThumbTier, codec: ThumbnailCodec): string {
-  return `_thumb_${tier}_v2.${codec}`;
+  return `_thumb_${tier}_v${THUMBNAIL_VERSION}.${codec}`;
 }
 
 function legacyThumbSuffix(tier: ThumbTier): string {
@@ -426,7 +453,7 @@ function legacyThumbSuffix(tier: ThumbTier): string {
 }
 
 function thumbnailSuffixes(tier: ThumbTier): string[] {
-  return [thumbSuffix(tier, "webp"), thumbSuffix(tier, "avif"), legacyThumbSuffix(tier)];
+  return [thumbSuffix(tier, "webp"), thumbSuffix(tier, "avif"), `_thumb_${tier}_v2.webp`, `_thumb_${tier}_v2.avif`, legacyThumbSuffix(tier)];
 }
 
 function isThumbnailFilename(name: string): boolean {
@@ -474,7 +501,7 @@ async function ensureThumbnail(
 }
 
 export async function uploadImage(userId: string, file: File, options?: ImageOwnershipOptions): Promise<Image> {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const dir = getImagesDir();
 
   const originalMimeType = inferUploadMimeType(file);
@@ -658,7 +685,7 @@ export async function uploadImage(userId: string, file: File, options?: ImageOwn
 }
 
 export async function uploadOptimizedWebpImage(userId: string, file: File, options?: ImageOwnershipOptions): Promise<Image> {
-  const id = crypto.randomUUID();
+  const id = uuidv4();
   const filename = `${id}.webp`;
   const dir = getImagesDir();
   const filepath = join(dir, filename);
@@ -742,14 +769,16 @@ export async function saveImageFromDataUrl(
   const base64 = match[2];
   const ext = Object.entries(MIME_BY_EXT).find(([, mime]) => mime === mimeType)?.[0] ?? ".bin";
   const buffer = Buffer.from(base64, "base64");
-  const filename = originalFilename || `image-gen-${crypto.randomUUID()}${ext}`;
+  const filename = originalFilename || `image-gen-${uuidv4()}${ext}`;
   return uploadImageDeferred(userId, new File([buffer], filename, { type: mimeType }), options);
 }
 
 export interface UploadImagesItem {
-  data: Uint8Array;
+  /** A staged path is a private, validated file owned by the calling service. */
+  data: Uint8Array | Blob | { stagedPath: string; byteLength: number };
   filename: string;
   mime_type: string;
+  dimensions?: { width: number; height: number };
   owner_character_id?: string;
   owner_chat_id?: string;
   skip_thumbnail_processing?: boolean;
@@ -769,6 +798,7 @@ export async function uploadImages(
     concurrency?: number;
     /** Leave metadata/thumbnails to the existing lazy read path. */
     deferProcessing?: boolean;
+    signal?: AbortSignal;
   },
 ): Promise<UploadImagesResult[]> {
   if (items.length === 0) return [];
@@ -780,6 +810,7 @@ export async function uploadImages(
     id: string;
     filename: string;
     filepath: string;
+    byteSize: number;
     item: UploadImagesItem;
     isImage: boolean;
   };
@@ -788,15 +819,12 @@ export async function uploadImages(
 
   let next = 0;
   const worker = async (): Promise<void> => {
-    while (true) {
+    while (!options?.signal?.aborted) {
       const i = next++;
       if (i >= items.length) return;
       const item = items[i]!;
       try {
-        if (!(item.data instanceof Uint8Array) || item.data.byteLength === 0) {
-          throw new Error("Image data must be a non-empty Uint8Array");
-        }
-        const id = crypto.randomUUID();
+        const id = uuidv4();
         // Active content (HTML/XHTML) is stored inert: strip the executable
         // extension and demote the mime so no serving path can render it
         // inline. This is the single choke point for every image upload path
@@ -806,11 +834,12 @@ export async function uploadImages(
         const ext = isActiveContent ? ".bin" : (extname(item.filename || "") || ".bin");
         const filename = `${id}${ext}`;
         const filepath = join(dir, filename);
-        await writeImageFile(filepath, item.data);
+        const byteSize = await writeImageFile(filepath, item.data, options?.signal);
         prepared[i] = {
           id,
           filename,
           filepath,
+          byteSize,
           item: isActiveContent ? { ...item, mime_type: "application/octet-stream" } : item,
           isImage: !isActiveContent && (item.mime_type || "").startsWith("image/"),
         };
@@ -824,38 +853,45 @@ export async function uploadImages(
   await Promise.all(pool);
 
   const now = Math.floor(Date.now() / 1000);
-  const db = getDb();
-  const insertStmt = db.query(
-    `INSERT INTO images (
-       id, user_id, filename, original_filename, mime_type,
-       byte_size, width, height, has_thumbnail,
-       owner_extension_identifier, owner_character_id, owner_chat_id,
-       skip_thumbnail_processing,
-       created_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  );
-  db.transaction(() => {
-    for (let i = 0; i < prepared.length; i++) {
-      const p = prepared[i];
-      if (!p) continue;
-      insertStmt.run(
-        p.id,
-        userId,
-        p.filename,
-        p.item.filename || "",
-        p.item.mime_type || "",
-        p.item.data.byteLength,
-        null,
-        null,
-        0,
-        ownerExtensionIdentifier,
-        normalizeOwnershipValue(p.item.owner_character_id),
-        normalizeOwnershipValue(p.item.owner_chat_id),
-        p.item.skip_thumbnail_processing ? 1 : 0,
-        now,
-      );
-    }
-  })();
+  try {
+    options?.signal?.throwIfAborted();
+    const db = getDb();
+    const insertStmt = db.query(
+      `INSERT INTO images (
+         id, user_id, filename, original_filename, mime_type,
+         byte_size, width, height, has_thumbnail,
+         owner_extension_identifier, owner_character_id, owner_chat_id,
+         skip_thumbnail_processing,
+         created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    db.transaction(() => {
+      for (const p of prepared) {
+        if (!p) continue;
+        insertStmt.run(
+          p.id,
+          userId,
+          p.filename,
+          p.item.filename || "",
+          p.item.mime_type || "",
+          p.byteSize,
+          p.item.dimensions?.width ?? null,
+          p.item.dimensions?.height ?? null,
+          0,
+          ownerExtensionIdentifier,
+          normalizeOwnershipValue(p.item.owner_character_id),
+          normalizeOwnershipValue(p.item.owner_chat_id),
+          p.item.skip_thumbnail_processing ? 1 : 0,
+          now,
+        );
+      }
+    })();
+  } catch (error) {
+    await unlinkPaths(prepared.flatMap(p => p ? [p.filepath] : [])).catch(cleanupError => {
+      console.warn("[images] could not remove files after batch upload failed:", cleanupError);
+    });
+    throw error;
+  }
 
   const results: UploadImagesResult[] = new Array(items.length);
   for (let i = 0; i < items.length; i++) {
@@ -869,9 +905,9 @@ export async function uploadImages(
       filename: p.filename,
       original_filename: p.item.filename || "",
       mime_type: p.item.mime_type || "",
-      byte_size: p.item.data.byteLength,
-      width: null,
-      height: null,
+      byte_size: p.byteSize,
+      width: p.item.dimensions?.width ?? null,
+      height: p.item.dimensions?.height ?? null,
       has_thumbnail: false,
       skip_thumbnail_processing: !!p.item.skip_thumbnail_processing,
       url: buildImageUrl(p.id, "full"),
@@ -904,7 +940,7 @@ export async function uploadImageDeferred(
   const [result] = await uploadImages(
     userId,
     [{
-      data: new Uint8Array(await file.arrayBuffer()),
+      data: file,
       filename: file.name,
       mime_type: inferUploadMimeType(file),
       owner_character_id: options?.owner_character_id,
@@ -986,7 +1022,7 @@ async function processDeferredImage(
   }
   const dir = getImagesDir();
   const sizes = getThumbnailSettings(userId);
-  const encoding = getThumbnailEncodingSettings();
+  const encoding = await getThumbnailEncodingSettings(filepath);
   // Run tiers sequentially. The outer queue owns concurrency; fanning out here
   // multiplies native libvips pipelines during bursts of embedded-image imports.
   const smOk = await ensureThumbnail(
@@ -1072,7 +1108,7 @@ function scheduleRebuildThumbnailJob(
       }
 
       const sizes = getThumbnailSettings(userId);
-      const encoding = getThumbnailEncodingSettings();
+      const encoding = await getThumbnailEncodingSettings(originalPath);
       const smOk = await generateThumbnail(
         originalPath,
         join(dir, `${id}${thumbSuffix("sm", encoding.codec)}`),
@@ -1161,7 +1197,7 @@ async function scheduleRecoverRebuildBody(
     }
   }
   const sizes = getThumbnailSettings(userId);
-  const encoding = getThumbnailEncodingSettings();
+  const encoding = await getThumbnailEncodingSettings(originalPath);
   const smOk = await generateThumbnail(
     originalPath,
     join(dir, `${id}${thumbSuffix("sm", encoding.codec)}`),
@@ -1236,7 +1272,7 @@ export async function getImageFilePathPublic(id: string, tier?: ThumbTier): Prom
     if (row.skip_thumbnail_processing) {
       return existsSync(originalPath) ? originalPath : null;
     }
-    const encoding = getThumbnailEncodingSettings();
+    const encoding = await getThumbnailEncodingSettings(originalPath);
     const thumbPath = join(dir, `${id}${thumbSuffix(tier, encoding.codec)}`);
     if (existsSync(thumbPath)) return thumbPath;
     // Lazy generate if original exists
@@ -1302,7 +1338,7 @@ export async function getImageFilePath(
     if (image.skip_thumbnail_processing) {
       return existsSync(originalPath) ? originalPath : null;
     }
-    const encoding = getThumbnailEncodingSettings();
+    const encoding = await getThumbnailEncodingSettings(originalPath);
     const tieredPath = join(dir, `${image.id}${thumbSuffix(tier, encoding.codec)}`);
     if (existsSync(tieredPath)) return tieredPath;
 
@@ -1570,24 +1606,51 @@ export async function deleteImageAsync(userId: string, id: string): Promise<bool
 }
 
 export async function deleteImageIfUnreferencedAsync(userId: string, id: string): Promise<boolean> {
-  if (await isImageReferencedAsync(userId, id)) return false;
-  return deleteImageAsync(userId, id);
+  return (await deleteImagesBulk(userId, [id], { onlyUnreferenced: true })) > 0;
+}
+
+const pendingImageDeletes = new Map<string, number>();
+
+export function isImageDeletionPending(userId: string, imageId: string): boolean {
+  return pendingImageDeletes.has(`${userId}\0${imageId}`);
+}
+
+export async function withImageDeletionGuard<Result>(userId: string, ids: ReadonlySet<string>, run: () => Promise<Result>): Promise<Result> {
+  const keys = Array.from(ids, id => `${userId}\0${id}`);
+  for (const key of keys) pendingImageDeletes.set(key, (pendingImageDeletes.get(key) ?? 0) + 1);
+  try {
+    return await run();
+  } finally {
+    for (const key of keys) {
+      const remaining = pendingImageDeletes.get(key)! - 1;
+      if (remaining) pendingImageDeletes.set(key, remaining);
+      else pendingImageDeletes.delete(key);
+    }
+  }
 }
 
 export async function deleteImagesBulk(
   userId: string,
   ids: Iterable<string>,
-  options?: { emitEvents?: boolean },
+  options?: { emitEvents?: boolean; onlyUnreferenced?: boolean },
 ): Promise<number> {
-  const plan = await imageDeletePlanAsync(userId, ids);
-  if (plan.rowIds.length === 0) return 0;
-  await unlinkPaths(plan.paths);
-  const results = await executeDatabaseOperation<Array<Array<{ id: string }>>>({ kind: "transaction", statements: imageRowDeleteStatements(userId, plan.rowIds) });
-  const rows = results.flat();
-  if (options?.emitEvents !== false) {
-    for (const row of rows) eventBus.emit(EventType.IMAGE_DELETED, { id: row.id }, userId);
-  }
-  return rows.length;
+  const candidates = new Set([...ids].filter(id => typeof id === "string" && id.length > 0));
+  return withImageDeletionGuard(userId, candidates, async () => {
+    if (options?.onlyUnreferenced) {
+      const referenced = await findReferencedImageIdsAsync(userId, candidates);
+      for (const id of referenced) candidates.delete(id);
+    }
+    if (!candidates.size) return 0;
+    const plan = await imageDeletePlanAsync(userId, candidates);
+    if (plan.rowIds.length === 0) return 0;
+    await unlinkPaths(plan.paths);
+    const results = await executeDatabaseOperation<Array<Array<{ id: string }>>>({ kind: "transaction", statements: imageRowDeleteStatements(userId, plan.rowIds) });
+    const rows = results.flat();
+    if (options?.emitEvents !== false) {
+      for (const row of rows) eventBus.emit(EventType.IMAGE_DELETED, { id: row.id }, userId);
+    }
+    return rows.length;
+  });
 }
 
 function clearWallpaperAssignments(userId: string, imageId: string): void {

@@ -1,6 +1,7 @@
 import {
   assertValidSharedRpcEndpoint,
   normalizeOwnedSharedRpcEndpoint,
+  SHARED_RPC_ACCOUNT_REQUIRED,
 } from "./shared-rpc";
 
 type SharedRpcRequestHandler = (
@@ -17,36 +18,31 @@ type NormalizedSharedRpcEndpointPolicy = {
   requiredPermissions: readonly string[];
 };
 
-type SharedRpcEndpointRecord =
+/** Each worker host has a distinct identity in every account it serves. */
+export type SharedRpcParticipant = Readonly<{ userId: string; identifier: string }>;
+
+type SharedRpcEndpoint =
   | {
       mode: "sync";
-      ownerExtensionId: string;
-      endpoint: string;
       value: unknown;
-      policy: NormalizedSharedRpcEndpointPolicy | null;
     }
   | {
       mode: "request";
-      ownerExtensionId: string;
-      endpoint: string;
       handler: SharedRpcRequestHandler;
-      policy: NormalizedSharedRpcEndpointPolicy | null;
     };
 
-const sharedRpcEndpoints = new Map<string, SharedRpcEndpointRecord>();
-const sharedRpcByOwner = new Map<string, Set<string>>();
+type SharedRpcEndpointRecord = SharedRpcEndpoint & {
+  owner: SharedRpcParticipant;
+  policy: NormalizedSharedRpcEndpointPolicy | null;
+};
 
-function trackOwnerEndpoint(ownerExtensionId: string, endpoint: string): void {
-  let endpoints = sharedRpcByOwner.get(ownerExtensionId);
-  if (!endpoints) {
-    endpoints = new Set<string>();
-    sharedRpcByOwner.set(ownerExtensionId, endpoints);
+const endpointsByUser = new Map<string, Map<string, SharedRpcEndpointRecord>>();
+
+function requireAccount(participant: SharedRpcParticipant): string {
+  if (typeof participant.userId !== "string" || !participant.userId.trim()) {
+    throw new Error(SHARED_RPC_ACCOUNT_REQUIRED);
   }
-  endpoints.add(endpoint);
-}
-
-function normalizeOwnedEndpoint(ownerExtensionId: string, endpoint: string): string {
-  return normalizeOwnedSharedRpcEndpoint(ownerExtensionId, endpoint);
+  return participant.userId;
 }
 
 function normalizePolicy(policy?: SharedRpcEndpointPolicy): NormalizedSharedRpcEndpointPolicy | null {
@@ -57,123 +53,106 @@ function normalizePolicy(policy?: SharedRpcEndpointPolicy): NormalizedSharedRpcE
   };
 }
 
+function publishEndpoint(
+  owner: SharedRpcParticipant,
+  endpoint: string,
+  record: SharedRpcEndpoint,
+  policy?: SharedRpcEndpointPolicy
+): string {
+  const userId = requireAccount(owner);
+  const normalized = normalizeOwnedSharedRpcEndpoint(owner.identifier, endpoint);
+  let endpoints = endpointsByUser.get(userId);
+  if (!endpoints) {
+    endpoints = new Map();
+    endpointsByUser.set(userId, endpoints);
+  }
+  endpoints.set(normalized, { ...record, owner, policy: normalizePolicy(policy) });
+  return normalized;
+}
+
 export function syncSharedRpcEndpoint(
-  ownerExtensionId: string,
+  owner: SharedRpcParticipant,
   endpoint: string,
   value: unknown,
   policy?: SharedRpcEndpointPolicy
 ): string {
-  const normalized = normalizeOwnedEndpoint(ownerExtensionId, endpoint);
-  sharedRpcEndpoints.set(normalized, {
-    mode: "sync",
-    ownerExtensionId,
-    endpoint: normalized,
-    value,
-    policy: normalizePolicy(policy),
-  });
-  trackOwnerEndpoint(ownerExtensionId, normalized);
-  return normalized;
+  return publishEndpoint(owner, endpoint, { mode: "sync", value }, policy);
 }
 
 export function registerSharedRpcRequestEndpoint(
-  ownerExtensionId: string,
+  owner: SharedRpcParticipant,
   endpoint: string,
   handler: SharedRpcRequestHandler,
   policy?: SharedRpcEndpointPolicy
 ): string {
-  const normalized = normalizeOwnedEndpoint(ownerExtensionId, endpoint);
-  sharedRpcEndpoints.set(normalized, {
-    mode: "request",
-    ownerExtensionId,
-    endpoint: normalized,
-    handler,
-    policy: normalizePolicy(policy),
-  });
-  trackOwnerEndpoint(ownerExtensionId, normalized);
-  return normalized;
+  return publishEndpoint(owner, endpoint, { mode: "request", handler }, policy);
 }
 
-export function unregisterSharedRpcEndpoint(ownerExtensionId: string, endpoint: string): void {
-  const normalized = normalizeOwnedEndpoint(ownerExtensionId, endpoint);
-  const existing = sharedRpcEndpoints.get(normalized);
-  if (!existing || existing.ownerExtensionId !== ownerExtensionId) return;
-
-  sharedRpcEndpoints.delete(normalized);
-
-  const owned = sharedRpcByOwner.get(ownerExtensionId);
-  if (!owned) return;
-  owned.delete(normalized);
-  if (owned.size === 0) {
-    sharedRpcByOwner.delete(ownerExtensionId);
-  }
+export function unregisterSharedRpcEndpoint(owner: SharedRpcParticipant, endpoint: string): void {
+  const userId = requireAccount(owner);
+  const normalized = normalizeOwnedSharedRpcEndpoint(owner.identifier, endpoint);
+  const endpoints = endpointsByUser.get(userId);
+  if (endpoints?.get(normalized)?.owner !== owner) return;
+  endpoints.delete(normalized);
+  if (endpoints.size === 0) endpointsByUser.delete(userId);
 }
 
-export function unregisterSharedRpcEndpointsByOwner(ownerExtensionId: string): void {
-  const owned = sharedRpcByOwner.get(ownerExtensionId);
-  if (!owned) return;
-
-  for (const endpoint of owned) {
-    sharedRpcEndpoints.delete(endpoint);
+export function unregisterSharedRpcEndpointsByOwner(owner: SharedRpcParticipant): void {
+  const userId = requireAccount(owner);
+  const endpoints = endpointsByUser.get(userId);
+  if (!endpoints) return;
+  for (const [endpoint, record] of endpoints) {
+    if (record.owner === owner) endpoints.delete(endpoint);
   }
-
-  sharedRpcByOwner.delete(ownerExtensionId);
+  if (endpoints.size === 0) endpointsByUser.delete(userId);
 }
 
 export async function readSharedRpcEndpoint(
   endpoint: string,
-  requesterExtensionId: string,
-  getGrantedPermissions?: SharedRpcPermissionResolver
+  requester: SharedRpcParticipant,
+  getGrantedPermissions: SharedRpcPermissionResolver
 ): Promise<unknown> {
+  const userId = requireAccount(requester);
   const normalized = assertValidSharedRpcEndpoint(endpoint);
-  const record = sharedRpcEndpoints.get(normalized);
+  const record = endpointsByUser.get(userId)?.get(normalized);
 
   if (!record) {
     throw new Error(`Shared RPC endpoint "${normalized}" is not registered`);
   }
 
-  if (getGrantedPermissions) {
-    assertRequesterCanReadEndpoint(
-      normalized,
-      requesterExtensionId,
-      record.ownerExtensionId,
-      record.policy,
-      getGrantedPermissions,
-    );
-  }
+  const requesterExtensionId = requester.identifier;
+  const effectivePermissions = resolveEffectiveHandlerPermissions(
+    normalized,
+    requesterExtensionId,
+    record.owner.identifier,
+    record.policy,
+    getGrantedPermissions,
+  );
 
   if (record.mode === "sync") {
     return record.value;
   }
 
-  const effectivePermissions = getGrantedPermissions
-    ? resolveEffectiveHandlerPermissions(
-        requesterExtensionId,
-        record.ownerExtensionId,
-        record.policy,
-        getGrantedPermissions,
-      )
-    : [];
-
   return await record.handler(requesterExtensionId, effectivePermissions);
 }
 
-function assertRequesterCanReadEndpoint(
+function resolveEffectiveHandlerPermissions(
   endpoint: string,
   requesterExtensionId: string,
   ownerExtensionId: string,
   policy: NormalizedSharedRpcEndpointPolicy | null,
   getGrantedPermissions: SharedRpcPermissionResolver
-): void {
+): readonly string[] {
   const ownerPermissions = new Set(getGrantedPermissions(ownerExtensionId));
   const requiredPermissions = policy?.requiredPermissions ?? [...ownerPermissions].sort();
-  if (requiredPermissions.length === 0) return;
+  if (requiredPermissions.length === 0) return requiredPermissions;
 
   const requesterPermissions = new Set(getGrantedPermissions(requesterExtensionId));
   const missingFromRequester = requiredPermissions.filter((permission) => !requesterPermissions.has(permission));
   const missingFromOwner = policy
     ? requiredPermissions.filter((permission) => !ownerPermissions.has(permission))
     : [];
-  if (missingFromRequester.length === 0 && missingFromOwner.length === 0) return;
+  if (missingFromRequester.length === 0 && missingFromOwner.length === 0) return requiredPermissions;
 
   if (missingFromOwner.length > 0) {
     throw new Error(
@@ -188,19 +167,6 @@ function assertRequesterCanReadEndpoint(
   );
 }
 
-function resolveEffectiveHandlerPermissions(
-  requesterExtensionId: string,
-  ownerExtensionId: string,
-  policy: NormalizedSharedRpcEndpointPolicy | null,
-  getGrantedPermissions: SharedRpcPermissionResolver
-): readonly string[] {
-  if (policy) return policy.requiredPermissions;
-
-  const requesterPermissions = new Set(getGrantedPermissions(requesterExtensionId));
-  return getGrantedPermissions(ownerExtensionId).filter((permission) => requesterPermissions.has(permission)).sort();
-}
-
 export function resetSharedRpcPoolForTests(): void {
-  sharedRpcEndpoints.clear();
-  sharedRpcByOwner.clear();
+  endpointsByUser.clear();
 }

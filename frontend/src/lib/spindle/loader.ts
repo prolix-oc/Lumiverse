@@ -1,9 +1,15 @@
+import { connectionOrganizationApi } from '@/api/connection-organization'
+import { CONNECTION_ORGANIZATION_CAPABILITIES } from '../../../../src/shared/connection-organization'
 import { activeTab } from '@/lib/active-tab'
+import { onUserLoggedOut } from './auth-events'
+import { registerFrontendExtensionReset } from './lazy-loader'
+import { readAccountEpoch } from '@/lib/shared-read'
 import { CLIENT_HOST_CAPABILITIES, createFrontendClientAPI, type SpindleClientAPI } from './client-api'
 import { downloadExtensionFile } from './file-downloads'
 import type {
   SpindleManifest,
   SpindleFrontendContext,
+  SpindleFrontendAssetsAPI,
   SpindleFrontendModule,
   SpindleHostLocale,
   PermissionRequestOptions,
@@ -12,7 +18,12 @@ import type {
   SpindleFloatWidgetHandle,
   SpindleDockPanelHandle,
 } from 'lumiverse-spindle-types'
-import { SPINDLE_HOST_CAPABILITIES, SPINDLE_STT_HOST_CAPABILITIES, SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES } from 'lumiverse-spindle-types'
+import {
+  SPINDLE_FRONTEND_ASSETS_HOST_CAPABILITIES,
+  SPINDLE_HOST_CAPABILITIES,
+  SPINDLE_STT_HOST_CAPABILITIES,
+  SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
+} from 'lumiverse-spindle-types'
 import { frontendSessionId } from '@/lib/frontend-session'
 import type { MacroCatalogResponse } from '@/api/macros'
 import type {
@@ -24,6 +35,8 @@ import type {
   Message,
   PaginatedResult,
   RecentChat,
+  SttConnectionProfile,
+  TtsConnectionProfile,
   UpdateConnectionProfileInput,
   WorldBook,
   WorldBookEntry,
@@ -32,8 +45,11 @@ import type { SpindleCharacterEditorUI } from './character-editor-types'
 import type { SpindleConnectionEditorUI } from './connection-editor-types'
 import type { SpindlePresetEditorUI } from './preset-editor-types'
 import { isKnownMountPoint, type WidenedMountPoint } from './mount-points'
+import { clearExtensionMountPoints, recordExtensionMountPoint } from './extension-mount-points'
+export { hasExtensionMountPoint, subscribeExtensionMountPoints, getExtensionMountPointsVersion } from './extension-mount-points'
 import { createDOMHelper } from './dom-helper'
-import { registerTagInterceptor, unregisterTagInterceptorsByExtension } from './message-interceptors'
+import { refreshSandboxCorsPermission, SANDBOX_CORS_PERMISSION_DENIED, type SandboxCorsProxy } from './sandbox-frame'
+import { registerTagInterceptor, unregisterTagInterceptorsByExtension, type DisplayTagInterceptorOptions } from './message-interceptors'
 import { registerDisplayResolver, unregisterDisplayResolver, revokeInlineCardWrappingOptOut } from './display-resolver-registry'
 import { invalidateDisplayRegexCacheForVars, invalidateDisplayRegexCache } from '@/hooks/useDisplayRegex'
 import { removeMessageWidgetsByExtension, upsertMessageWidget, removeMessageWidget } from './message-widgets'
@@ -80,6 +96,7 @@ import {
   destroyComponentsForExtensionPermission,
 } from './components-helper'
 import { generateUUID } from '@/lib/uuid'
+import { createFrontendUUIDAPI, SPINDLE_FRONTEND_UUID_HOST_CAPABILITIES, type SpindleFrontendUUIDAPI } from './uuid-api'
 import { installSpindleNavigationGuards } from './navigation-guards'
 import { DRAWER_TABS, ensureRegistryRoot } from '@/lib/drawer-tab-registry'
 import { resolveCouncilTabId } from '@/lib/council-navigation'
@@ -90,10 +107,14 @@ import {
   type FrontendUIEventsHelper,
 } from './ui-events-helper'
 import { wsClient } from '@/ws/client'
+import { EventType } from '@/ws/events'
 import { spindleApi } from '@/api/spindle'
 import { charactersApi } from '@/api/characters'
 import * as chatsApiModule from '@/api/chats'
 import * as connectionsApiModule from '@/api/connections'
+import * as embeddingsApiModule from '@/api/embeddings'
+import * as ttsConnectionsApiModule from '@/api/tts-connections'
+import * as sttConnectionsApiModule from '@/api/stt-connections'
 import * as worldBooksApiModule from '@/api/world-books'
 import * as tokenizersApiModule from '@/api/tokenizers'
 import { settingsApi } from '@/api/settings'
@@ -131,7 +152,8 @@ import { createNativeThemeAuthoringAPI } from './theme-authoring-native'
 import { legacyCtxPermission } from './legacy-ctx-members'
 import type { SpindleSettingsTabHandle, SpindleSettingsTabOptions } from './settings-tab-bridge'
 import type { DesktopFloatingWidgetTarget } from '@/lib/desktop-floating-widget'
-import { selectFrontendBundle } from './frontend-bundle-selection'
+import { selectFrontendBundle, type WidgetFrontendManifest } from './frontend-bundle-selection'
+import { createFrontendAssetsAPI, getFrontendAssetModuleUrl, getFrontendAssetVersion } from './frontend-assets'
 import { resolveCurrentSpindleModalGeometry } from './modal-geometry'
 
 export { createFrontendExtensionContext } from './frontend-context'
@@ -142,6 +164,7 @@ import {
   type SpindleSettingsAPI,
 } from './settings-bridge'
 import { createFrontendDomainApi } from './frontend-domain-api'
+import { SPINDLE_CONNECTION_KINDS_HOST_CAPABILITIES } from 'lumiverse-spindle-types'
 import { createStateSelectors, type StateSelectors } from './state-selectors'
 import {
   canonicalFrontendAuthorityResolver,
@@ -173,7 +196,11 @@ import {
 } from './dom-decorator-service'
 import { registerHostIntentHandler, type HostIntentHandler, type JsonValue } from './host-intent-registry'
 import { createNativeSTTAPI } from './stt-native'
+import { createNativeTTSAPI } from './tts-native'
+import { SPINDLE_TTS_HOST_CAPABILITIES } from 'lumiverse-spindle-types'
 import { createNativeSystemAudioAPI } from './system-audio-native'
+import { SPINDLE_COMPOSER_HOST_CAPABILITIES } from 'lumiverse-spindle-types'
+import { createFrontendComposerAPI } from './composer-api'
 
 declare const __APP_VERSION__: string
 
@@ -335,10 +362,13 @@ type FrontendExtensionHost = {
   surfaces: HostSurfaceAPI
 }
 
-type FrontendExtensionContextBase = Omit<SpindleFrontendContext, 'ui' | 'messages' | 'dom'> & {
+type FrontendExtensionContextBase = Omit<SpindleFrontendContext, 'ui' | 'messages' | 'dom' | 'components' | 'assets'> & {
+  components: ReturnType<typeof createComponentsHelper>
   readonly frontendSessionId: string
   host: FrontendExtensionHost
   readonly client: SpindleClientAPI
+  readonly uuid: SpindleFrontendUUIDAPI
+  readonly assets: SpindleFrontendAssetsAPI
   theme: SpindleThemeAuthoringAPI
   dom: FrontendExtensionDOM
   ready(): void
@@ -350,6 +380,7 @@ type FrontendExtensionContextBase = Omit<SpindleFrontendContext, 'ui' | 'message
     register(kind: string, handler: FrontendProcessHandler): () => void
   }
   messages: SpindleFrontendContext['messages'] & {
+    registerTagInterceptor(options: DisplayTagInterceptorOptions, handler: Parameters<SpindleFrontendContext['messages']['registerTagInterceptor']>[1]): () => void
     renderWidget(
       options: { messageId: string; widgetId: string; html: string; minHeight?: number; maxHeight?: number },
       handler?: (payload: unknown) => void,
@@ -424,42 +455,13 @@ const MAX_PENDING_STARTUP_ITEMS = 100
 const FRONTEND_READY_TIMEOUT_MS = 10_000
 const FRONTEND_BUNDLE_TIMEOUT_MS = 15_000
 const FRONTEND_MODULE_IMPORT_TIMEOUT_MS = 10_000
-const extensionMountPoints = new Map<string, Set<WidenedMountPoint>>()
-const extensionMountPointListeners = new Set<() => void>()
-let extensionMountPointsVersion = 0
 const warnedUnknownMountPoints = new Set<WidenedMountPoint>()
-
-function notifyExtensionMountPointListeners(): void {
-  extensionMountPointsVersion += 1
-  for (const listener of extensionMountPointListeners) {
-    try {
-      listener()
-    } catch (err) {
-      console.error('[Spindle] Extension mount-point listener error:', err)
-    }
-  }
-}
-
-function recordExtensionMountPoint(extensionId: string, point: WidenedMountPoint): void {
-  const existing = extensionMountPoints.get(extensionId)
-  if (existing?.has(point)) return
-
-  const next = existing ? new Set(existing) : new Set<WidenedMountPoint>()
-  next.add(point)
-  extensionMountPoints.set(extensionId, next)
-  notifyExtensionMountPointListeners()
-}
 
 function warnUnknownMountPoint(point: WidenedMountPoint): void {
   if (!import.meta.env.DEV || isKnownMountPoint(point) || warnedUnknownMountPoints.has(point)) return
 
   warnedUnknownMountPoints.add(point)
   console.warn(`[Spindle] Mount point "${point}" is not in the host mount-point catalog`)
-}
-
-function clearExtensionMountPoints(extensionId: string): void {
-  if (!extensionMountPoints.delete(extensionId)) return
-  notifyExtensionMountPointListeners()
 }
 
 function deliverBackendMessage(loaded: LoadedExtension, payload: unknown): void {
@@ -610,14 +612,14 @@ function frontendLoadTimeout(identifier: string, phase: string, timeoutMs: numbe
   )
 }
 
-async function importFrontendModule(
-  blobUrl: string,
+async function importFrontendModule<T = DesktopWidgetFrontendModule>(
+  moduleUrl: string,
   identifier: string,
-): Promise<DesktopWidgetFrontendModule> {
-  let timer: ReturnType<typeof setTimeout> | null = null
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
-      import(/* @vite-ignore */ blobUrl) as Promise<DesktopWidgetFrontendModule>,
+      import(/* @vite-ignore */ moduleUrl) as Promise<T>,
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
           reject(frontendLoadTimeout(identifier, 'module evaluation', FRONTEND_MODULE_IMPORT_TIMEOUT_MS))
@@ -625,7 +627,7 @@ async function importFrontendModule(
       }),
     ])
   } finally {
-    if (timer) clearTimeout(timer)
+    clearTimeout(timer)
   }
 }
 
@@ -637,6 +639,7 @@ async function doLoadFrontendExtension(
   options: FrontendLoadOptions = {},
 ): Promise<void> {
   activeTab.assertActive()
+  const accountEpoch = readAccountEpoch()
   let loaded!: LoadedExtension
   let cleanupLoadedExtension: ((reportTeardownError?: boolean) => void) | undefined
   let identityRegistered = false
@@ -650,12 +653,14 @@ async function doLoadFrontendExtension(
   if (existing) {
     await unloadFrontendExtension(extensionId)
   }
+  if (accountEpoch !== readAccountEpoch()) return
 
   const generation = (loadGeneration.get(extensionId) || 0) + 1
   bootstrappingGenerations.set(extensionId, generation)
   loadGeneration.set(extensionId, generation)
   let frontendLifecycleActive = true
-  const currentGeneration = () => !activeTab.signal.aborted && loadGeneration.get(extensionId) === generation
+  const currentGeneration = () => !activeTab.signal.aborted
+    && accountEpoch === readAccountEpoch() && loadGeneration.get(extensionId) === generation
   const assertFrontendActive = () => {
     activeTab.assertActive()
     if (
@@ -685,6 +690,11 @@ async function doLoadFrontendExtension(
   }
   const bundleSelection = selectFrontendBundle(manifest, !!options.desktopWidgetTarget)
   const bundleUrl = getFrontendBundleUrl(extensionId, manifest, options)
+  const assetEntryUrl = getFrontendAssetModuleUrl(
+    extensionId,
+    bundleSelection.assetEntry,
+    bundleSelection.assetVersion,
+  )
   const decoratorService = getDomDecoratorService({ extensionId, generation })
   const unloadDomDecorators = () => {
     decoratorService.unloadGeneration(extensionId, generation)
@@ -705,8 +715,11 @@ async function doLoadFrontendExtension(
   }
   let stateSelectors: StateSelectors | undefined
   let speech: ReturnType<typeof createNativeSTTAPI> | undefined
+  let textToSpeech: ReturnType<typeof createNativeTTSAPI> | undefined
   let systemAudio: ReturnType<typeof createNativeSystemAudioAPI> | undefined
   let cachedGrantedPermissions: string[] = []
+  const pendingCorsProxyCancellers = new Set<(error?: Error) => void>()
+  const hasCorsPermission = () => cachedGrantedPermissions.includes('cors_proxy')
   const settingsBridge = createSettingsBridge({
     manifestIdentifier: manifest.identifier,
     coreSettingKeys: CORE_SETTING_KEYS,
@@ -830,6 +843,13 @@ async function doLoadFrontendExtension(
   }
   const destroyRevokedResources = (previous: readonly string[], next: readonly string[]) => {
     const revokedPermissions = previous.filter((permission) => !next.includes(permission))
+    if (previous.includes('cors_proxy') !== next.includes('cors_proxy')) {
+      if (!hasCorsPermission()) {
+        const error = new Error(SANDBOX_CORS_PERMISSION_DENIED)
+        for (const cancel of [...pendingCorsProxyCancellers]) cancel(error)
+      }
+      refreshSandboxCorsPermission(extensionId)
+    }
     if (revokedPermissions.length > 0) {
       clearCssComponentsForExtension(extensionId, generation)
       clearComponentOverridesForOwner(extensionId, generation)
@@ -837,6 +857,7 @@ async function doLoadFrontendExtension(
     stateSelectors?.revokePermissions(revokedPermissions)
     if (revokedPermissions.includes('media')) speech?.revoke()
     if (revokedPermissions.includes('system_audio')) systemAudio?.revoke()
+    if (revokedPermissions.includes('media')) textToSpeech?.revoke()
     if (revokedPermissions.includes('app_manipulation')) revokeInlineCardWrappingOptOut(manifest.identifier)
     if (previous.includes('world_books') && !next.includes('world_books')) {
       destroyComponentsForExtensionPermission(extensionId, 'world_books', generation)
@@ -888,6 +909,10 @@ async function doLoadFrontendExtension(
       // no-op
     }
     scopedPresetAccess.dispose()
+    if (identityRegistered) {
+      forgetExtensionIdentity(extensionId)
+      identityRegistered = false
+    }
   }
   pendingPermissionBootstraps.set(extensionId, cleanupPermissionBootstrap)
   const unsubPermissionSync = wsClient.on('SPINDLE_PERMISSION_CHANGED', (payload: unknown) => {
@@ -913,50 +938,61 @@ async function doLoadFrontendExtension(
   eventUnsubs.push(unsubPermissionSync)
 
   try {
-    const bundleAbort = new AbortController()
-    const bundleTimeout = setTimeout(() => {
-      bundleAbort.abort(
-        frontendLoadTimeout(manifest.identifier, 'bundle retrieval', FRONTEND_BUNDLE_TIMEOUT_MS),
-      )
-    }, FRONTEND_BUNDLE_TIMEOUT_MS)
-    const responsePromise = fetch(bundleUrl, { signal: bundleAbort.signal })
     const permissionReadVersion = permissionEventVersion
     const permissionsPromise = spindleApi.getPermissions(extensionId)
       .then((permRes) => permRes.granted)
       .catch(() => [] as string[])
     installSpindleNavigationGuards()
 
-    let blob: Blob
-    try {
-      const response = await responsePromise
-      if (!response.ok) {
-        cleanupPermissionBootstrap()
-        return // No frontend bundle
-      }
-      blob = await response.blob()
-    } catch (error) {
-      if (bundleAbort.signal.aborted) {
-        throw frontendLoadTimeout(
-          manifest.identifier,
-          'bundle retrieval',
-          FRONTEND_BUNDLE_TIMEOUT_MS,
-        )
-      }
-      throw error
-    } finally {
-      clearTimeout(bundleTimeout)
-    }
-    const blobUrl = URL.createObjectURL(blob)
     let mod!: DesktopWidgetFrontendModule
-    try {
+    if (assetEntryUrl) {
+      // Asset-served entry modules keep relative chunk imports on the same
+      // authenticated route instead of resolving against a blob: URL.
       if (currentGeneration()) {
         await yieldToBrowser({ when: 'paint' })
         if (currentGeneration()) {
-          mod = await importFrontendModule(blobUrl, manifest.identifier)
+          mod = await importFrontendModule(assetEntryUrl, manifest.identifier)
         }
       }
-    } finally {
-      URL.revokeObjectURL(blobUrl)
+    } else {
+      const bundleAbort = new AbortController()
+      const bundleTimeout = setTimeout(() => {
+        bundleAbort.abort(
+          frontendLoadTimeout(manifest.identifier, 'bundle retrieval', FRONTEND_BUNDLE_TIMEOUT_MS),
+        )
+      }, FRONTEND_BUNDLE_TIMEOUT_MS)
+      const responsePromise = fetch(bundleUrl, { signal: bundleAbort.signal })
+      let blob: Blob
+      try {
+        const response = await responsePromise
+        if (!response.ok) {
+          cleanupPermissionBootstrap()
+          return // No frontend bundle
+        }
+        blob = await response.blob()
+      } catch (error) {
+        if (bundleAbort.signal.aborted) {
+          throw frontendLoadTimeout(
+            manifest.identifier,
+            'bundle retrieval',
+            FRONTEND_BUNDLE_TIMEOUT_MS,
+          )
+        }
+        throw error
+      } finally {
+        clearTimeout(bundleTimeout)
+      }
+      const blobUrl = URL.createObjectURL(blob)
+      try {
+        if (currentGeneration()) {
+          await yieldToBrowser({ when: 'paint' })
+          if (currentGeneration()) {
+            mod = await importFrontendModule(blobUrl, manifest.identifier)
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(blobUrl)
+      }
     }
     if (!currentGeneration()) {
       cleanupPermissionBootstrap()
@@ -981,9 +1017,15 @@ async function doLoadFrontendExtension(
     }
 
     const backendHandlers = new Set<(payload: unknown) => void>()
+    const pendingStartupBackendMessages: Array<{ type: string; extensionId: string; payload: unknown }> = []
+    let stopWaitingForBackend: (() => void) | undefined
+    const clearStartupBackendMessages = () => {
+      pendingStartupBackendMessages.length = 0
+      stopWaitingForBackend?.()
+      stopWaitingForBackend = undefined
+    }
     const macroCatalogHandlers = new Map<string, (payload: unknown) => void>()
     const pendingMacroCatalogCancellers = new Set<() => void>()
-    const pendingCorsProxyCancellers = new Set<() => void>()
     const processHandlers = new Map<string, FrontendProcessHandler>()
     const activeProcesses = new Map<string, ActiveFrontendProcess>()
     const mountRoots = new Map<WidenedMountPoint, Element>()
@@ -1060,8 +1102,9 @@ async function doLoadFrontendExtension(
       return promise
     }
 
-    const corsProxy = (url: string, options?: any): Promise<any> => {
+    const requestCors: SandboxCorsProxy['request'] = async (url, options) => {
       assertFrontendActive()
+      if (!hasCorsPermission()) throw new Error(SANDBOX_CORS_PERMISSION_DENIED)
       return new Promise((resolve, reject) => {
         const requestId = generateUUID()
         let settled = false
@@ -1070,11 +1113,11 @@ async function doLoadFrontendExtension(
           backendHandlers.delete(handler)
           pendingCorsProxyCancellers.delete(cancel)
         }
-        const cancel = () => {
+        const cancel = (error = new Error('SPINDLE_FRONTEND_INACTIVE: extension frontend generation is no longer active')) => {
           if (settled) return
           settled = true
           finish()
-          reject(new Error('SPINDLE_FRONTEND_INACTIVE: extension frontend generation is no longer active'))
+          reject(error)
         }
         const timeout = setTimeout(() => {
           if (settled) return
@@ -1100,19 +1143,25 @@ async function doLoadFrontendExtension(
           settled = true
           finish()
 
-          if (p.error) {
+          if (!hasCorsPermission()) {
+            reject(new Error(SANDBOX_CORS_PERMISSION_DENIED))
+          } else if (p.error) {
             reject(new Error(p.error))
           } else {
             const result = p.result
             if (result?.encoding === 'base64' && typeof result.body === 'string') {
-              const binaryString = atob(result.body)
-              const bytes = new Uint8Array(binaryString.length)
-              for (let i = 0; i < binaryString.length; i++) {
-                bytes[i] = binaryString.charCodeAt(i)
+              try {
+                const binaryString = atob(result.body)
+                const bytes = new Uint8Array(binaryString.length)
+                for (let i = 0; i < binaryString.length; i++) {
+                  bytes[i] = binaryString.charCodeAt(i)
+                }
+                resolve({ ...result, body: bytes })
+              } catch (error) {
+                reject(error)
               }
-              resolve({ ...result, body: bytes })
             } else {
-              resolve(result)
+              reject(new Error('CORS proxy did not return a binary body'))
             }
           }
         }
@@ -1139,6 +1188,7 @@ async function doLoadFrontendExtension(
         }
       })
     }
+    const corsProxy: SandboxCorsProxy = { isGranted: hasCorsPermission, request: requestCors }
 
     registerExtensionIdentity(extensionId, manifest.identifier)
     identityRegistered = true
@@ -1248,6 +1298,17 @@ async function doLoadFrontendExtension(
         ?? (async (_id: string): Promise<ConnectionModelsResult> => ({ models: [], provider: '' })),
       update: connectionsApiModule.connectionsApi?.update
         ?? (async (_id: string, _input: UpdateConnectionProfileInput): Promise<ConnectionProfile> => ({ } as ConnectionProfile)),
+      embeddingConfig: embeddingsApiModule.embeddingsApi?.getConfig
+        ?? (async () => ({ connectionProfiles: [], primaryProfileId: null })),
+      async speechProfiles(kind: 'tts' | 'stt') {
+        const api = kind === 'tts' ? ttsConnectionsApiModule.ttsConnectionsApi : sttConnectionsApiModule.sttConnectionsApi
+        const profiles: Array<TtsConnectionProfile | SttConnectionProfile> = []
+        while (true) {
+          const page = await api.list({ limit: 100, offset: profiles.length })
+          profiles.push(...page.data)
+          if (!page.data.length || profiles.length >= page.total) return profiles
+        }
+      },
     }
     const runtimeWorldBooksApi = {
       list: worldBooksApiModule.worldBooksApi?.list
@@ -1291,6 +1352,11 @@ async function doLoadFrontendExtension(
       requirePermission: assertCanonicalPermission,
       onTeardown,
     })
+    textToSpeech = createNativeTTSAPI({
+      assertActive: assertFrontendActive,
+      requirePermission: assertCanonicalPermission,
+      onTeardown,
+    })
     systemAudio = createNativeSystemAudioAPI({
       assertActive: assertFrontendActive,
       requirePermission: assertCanonicalPermission,
@@ -1309,8 +1375,11 @@ async function doLoadFrontendExtension(
       },
       onTeardown,
       connections: {
+        organization: connectionOrganizationApi,
         models: runtimeConnectionsApi.models,
         update: runtimeConnectionsApi.update,
+        embeddingConfig: runtimeConnectionsApi.embeddingConfig,
+        speechProfiles: runtimeConnectionsApi.speechProfiles,
       },
       chats: {
         listForCharacter: runtimeChatsApi.listCharacterChats,
@@ -1339,19 +1408,12 @@ async function doLoadFrontendExtension(
     const pendingConfirmCleanups = new Set<() => void>()
 
     let mountSyncActive = true
-    let mountRetryTimer: ReturnType<typeof setTimeout> | null = null
     const registeredDecoratorAnchors = new Set<Element>()
     const attachMountRoots = () => {
       if (!mountSyncActive) return
-      if (document.body.hasAttribute('data-chat-chrome-entering')) {
-        if (mountRetryTimer === null) {
-          mountRetryTimer = setTimeout(() => {
-            mountRetryTimer = null
-            attachMountRoots()
-          }, 50)
-        }
-        return
-      }
+      // Prepare roots and decorator anchors during the hidden chat load.
+      // Waiting for the entrance flag to clear would move their mount/layout
+      // work into the composer and message-list animation itself.
       for (const [point, root] of mountRoots) {
         const selector = `[data-spindle-mount="${point}"]`
         const target = document.querySelector(selector)
@@ -1394,10 +1456,6 @@ async function doLoadFrontendExtension(
 
     const cleanupMountInfra = () => {
       mountSyncActive = false
-      if (mountRetryTimer !== null) {
-        clearTimeout(mountRetryTimer)
-        mountRetryTimer = null
-      }
       mountObserver.disconnect()
       unloadDomDecorators()
       registeredDecoratorAnchors.clear()
@@ -1421,9 +1479,17 @@ async function doLoadFrontendExtension(
     const host = Object.freeze({
       descriptorVersion: 1 as const,
       lumiverseVersion: LUMIVERSE_VERSION,
-      capabilities: Object.freeze({ ...SPINDLE_HOST_CAPABILITIES, ...THEME_AUTHORING_HOST_CAPABILITIES, ...SPINDLE_STT_HOST_CAPABILITIES, ...SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
+      capabilities: Object.freeze({ ...SPINDLE_HOST_CAPABILITIES, ...SPINDLE_FRONTEND_ASSETS_HOST_CAPABILITIES, ...THEME_AUTHORING_HOST_CAPABILITIES, ...SPINDLE_STT_HOST_CAPABILITIES, ...SPINDLE_SYSTEM_AUDIO_HOST_CAPABILITIES,
+        'desktop-keybindings-editor-v1': 1,
+        'shared-select-pagination-v1': 1,
+        "message-preset-context-v1": 1,
+        ...SPINDLE_CONNECTION_KINDS_HOST_CAPABILITIES, ...CONNECTION_ORGANIZATION_CAPABILITIES,
         ...CLIENT_HOST_CAPABILITIES,
+        ...SPINDLE_FRONTEND_UUID_HOST_CAPABILITIES,
+        ...SPINDLE_TTS_HOST_CAPABILITIES,
         'frontend-session-origin-v1': 1,
+        'message-tag-display-slot-v1': 1,
+        ...SPINDLE_COMPOSER_HOST_CAPABILITIES,
       }),
       extensionInstallationId: extensionId,
       surfaces: createHostSurfaceAPI({
@@ -1465,6 +1531,13 @@ async function doLoadFrontendExtension(
     const baseContext: FrontendExtensionContextBase = {
       host,
       client: createFrontendClientAPI(assertFrontendActive),
+      uuid: createFrontendUUIDAPI(assertFrontendActive),
+      assets: createFrontendAssetsAPI({
+        extensionId,
+        cacheKey: getFrontendAssetVersion(manifest as WidgetFrontendManifest),
+        assertActive: assertFrontendActive,
+        importModule: (url) => importFrontendModule<unknown>(url, manifest.identifier),
+      }),
       theme: createNativeThemeAuthoringAPI(
         assertFrontendActive,
         (member) => assertCanonicalPermission('app_manipulation', member),
@@ -1491,7 +1564,7 @@ async function doLoadFrontendExtension(
         }
       },
       events: {
-        on(event: string, handler: (payload: unknown) => void): () => void {
+        on(event: string, handler: (payload: any) => void): () => void {
           assertFrontendActive()
           let active = true
           const windowEventName = `spindle:${event}`
@@ -1499,7 +1572,11 @@ async function doLoadFrontendExtension(
             if (!active) return
             handler((eventObject as CustomEvent).detail)
           }
-          const wsUnsubscribe = wsClient.on(event, handler)
+          // Logout cleanup concerns this document's account transition. A
+          // server notification may refer to another session of the same user.
+          const wsUnsubscribe = event === 'USER_LOGGED_OUT'
+            ? onUserLoggedOut(handler)
+            : wsClient.on(event, handler)
           window.addEventListener(windowEventName, windowHandler)
           const unsubscribe = () => {
             if (!active) return
@@ -1760,12 +1837,17 @@ async function doLoadFrontendExtension(
           const backdrop = document.createElement('div')
           Object.assign(backdrop.style, {
             position: 'fixed', inset: '0', zIndex: '10003',
+            width: 'var(--app-scaled-viewport-width)', height: 'var(--app-scaled-viewport-height)',
             background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)',
             display: 'flex', alignItems: 'center', justifyContent: 'center',
           })
 
           const container = document.createElement('div')
           const geometry = resolveCurrentSpindleModalGeometry(options)
+          const syncGeometry = () => {
+            const current = resolveCurrentSpindleModalGeometry(options)
+            Object.assign(container.style, { width: `${current.width}px`, maxHeight: `${current.maxHeight}px` })
+          }
           Object.assign(container.style, {
             width: `${geometry.width}px`, maxHeight: `${geometry.maxHeight}px`,
             background: 'var(--lumiverse-bg)', borderRadius: '12px',
@@ -1809,6 +1891,10 @@ async function doLoadFrontendExtension(
           }
 
           document.body.appendChild(backdrop)
+          const geometryObserver = new MutationObserver(syncGeometry)
+          geometryObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+          window.addEventListener('resize', syncGeometry)
+          window.visualViewport?.addEventListener('resize', syncGeometry)
 
           const handle = {
             root,
@@ -1820,6 +1906,9 @@ async function doLoadFrontendExtension(
               unregisterRoot()
               destroyComponentsForTarget(root)
               backdrop.remove()
+              geometryObserver.disconnect()
+              window.removeEventListener('resize', syncGeometry)
+              window.visualViewport?.removeEventListener('resize', syncGeometry)
               modalDisposers.delete(handle.dismiss)
               for (const h of dismissHandlers) { try { h() } catch {} }
               dismissHandlers.clear()
@@ -2041,12 +2130,35 @@ async function doLoadFrontendExtension(
       frontendSessionId,
       sendToBackend(payload: unknown): void {
         assertFrontendActive()
-        // Send via WebSocket to the backend worker
-        wsClient.send({
-          type: 'SPINDLE_BACKEND_MSG',
-          extensionId,
-          payload,
-        })
+        const message = { type: 'SPINDLE_BACKEND_MSG', extensionId, payload }
+        if (loaded.setupComplete || wsClient.connected) {
+          wsClient.send(message)
+          return
+        }
+
+        // Setup can outlive the socket that triggered frontend hydration.
+        // Keep calls that never reached a socket until the next open.
+        if (pendingStartupBackendMessages.length >= MAX_PENDING_STARTUP_ITEMS) {
+          throw new Error('Too many pending Spindle startup messages')
+        }
+        pendingStartupBackendMessages.push(JSON.parse(JSON.stringify(message)))
+        if (!stopWaitingForBackend) {
+          const accountId = useStore.getState().user?.id
+          const timeout = setTimeout(clearStartupBackendMessages, FRONTEND_READY_TIMEOUT_MS)
+          const unsubscribe = wsClient.on(EventType.CONNECTED, (connection: { userId?: string }) => {
+            // The client also emits CONNECTED before server authentication.
+            if (!connection.userId) return
+            const messages = pendingStartupBackendMessages.splice(0)
+            clearStartupBackendMessages()
+            if (currentGeneration() && frontendLifecycleActive && connection.userId === accountId) {
+              for (const queued of messages) wsClient.send(queued)
+            }
+          })
+          stopWaitingForBackend = () => {
+            unsubscribe()
+            clearTimeout(timeout)
+          }
+        }
       },
       onBackendMessage(handler: (payload: unknown) => void): () => void {
         assertFrontendActive()
@@ -2180,7 +2292,13 @@ async function doLoadFrontendExtension(
       domain,
       geometry: createFrontendGeometryAPI(),
       stt: speech.api,
+      tts: textToSpeech.api,
       systemAudio: systemAudio.api,
+      composer: createFrontendComposerAPI({
+        assertActive: assertFrontendActive,
+        requirePermission: assertCanonicalPermission,
+        onTeardown,
+      }),
       onTeardown,
     })
 
@@ -2309,6 +2427,7 @@ async function doLoadFrontendExtension(
         clearCharacterEditorSubscriptions()
         clearConnectionEditorSubscriptions()
         clearReadyTimeout(loaded)
+        clearStartupBackendMessages()
         for (const cancel of [...pendingMacroCatalogCancellers]) cancel()
         pendingMacroCatalogCancellers.clear()
         for (const cancel of [...pendingCorsProxyCancellers]) cancel()
@@ -2444,6 +2563,7 @@ export async function loadFrontendExtension(
   options: FrontendLoadOptions = {},
 ): Promise<void> {
   activeTab.assertActive()
+  const accountEpoch = readAccountEpoch()
   const manifestSignature = getManifestSignature(manifest, options)
   const pending = loadInFlight.get(extensionId)
 
@@ -2475,11 +2595,15 @@ export async function loadFrontendExtension(
     .catch(() => {
       // continue queue even after previous failure
     })
-    .then(() => doLoadFrontendExtension(extensionId, manifest, force, options))
+    .then(() => {
+      if (accountEpoch !== readAccountEpoch()) return
+      return doLoadFrontendExtension(extensionId, manifest, force, options)
+    })
 
   loadInFlight.set(extensionId, { promise: next, force, manifestSignature, invalidated: false })
   try {
     await next
+    if (accountEpoch !== readAccountEpoch()) return
     const loaded = loadedExtensions.get(extensionId)
     if (
       force
@@ -2761,21 +2885,6 @@ export function getLoadedExtensions(): Map<string, LoadedExtension> {
   return loadedExtensions
 }
 
-export function hasExtensionMountPoint(extensionId: string, point: SpindleMountPoint): boolean {
-  return extensionMountPoints.get(extensionId)?.has(point) ?? false
-}
-
-export function subscribeExtensionMountPoints(listener: () => void): () => void {
-  extensionMountPointListeners.add(listener)
-  return () => {
-    extensionMountPointListeners.delete(listener)
-  }
-}
-
-export function getExtensionMountPointsVersion(): number {
-  return extensionMountPointsVersion
-}
-
 export async function unloadAllFrontendExtensions(): Promise<void> {
   const ids = new Set([...loadedExtensions.keys(), ...loadInFlight.keys()])
   await Promise.all([...ids].map(id => unloadFrontendExtension(id)))
@@ -2784,3 +2893,10 @@ export async function unloadAllFrontendExtensions(): Promise<void> {
 activeTab.signal.addEventListener('abort', () => {
   void unloadAllFrontendExtensions().catch(error => console.error('[Spindle] Frontend shutdown failed:', error))
 }, { once: true })
+
+registerFrontendExtensionReset(() => {
+  // unloadFrontendExtension performs cleanup before its first await. Detach
+  // stale fetches so the next login never waits for the outgoing account.
+  void unloadAllFrontendExtensions().catch(error => console.error('[Spindle] Account reset failed:', error))
+  loadInFlight.clear()
+})

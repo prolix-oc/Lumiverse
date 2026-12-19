@@ -5,18 +5,14 @@
  * queue management. Separate from the notification HTMLAudioElement
  * singleton in notificationAudio.ts.
  *
- * Call unlockTTSAudio() during a user gesture (e.g. send button click)
- * to create/resume the AudioContext.
+ * Browser sessions call unlockTTSAudio() during a user gesture. Native
+ * WebViews allow playback directly and create their context for actual audio.
  */
+
+import { isTauriMobile, isTauriWebView } from '@/lib/desktopWebView'
 
 let ctx: AudioContext | null = null
 let gainNode: GainNode | null = null
-/**
- * Most recently scheduled source. `stop()` and `setTTSSpeed()` poke at it.
- * NOT a "what's playing right now" pointer — once `drainQueue()` schedules
- * a chain of sources, several may be queued on the audio clock at once.
- */
-let lastScheduledSource: AudioBufferSourceNode | null = null
 /** Live sources scheduled but not yet `onended`. Drives end-of-playback. */
 let scheduledSources = new Set<AudioBufferSourceNode>()
 /**
@@ -118,20 +114,28 @@ function requireContext(): AudioContext {
   return context
 }
 
+function releaseMobileContext(): void {
+  if (!ctx || !isTauriMobile()) return
+  const context = ctx
+  ctx = null
+  gainNode = null
+  void context.close().catch(() => {})
+}
+
 /** Tracks whether we've successfully pushed any audio through the context yet. */
 let hasPlayedSilentUnlock = false
 
 /**
  * Create/resume the AudioContext AND push a single silent buffer through it.
  *
- * Safari/iOS treat `AudioContext.resume()` alone as insufficient — the context
- * must actually produce output during a user gesture before later automated
- * playback is permitted. Playing a zero-duration silent buffer satisfies that
- * requirement on every browser without being audible.
+ * This compatibility workaround belongs to browser sessions only. Native
+ * WebViews already allow playback without a gesture, so no dummy
+ * source or idle AudioContext is needed there.
  *
  * Safe to call repeatedly; the silent-buffer prime only runs once.
  */
 export function unlockTTSAudio(): void {
+  if (isTauriWebView()) return
   const c = ensureContext()
   if (!c) return
   if (c.state === 'suspended') {
@@ -162,7 +166,7 @@ export function unlockTTSAudio(): void {
  * Returns a disposer so callers can remove the listeners early if needed.
  */
 export function installTTSAudioPrimer(): () => void {
-  if (typeof document === 'undefined') return () => {}
+  if (typeof document === 'undefined' || isTauriWebView()) return () => {}
 
   const events: (keyof DocumentEventMap)[] = ['pointerdown', 'keydown', 'touchstart']
   let disposed = false
@@ -214,8 +218,13 @@ export function setTTSSpeed(s: number): void {
  * dispatch (which can spike to 16ms+ under load).
  */
 function drainQueue(): void {
-  if (paused) return
+  if (paused || queue.length === 0) return
   const c = requireContext()
+  // The native context is created lazily for real playback. The OS may also
+  // suspend/interrupt it in the background; resume when audio is requested.
+  if (isTauriWebView() && c.state !== 'running' && c.state !== 'closed') {
+    void c.resume().catch((error) => onErrorCb?.(error instanceof Error ? error : new Error(String(error))))
+  }
   while (queue.length > 0) {
     const buffer = queue.shift()!
     const source = c.createBufferSource()
@@ -223,30 +232,25 @@ function drainQueue(): void {
     source.playbackRate.value = speed
     source.connect(gainNode!)
 
-    scheduledSources.add(source)
     source.onended = () => {
       scheduledSources.delete(source)
-      // End-of-playback fires when nothing is scheduled, the queue is empty,
-      // and no producer is still feeding us. `playing` is the producer-side
-      // flag — callers (`speak`, `speakSegments`) set it true on first push
-      // and clear it themselves when they know no more buffers are coming.
-      if (scheduledSources.size === 0 && queue.length === 0 && !pendingProducers) {
-        playing = false
-        nextStartTime = 0
-        lastScheduledSource = null
-        setActiveId(null)
-        onEndCb?.()
-      }
+      maybeFireEnd()
     }
 
     const now = c.currentTime
     const startAt = Math.max(now, nextStartTime)
+    try {
+      source.start(startAt)
+    } catch (err) {
+      source.disconnect()
+      onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
+      continue
+    }
+    scheduledSources.add(source)
     // playbackRate compresses or stretches the buffer's wall-clock duration,
     // so divide to predict the actual end time on the audio clock.
     const dur = buffer.duration / (speed || 1)
     nextStartTime = startAt + dur
-    lastScheduledSource = source
-    source.start(startAt)
   }
 }
 
@@ -273,6 +277,7 @@ function startPlaybackSession(): void {
     paused = false
     nextStartTime = 0
     onStartCb?.()
+    notifySpeaking()
   }
 }
 
@@ -300,25 +305,21 @@ export function speak(audioData: ArrayBuffer, messageId?: string): void {
   pendingProducers++
   const mySession = session
   decodeChain = decodeChain.then(async () => {
-    if (mySession !== session) {
-      pendingProducers--
-      return
-    }
+    if (mySession !== session) return
     try {
       const buffer = await decodeArrayBuffer(audioData)
-      if (mySession !== session) {
-        pendingProducers--
-        return
-      }
+      if (mySession !== session) return
       queue.push(buffer)
-      pendingProducers--
       drainQueue()
     } catch (err) {
-      pendingProducers--
+      if (mySession !== session) return
       onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
-      // If we were the last in-flight producer and nothing is queued/playing,
-      // fire end so listeners reset.
-      maybeFireEnd()
+    } finally {
+      // stop() already cleared counts belonging to the prior session.
+      if (mySession === session) {
+        pendingProducers--
+        maybeFireEnd()
+      }
     }
   })
 }
@@ -377,6 +378,7 @@ export function speakSegments(
         pending.set(i, buffer)
         flush()
       } catch (err) {
+        if (mySession !== session) return
         onErrorCb?.(err instanceof Error ? err : new Error(String(err)))
         pending.set(i, null)
         flush()
@@ -404,9 +406,10 @@ function maybeFireEnd(): void {
   ) {
     playing = false
     nextStartTime = 0
-    lastScheduledSource = null
+    releaseMobileContext()
     setActiveId(null)
     onEndCb?.()
+    notifySpeaking()
   }
 }
 
@@ -449,6 +452,7 @@ export function stop(): void {
   // Bump the session so any in-flight decodes / pending-slot writes from
   // parallel synth promises drop their results silently.
   session++
+  decodeChain = Promise.resolve()
   queue = []
   paused = false
   nextStartTime = 0
@@ -461,9 +465,10 @@ export function stop(): void {
     src.onended = null
     try { src.stop() } catch { /* already stopped */ }
   }
-  lastScheduledSource = null
+  releaseMobileContext()
   playing = false
   setActiveId(null)
+  notifySpeaking()
 }
 
 /** Pause playback by suspending the AudioContext. */
@@ -487,6 +492,58 @@ export function resume(): void {
 
 export function isSpeaking(): boolean {
   return playing
+}
+
+/** Engine playback id; it changes on every stop(). Lets a producer check it still owns playback. */
+export function getPlaybackSession(): number {
+  return session
+}
+
+// Host-wide TTS playback state: the engine above plus saved message audio,
+// which plays through <audio> elements (MessageAudioPlayer). Extensions that
+// listen to the microphone pause while this is true.
+const trackedElements = new Set<HTMLMediaElement>()
+const speakingListeners = new Set<() => void>()
+
+/** Called on every engine start/end/stop and saved-audio play/pause, not only on changes. */
+function notifySpeaking(): void {
+  speakingListeners.forEach((cb) => {
+    try { cb() } catch { /* listener failure shouldn't break playback */ }
+  })
+}
+
+export function isTTSPlaybackActive(): boolean {
+  return playing || [...trackedElements].some((el) => !el.paused && !el.ended)
+}
+
+export function subscribeTTSPlayback(cb: () => void): () => void {
+  speakingListeners.add(cb)
+  return () => { speakingListeners.delete(cb) }
+}
+
+/** Count a saved-message <audio> element as TTS playback while it plays. Returns the cleanup. */
+export function trackTTSAudioElement(el: HTMLMediaElement): () => void {
+  const update = () => {
+    notifySpeaking()
+  }
+  trackedElements.add(el)
+  const events = ['play', 'playing', 'pause', 'ended', 'emptied'] as const
+  for (const event of events) el.addEventListener(event, update)
+  notifySpeaking()
+  return () => {
+    for (const event of events) el.removeEventListener(event, update)
+    trackedElements.delete(el)
+    notifySpeaking()
+  }
+}
+
+/** Stop the engine and pause every playing saved-message <audio> element. */
+export function stopAllTTSPlayback(): void {
+  stop()
+  for (const el of [...trackedElements]) {
+    if (!el.paused) el.pause()
+  }
+  notifySpeaking()
 }
 
 export function onTTSEvent(event: 'start' | 'end' | 'error', cb: (() => void) | ((err: Error) => void)): void {

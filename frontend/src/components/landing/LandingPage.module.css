@@ -1,4 +1,5 @@
 .page {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -10,6 +11,7 @@
   min-height: 0;
   overflow-x: hidden;
   overflow-y: auto;
+  container: landing / inline-size;
   background: transparent;
 }
 
@@ -30,13 +32,16 @@
   background: var(--lcs-scrollbar-thumb-hover, rgba(255, 255, 255, 0.25));
 }
 
-/* Ambient background */
+/* Ambient background. Keep it inside the non-scrolling page box and in DOM
+   order before the scroll container: a full-window fixed or positive
+   z-index positioned surface is promoted by WebKit to a large compositor
+   layer even though it is static. The scroll container and .content
+   (z-index: 2) still paint above it. */
 .bg {
-  position: fixed;
+  position: absolute;
   inset: 0;
   height: var(--app-scaled-viewport-height, calc(100vh / var(--lumiverse-ui-scale, 1)));
   width: var(--app-scaled-viewport-width, calc(100vw / var(--lumiverse-ui-scale, 1)));
-  z-index: 1;
   pointer-events: none;
   overflow: hidden;
 }
@@ -79,11 +84,10 @@
    mask-image forces the compositor to maintain a large alpha texture
    on every frame. A static low-opacity grid is nearly free. */
 .grid {
-  position: fixed;
+  position: absolute;
   inset: 0;
   height: var(--app-scaled-viewport-height, calc(100vh / var(--lumiverse-ui-scale, 1)));
   width: var(--app-scaled-viewport-width, calc(100vw / var(--lumiverse-ui-scale, 1)));
-  z-index: 1;
   pointer-events: none;
   background-image:
     linear-gradient(var(--lumiverse-primary-010) 1px, transparent 1px),
@@ -297,7 +301,7 @@
   white-space: nowrap;
 }
 
-@media (max-width: 600px) {
+@container landing (max-width: 600px) {
   .accountName {
     display: none;
   }
@@ -476,7 +480,9 @@
 
 /* Mouse-tracking radial shine. The gradient itself never changes, so the
    browser rasterizes it once; pointer movement only composites this oversized
-   texture with translate3d rather than repainting a gradient every frame. */
+   texture with translate3d rather than repainting a gradient every frame.
+   Keep the 3D transform off idle cards: applying it while opacity is 0 still
+   promotes every visible card to its own WebKit compositor layer. */
 .cardShine {
   position: absolute;
   inset: -25%;
@@ -489,12 +495,18 @@
     rgba(255, 255, 255, 0.03) 23%,
     transparent 40%
   );
+  transform: none;
+  transition: opacity 300ms ease;
+}
+
+.card:hover .cardShine,
+.cardTilt.tilting .cardShine,
+.cardTilt.mobileMotionTilting .cardShine {
   transform: translate3d(
     calc(var(--pointer-x, 0) * 33.333%),
     calc(var(--pointer-y, 0) * 33.333%),
     0
   );
-  transition: opacity 300ms ease;
 }
 
 .card:hover .cardShine {
@@ -572,6 +584,7 @@
 }
 
 .perspectiveLayer {
+  --lazy-image-transform-transition: 500ms cubic-bezier(0.22, 1, 0.36, 1);
   --layer-origin-x: 0px;
   --layer-origin-y: 0px;
   --layer-origin-depth: 0px;
@@ -590,11 +603,11 @@
   --layer-motion-depth: 0px;
   --layer-tilt-amount: 0deg;
   --layer-tilt-amount-neg: 0deg;
-  --layer-scale: 1;
+  --layer-scale: var(--layer-base-scale, 1);
   position: absolute;
-  inset: -8%;
+  inset: -12% -8%;
   width: 116%;
-  height: 116%;
+  height: 124%;
   max-width: none;
   max-height: none;
   object-fit: cover;
@@ -617,12 +630,14 @@
   z-index: 3;
 }
 
-.card:hover .perspectiveLayer {
+.card:hover .perspectiveLayer,
+.cardTilt.mobileMotionTilting .perspectiveLayer {
   --layer-hover-depth: var(--layer-hover-depth-target);
   --layer-scale: var(--layer-hover-scale);
 }
 
 .cardTilt.tilting .perspectiveLayer {
+  --lazy-image-transform-transition: 120ms ease-out;
   transition: transform 120ms ease-out;
   will-change: transform;
 }
@@ -704,6 +719,7 @@
 .container[data-scrolling] .card,
 .container[data-scrolling] .listItem {
   transition: none;
+  animation: none;
 }
 
 .container[data-scrolling] .cardImage img,
@@ -711,9 +727,16 @@
 .container[data-scrolling] .listAvatar img,
 .container[data-scrolling] .listAvatar picture img,
 .container[data-scrolling] .mosaicCell img,
-.container[data-scrolling] .mosaicCell picture img,
-.container[data-scrolling] .cardAvatarFallback {
+.container[data-scrolling] .mosaicCell picture img {
   --lazy-image-transform-transition: 0ms;
+  /* Decode completion can happen during the gesture. Keep its opacity fade
+     while preventing hover/tilt transforms from animating during scrolling. */
+  transition-property: opacity !important;
+  will-change: auto;
+  transform: none !important;
+}
+
+.container[data-scrolling] .cardAvatarFallback {
   transition: none !important;
   will-change: auto;
   transform: none !important;
@@ -721,7 +744,7 @@
 
 .container[data-scrolling] .cardTilt.tilting .perspectiveLayer,
 .container[data-scrolling] .cardTilt.mobileMotionTilting .perspectiveLayer {
-  transition: none;
+  --lazy-image-transform-transition: 0ms;
   will-change: auto;
   transform: none !important;
 }
@@ -752,9 +775,16 @@
   transform-style: preserve-3d;
 }
 
-.cardImageOverlay {
+.cardImageOverlay,
+.groupOverlay {
   position: absolute;
-  inset: 0;
+  /* Bleed past the image's clip so fractional pixels during tilt cannot
+     expose a bright seam between the gradient and the card border. */
+  inset: -1px;
+  pointer-events: none;
+}
+
+.cardImageOverlay {
   background: linear-gradient(to top, var(--lumiverse-bg-deep) 0%, transparent 60%);
 }
 
@@ -962,11 +992,8 @@
 
 /* Overlay sits outside the grid so it isn't a grid item */
 .groupOverlay {
-  position: absolute;
-  inset: 0;
   z-index: 2;
   background: linear-gradient(to top, var(--lumiverse-bg-deep) 0%, transparent 55%);
-  pointer-events: none;
 }
 
 .groupMeta {
@@ -1308,7 +1335,7 @@
   color: var(--lumiverse-text-muted);
 }
 
-@media (max-width: 600px) {
+@container landing (max-width: 600px) {
   .header {
     padding-bottom: 4px;
     margin-bottom: 8px;
@@ -1370,8 +1397,15 @@
   }
 }
 
-@media (max-width: 364px) {
+@container landing (max-width: 364px) {
   .gridCards {
     grid-template-columns: 1fr;
   }
 }
+
+.historySearchBtn {
+  display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center;
+  width: 34px; min-height: 32px; position: relative; cursor: pointer;
+  color: var(--lumiverse-text-muted); background: transparent; border: 0;
+}
+.historySearchBtn svg:last-child { background: var(--lumiverse-bg); margin: 7px 0 0 -5px; }

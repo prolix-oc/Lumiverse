@@ -1,4 +1,4 @@
-import { getRegexSearchEnd } from "./regex-search-window";
+import { getRegexSearchEnd } from "../shared/regex-search-window";
 
 export interface RegexReplaceRequest {
   id: string;

@@ -64,6 +64,15 @@
     "assistant": "Assistent"
   },
   "input": {
+    "formatting": {
+      "label": "Nachrichtenformatierung",
+      "bold": "Fett",
+      "italic": "Kursiv",
+      "underline": "Unterstrichen",
+      "quotes": "Anführungszeichen",
+      "singleQuotes": "Einfache Anführungszeichen",
+      "parentheses": "Klammern"
+    },
     "placeholder": "Nachricht eingeben\u2026",
     "backHome": "Zurück zur Startseite",
     "regenerate": "Neu generieren",
@@ -141,6 +150,17 @@
     "recentPersonas": "Zuletzt verwendet",
     "uncategorizedPersonas": "Ohne Kategorie",
     "manageChats": "Chats verwalten",
+    "chatLorebooks": "Lorebücher für diesen Chat",
+    "manageLorebooks": "Lorebücher verwalten",
+    "failedLoadLorebooks": "Lorebücher konnten nicht geladen werden.",
+    "lorebookSourceCharacter": "Charakter · {{name}}",
+    "lorebookSourcePersona": "Persona · {{name}}",
+    "lorebookSourceGlobal": "Global",
+    "lorebookSourceChat": "Dieser Chat",
+    "lorebookEntryScope": "Diese Schalter gelten in allen Chats, die dieses Buch verwenden.",
+    "searchLorebookEntries": "Lorebook-Einträge suchen…",
+    "untitledLorebookEntry": "Eintrag ohne Titel",
+    "failedSaveLorebookEntry": "Der Lorebook-Eintrag konnte nicht gespeichert werden.",
     "manageConnections": "Verbindungen verwalten",
     "noConnections": "Keine Verbindungen verfügbar.",
     "groupSettings": "Gruppeneinstellungen",
@@ -273,10 +293,13 @@
     "failedRecompileMemories": "Erinnerungen konnten nicht neu kompiliert werden",
     "chatDocuments": "Chat-Dokumente",
     "chatDocumentsNamed": "Chat mit {{name}}",
+    "failedSaveChatLorebook": "Die Verknüpfung von „{{name}}“ mit diesem Chat konnte nicht aktualisiert werden.",
     "failedSaveChatPersona": "Persona für diesen Chat konnte nicht gespeichert werden",
     "noPresetForPromptVariables": "Wähle ein Preset, bevor du Prompt-Variablen änderst",
     "failedLoadPromptVariables": "Prompt-Variablen konnten nicht geladen werden",
-    "failedSavePromptVariables": "Prompt-Variablen konnten nicht gespeichert werden"
+    "failedSavePromptVariables": "Prompt-Variablen konnten nicht gespeichert werden",
+    "roomMessageUnconfirmed": "Der Raum hat deine Nachricht nicht bestätigt. Dein Entwurf wurde behalten; prüfe den Chat, bevor du es erneut versuchst.",
+    "messageDraftKept": "Nachricht konnte nicht bestätigt werden — dein Entwurf wurde behalten"
   },
   "addGroupMember": {
     "title": "Gruppenmitglied hinzufügen",
@@ -309,6 +332,22 @@
     "showFewer": "Weniger anzeigen"
   },
   "chatView": {
+    "cortexFailedBatches": "Fehlgeschlagene Stapel: {{count}}",
+    "cortexBatchProgress": "{{current}}/{{total}} Stapel · {{queued}} in Warteschlange",
+    "cortexElapsed": "{{seconds}} s vergangen",
+    "cortexBatchActivity": "Stapel {{batch}} · {{phase}}",
+    "cortexBatchChunks": "Abschnitte: {{count}}",
+    "cortexActiveBatches": "Aktive Speicherstapel",
+    "cortexActivity": {
+      "queued": "In Warteschlange",
+      "waiting": "Warten auf Anbieter",
+      "thinking": "Denkt nach",
+      "responding": "Antwortet",
+      "reviewing": "Prüft",
+      "preparing": "Vorbereitung",
+      "saving": "Speichern",
+      "consolidating": "Konsolidierung"
+    },
     "togglePortraitPanel": "Porträtbereich ein-/ausblenden",
     "exitSelectionMode": "Auswahlmodus beenden",
     "selectMessages": "Nachrichten auswählen",
@@ -360,6 +399,20 @@
     "sizeMedium": "Größe: Mittel",
     "sizeLarge": "Größe: Groß",
     "opacity": "Deckkraft",
+    "options": "Anzeigeoptionen für Gesichtsausdrücke",
+    "dock": "Ansicht des angedockten Fensters",
+    "float": "Schwebende Ansicht",
+    "resizeDock": "Größe des Gesichtsausdrucks-Fensters anpassen",
+    "moveDockLeft": "Dock nach links verschieben",
+    "moveDockRight": "Dock nach rechts verschieben",
+    "dockSize": "Dock-Größe…",
+    "dockSizePresets": {
+      "compact": "Kompakt",
+      "medium": "Mittel",
+      "full": "Vollständig"
+    },
+    "showDockBackground": "Dock-Hintergrund anzeigen",
+    "hideDockBackground": "Dock-Hintergrund ausblenden",
     "showFrame": "Rahmen anzeigen",
     "hideFrame": "Rahmen ausblenden",
     "enableClickThrough": "Durchklicken aktivieren",

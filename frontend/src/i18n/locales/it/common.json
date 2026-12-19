@@ -37,6 +37,7 @@
     "done": "Fatto",
     "apply": "Applica",
     "reset": "Reimposta",
+    "undo": "Annulla",
     "restoreDefault": "Ripristina impostazioni predefinite del server",
     "enabled": "Abilitato",
     "disabled": "Disabilitato"
@@ -98,6 +99,7 @@
     "contextFixedOverBudget": "Il sovraccarico fisso del prompt (token {{fixed}}) supera già il budget di input di {{over}} token. Lo storico delle chat è l'unica sezione eleggibile per i clip, quindi riduci il contenuto di sistema/WI/preset, aumenta la dimensione del contesto o riduci il numero massimo di token.",
     "contextNoHistoryRoom": "Il sovraccarico fisso del prompt non lascia spazio allo storico delle chat. Il prompt di sistema e altri blocchi fissi non vengono tagliati; aumenta la dimensione del contesto, riduci il numero massimo di token o accorcia il contenuto del prompt fisso.",
     "contextClipped": "Messaggi di storico chat {{messages}} tagliati per adattarsi al budget di storico rimanente (token {{tokens}} rimossi).",
+    "contextAnchorNearLimit": "Il contesto protetto è a {{remaining}} token dal limite dell'ancora. Aumenta la dimensione del contesto o riduci la risposta massima prima che non possa più rientrare.",
     "contextClipped_plural": "Messaggi di storico chat {{messages}} tagliati per adattarsi al budget di storico rimanente (token {{tokens}} rimossi).",
     "componentCrashed": "Personalizzato {{name}} si è bloccato — ripristinato al valore predefinito",
     "overrideError": "Sovrascrittura {{name}}: {{error}}",

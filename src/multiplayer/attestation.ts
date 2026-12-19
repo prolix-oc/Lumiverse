@@ -13,12 +13,14 @@
  */
 
 import { registerRoomAuthValidator, type RoomAuthValidator } from "../services/room-auth";
+import { mpidConfig } from "./config";
 import { deriveRoomSecret } from "./room-secret";
 import { peekMpidClaims, verifyMpidToken } from "./mpid-token";
 
 export const identityServerAttestationValidator: RoomAuthValidator = {
   name: "mpid-attestation",
   async tryValidate(req, expectedRoomId) {
+    if (!mpidConfig.enabled) return null;
     const token = req.attestation || req.roomToken;
     if (!token) return null;
 

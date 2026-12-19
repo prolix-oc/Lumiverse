@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
 import { spawnAsync } from "./lib/spawn-async.js";
@@ -12,6 +12,7 @@ import {
   desktopBuildEnv,
   dependencyInstallStampIsStale,
   frontendDependencyProbeCmd,
+  frontendBuildDependencyProbeCmd,
   hardSyncRefusalMessage,
   inspectDependencyTree,
   packageInstallInputsChanged,
@@ -183,12 +184,15 @@ test("validates backend and frontend dependencies with the same Termux runtime w
   expect(probe.slice(0, 2)).toEqual(["grun", env.LUMIVERSE_BUN_PATH]);
   expect(probe.at(-1)).toContain("import('better-auth')");
   expect(probe.at(-1)).toContain("import('@better-auth/oauth-provider')");
+  expect(probe.at(-1)).toContain("configureSharpNativeOverride()");
+  expect(probe.at(-1)).toContain("import('sharp')");
+  expect(probe.at(-1)).toContain(".png().toBuffer()");
   expect(probe.at(-1)).not.toMatch(/\s/);
 
   const frontendProbe = frontendDependencyProbeCmd(env);
   expect(frontendProbe.slice(0, 2)).toEqual(["grun", env.LUMIVERSE_BUN_PATH]);
-  expect(frontendProbe.at(-1)).toContain("import('@better-auth/oauth-provider/client')");
-  expect(frontendProbe.at(-1)).not.toMatch(/\s/);
+  expect(frontendProbe.at(-2)).toEndWith("frontend-dependency-probe.mjs");
+  expect(frontendProbe.at(-1)).toBe("auth");
 });
 
 test("Better Auth validation detects a missing exported core subpath", () => {
@@ -205,6 +209,9 @@ test("Better Auth validation detects a missing exported core subpath", () => {
   writeFileSync(contextPath, "export const context = {};\n");
   installEsmPackage(dir, "better-auth", "import '@better-auth/core/context';\n");
   installEsmPackage(dir, "@better-auth/oauth-provider", "import '@better-auth/core/context';\n");
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src/sharp-preflight.ts"), "export async function configureSharpNativeOverride() {}\n");
+  installEsmPackage(dir, "sharp", "export default () => ({ png: () => ({ toBuffer: async () => Buffer.from('png') }) });\n");
 
   const runProbe = () => Bun.spawnSync({
     cmd: backendDependencyProbeCmd({}),
@@ -216,6 +223,16 @@ test("Better Auth validation detects a missing exported core subpath", () => {
   expect(runProbe().exitCode).toBe(0);
   rmSync(contextPath);
   expect(runProbe().exitCode).not.toBe(0);
+});
+
+test("backend validation rejects an installed Sharp package whose native engine cannot load", () => {
+  const dir = makeTempDir();
+  mkdirSync(join(dir, "src"), { recursive: true });
+  writeFileSync(join(dir, "src/sharp-preflight.ts"), "export async function configureSharpNativeOverride() {}\n");
+  installEsmPackage(dir, "sharp", "throw new Error('Could not load sharp using the android-arm64 runtime');\n");
+  const probe = Bun.spawnSync({ cmd: backendDependencyProbeCmd({}), cwd: dir, stdout: "pipe", stderr: "pipe" });
+  expect(probe.exitCode).not.toBe(0);
+  expect(probe.stderr.toString()).toContain("Could not load sharp");
 });
 
 test("frontend dependency validation detects a missing transitive Better Auth module", () => {
@@ -263,6 +280,46 @@ test("frontend dependency validation detects a missing transitive Better Auth mo
   expect(runProbe().exitCode).not.toBe(0);
 });
 
+test("frontend build validation detects missing nested Workbox dependencies even when direct packages exist", () => {
+  const dir = makeTempDir();
+  installEsmPackage(dir, "vite", "export const build = () => {};\n");
+  installEsmPackage(dir, "vite-plugin-pwa", "export const VitePWA = () => [];\n");
+  // Workbox may be nested under the plugin; root-level resolution must not be
+  // required. Its own dependencies must resolve from Workbox's package scope.
+  const pluginDir = join(dir, "node_modules", "vite-plugin-pwa");
+  installEsmPackage(pluginDir, "workbox-build", "import { betterAjvErrors } from '@apideck/better-ajv-errors'; export { betterAjvErrors };\n");
+  const workboxDir = join(pluginDir, "node_modules", "workbox-build");
+  installEsmPackage(workboxDir, "@apideck/better-ajv-errors", "export const betterAjvErrors = () => [];\n");
+  const runProbe = () => Bun.spawnSync({ cmd: frontendBuildDependencyProbeCmd({}), cwd: dir, stdout: "pipe", stderr: "pipe" });
+
+  expect(runProbe().exitCode).toBe(0);
+  rmSync(join(workboxDir, "node_modules", "@apideck", "better-ajv-errors", "index.js"));
+  const missing = runProbe();
+  expect(missing.exitCode).not.toBe(0);
+  expect(missing.stderr.toString()).toContain("@apideck/better-ajv-errors");
+});
+
+test("frontend build validation imports Vite and the PWA plugin, including their transitive modules", () => {
+  const dir = makeTempDir();
+  installEsmPackage(dir, "vite", "import './missing-native-loader.js';\n");
+  installEsmPackage(dir, "vite-plugin-pwa", "export {};\n");
+  installEsmPackage(dir, "workbox-build", "export {};\n");
+  const result = Bun.spawnSync({ cmd: frontendBuildDependencyProbeCmd({}), cwd: dir, stdout: "pipe", stderr: "pipe" });
+  expect(result.exitCode).not.toBe(0);
+  expect(result.stderr.toString()).toContain("missing-native-loader.js");
+});
+
+test("frontend build probes use Vite's Node runtime on Termux and the selected Bun elsewhere", () => {
+  for (const env of [{ LUMIVERSE_IS_TERMUX: "true" }, { LUMIVERSE_IS_PROOT: "true" }]) {
+    const probe = frontendBuildDependencyProbeCmd(env, "/termux/bin/node");
+    expect(probe[0]).toBe("/termux/bin/node");
+    expect(probe[1]).toBe("--experimental-import-meta-resolve");
+    expect(probe[2]).toEndWith("frontend-dependency-probe.mjs");
+    expect(probe.at(-1)).toBe("build");
+  }
+  expect(frontendBuildDependencyProbeCmd({ LUMIVERSE_BUN_EXECUTABLE: "C:\\Lumiverse\\bun.exe" })[0]).toBe("C:\\Lumiverse\\bun.exe");
+});
+
 test("uses a longer install timeout only on Termux-like runtimes", () => {
   expect(bunInstallTimeoutMs({})).toBe(10 * 60_000);
   expect(bunInstallTimeoutMs({ LUMIVERSE_IS_TERMUX: "true" })).toBe(30 * 60_000);
@@ -282,6 +339,15 @@ test("detects dependency inputs newer than the last completed install", () => {
   expect(dependencyInstallStampIsStale(dir)).toBe(true);
 });
 
+test("runner rebuilds run every package generation step before bundling", () => {
+  const { scripts } = JSON.parse(readFileSync(join(import.meta.dir, "../../frontend/package.json"), "utf8"));
+  const generationCommands = scripts.generate.split(/\s*&&\s*/).map((command: string) => {
+    const name = command.replace(/^bun run /, "");
+    return scripts[name].split(/\s+/);
+  });
+  expect(FRONTEND_BUILD_STEPS.slice(0, -1).map((step) => [...step.command])).toEqual(generationCommands);
+});
+
 test("reports frontend build phases separately while preserving their order", () => {
   expect(FRONTEND_BUILD_STEPS.map(({ label, command }) => ({ label, command }))).toEqual([
     {
@@ -291,6 +357,10 @@ test("reports frontend build phases separately while preserving their order", ()
     {
       label: "frontend CSS variable extraction",
       command: ["bun", "run", "scripts/extract-css-vars.ts"],
+    },
+    {
+      label: "frontend theme reference generation",
+      command: ["bun", "run", "scripts/generate-theme-reference.ts"],
     },
     {
       label: "frontend Vite bundling",
@@ -311,6 +381,7 @@ test("runs frontend build entrypoints directly through the selected Termux Bun w
   )).toEqual([
     ["grun", env.LUMIVERSE_BUN_PATH, "run", "scripts/extract-props.ts"],
     ["grun", env.LUMIVERSE_BUN_PATH, "run", "scripts/extract-css-vars.ts"],
+    ["grun", env.LUMIVERSE_BUN_PATH, "run", "scripts/generate-theme-reference.ts"],
     ["grun", env.LUMIVERSE_BUN_PATH, "run", "scripts/build-frontend.ts"],
   ]);
 });
@@ -372,12 +443,34 @@ test("starts the server once after a stopped operation succeeds", async () => {
   expect(calls).toEqual(["stop", "operation", "start"]);
 });
 
-test("repairs Termux native bindings before a source-only frontend rebuild", () => {
-  expect(planChangedDependencies(["frontend/src/App.tsx"], true)).toEqual({
+test.each([
+  "frontend/src/App.tsx", "src/shared/schedule-microtask.ts", "src/shared/greeting-match.ts",
+  "src/utils/uuid.ts", "src/image-gen/image-input.ts",
+])("repairs Termux native bindings before a runtime frontend input rebuild: %s", (input) => {
+  expect(planChangedDependencies([input], true)).toEqual({
     installBackend: false,
     installFrontend: false,
     repairTermuxFrontendNativeDeps: true,
   });
+});
+
+test("Termux repair paths install the same native bindings as the frontend lock inputs", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../../frontend/package.json", import.meta.url), "utf8"));
+  const repairSources = ["./git-ops.ts", "../../start.sh"].map((path) => (
+    readFileSync(new URL(path, import.meta.url), "utf8")
+  ));
+
+  for (const [engine, binding] of [
+    ["oxc-transform-react", "@oxc-transform-react/binding-android-arm64"],
+    ["rolldown", "@rolldown/binding-android-arm64"],
+    ["lightningcss", "lightningcss-android-arm64"],
+  ]) {
+    const version = manifest.optionalDependencies[binding];
+    expect(version).toBe(manifest.overrides[engine] ?? manifest.devDependencies[engine]);
+    for (const source of repairSources) {
+      expect(source).toContain(`"${binding}@${version}"`);
+    }
+  }
 });
 
 test("does not duplicate the Termux binding repair after a frontend install", () => {

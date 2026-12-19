@@ -3,11 +3,14 @@ import {
   existsSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from 'fs'
 import { rename } from 'fs/promises'
 import { basename, dirname, join, relative, resolve } from 'path'
+import { FRONTEND_BUILD_STAMP, frontendBuildFingerprint } from './frontend-build-inputs'
 
 const REQUIRED_BUILD_FILES = ['index.html', 'sw.js'] as const
 
@@ -49,8 +52,10 @@ function buildFilesInPromotionOrder(buildDir: string): string[] {
 
   const priority = (path: string): number => {
     const name = relative(buildDir, path).replaceAll('\\', '/')
-    if (name === 'sw.js') return 2
-    if (name === 'index.html') return 1
+    if (name === FRONTEND_BUILD_STAMP) return 4
+    if (name === 'sw.js') return 3
+    if (name.endsWith('.html')) return 2
+    if (name === 'importmap.json') return 1
     return 0
   }
   return files.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b))
@@ -76,7 +81,9 @@ async function copyBuildOverLockedDirectory(
     }
   }
 
-  assertUsableBuild(distDir)
+  // The staged modules were checked before copying. Retained chunks from an
+  // older Windows build can still reference that build's former import map.
+  assertUsableBuild(distDir, false)
 }
 
 export function resolveViteRuntime(
@@ -93,7 +100,7 @@ export function resolveViteRuntime(
   return isTermuxLike ? nodeExecPath ?? 'node' : bunExecPath
 }
 
-function assertUsableBuild(buildDir: string): void {
+export function assertUsableBuild(buildDir: string, checkModuleImports = true): void {
   for (const file of REQUIRED_BUILD_FILES) {
     const path = join(buildDir, file)
     if (!existsSync(path) || !statSync(path).isFile()) {
@@ -104,6 +111,54 @@ function assertUsableBuild(buildDir: string): void {
   const assetsDir = join(buildDir, 'assets')
   if (!existsSync(assetsDir) || !statSync(assetsDir).isDirectory() || readdirSync(assetsDir).length === 0) {
     throw new Error('Frontend build is incomplete: assets directory is empty')
+  }
+
+  const imports: Record<string, string> = Object.create(null)
+  for (const entry of ['index.html', 'widget.html']) {
+    const path = join(buildDir, entry)
+    if (!existsSync(path)) continue
+    const html = readFileSync(path, 'utf8')
+    const maps = [...html.matchAll(/<script\b[^>]*\btype=["']importmap["'][^>]*>([\s\S]*?)<\/script>/gi)]
+    if (maps.length === 0) continue // Explicit compatibility build.
+    const mapPath = join(buildDir, 'importmap.json')
+    if (!existsSync(mapPath)) throw new Error('Frontend build is incomplete: missing importmap.json')
+    const emitted = JSON.parse(readFileSync(mapPath, 'utf8'))
+    for (const [, json] of maps) {
+      const inline = JSON.parse(json)
+      if (JSON.stringify(inline) !== JSON.stringify(emitted)) {
+        throw new Error(`Frontend build is incomplete: ${entry} import map differs from importmap.json`)
+      }
+      if (!inline.imports || typeof inline.imports !== 'object') {
+        throw new Error(`Frontend build is incomplete: invalid ${entry} import map`)
+      }
+      for (const target of Object.values(inline.imports)) {
+        if (typeof target !== 'string' || !target.startsWith('/assets/')) {
+          throw new Error(`Frontend build is incomplete: invalid import map target ${target}`)
+        }
+        const asset = resolve(buildDir, `.${target}`)
+        if (!relative(assetsDir, asset).startsWith('..') && existsSync(asset) && statSync(asset).isFile()) continue
+        throw new Error(`Frontend build is incomplete: missing import map asset ${target}`)
+      }
+      Object.assign(imports, inline.imports)
+    }
+  }
+
+  if (!checkModuleImports) return
+  const transpiler = new Bun.Transpiler({ loader: 'js' })
+  for (const file of new Bun.Glob('**/*.{js,mjs}').scanSync({ cwd: buildDir, onlyFiles: true })) {
+    const moduleURL = new URL(file.replaceAll('\\', '/'), 'https://lumiverse.invalid/')
+    const dependencies = transpiler.scan(readFileSync(join(buildDir, file), 'utf8')).imports
+    for (const dependency of dependencies) {
+      const specifier = dependency.path
+      const url = new URL(specifier, moduleURL)
+      const target = imports[specifier] ?? imports[url.pathname + url.search] ?? specifier
+      if (/^(?:https?:|data:|blob:)/.test(target)) continue
+      const resolved = new URL(target, moduleURL)
+      const asset = resolve(buildDir, `.${decodeURIComponent(resolved.pathname)}`)
+      if ((target.startsWith('.') || target.startsWith('/')) && resolved.pathname.startsWith('/assets/')
+        && !relative(assetsDir, asset).startsWith('..') && existsSync(asset) && statSync(asset).isFile()) continue
+      throw new Error(`Frontend build is incomplete: unresolved browser import ${specifier} in ${file}`)
+    }
   }
 }
 
@@ -195,6 +250,7 @@ async function buildFrontend(): Promise<void> {
   rmSync(backupDir, { recursive: true, force: true })
 
   console.log(`Building frontend into ${basename(stagedDir)}...`)
+  const inputHash = frontendBuildFingerprint(frontendDir)
   const proc = Bun.spawn([resolveViteRuntime(), viteCli, 'build', '--outDir', stagedDir, '--emptyOutDir'], {
     cwd: frontendDir,
     env: {
@@ -212,6 +268,11 @@ async function buildFrontend(): Promise<void> {
     throw new Error(`Vite build failed with exit code ${exitCode}`)
   }
 
+  if (inputHash !== frontendBuildFingerprint(frontendDir)) {
+    rmSync(stagedDir, { recursive: true, force: true })
+    throw new Error('Frontend inputs changed during the build; rebuild before installing it')
+  }
+  writeFileSync(join(stagedDir, FRONTEND_BUILD_STAMP), JSON.stringify({ inputHash }))
   await promoteFrontendBuild(stagedDir, distDir, backupDir)
   console.log('Frontend bundle validated and installed atomically.')
 }

@@ -1,4 +1,4 @@
-import type { LocalServerSource } from "./local-server";
+export type LocalServerSource = "bundled" | "checkout";
 
 export interface LocalInstanceConnection {
   mode: "local";
@@ -23,6 +23,13 @@ export interface InstanceConnectionChange {
 }
 
 export const LOCAL_INSTANCE_CONNECTION: LocalInstanceConnection = Object.freeze({ mode: "local" });
+
+/** Existing users keep their checkout unless they explicitly chose the built-in server. */
+export function resolveLocalServerSource(saved: unknown, repoDir: unknown, bundledAvailable: boolean): LocalServerSource {
+  if (saved === "checkout" || !bundledAvailable) return "checkout";
+  if (saved === "bundled") return "bundled";
+  return typeof repoDir === "string" && repoDir.trim() ? "checkout" : "bundled";
+}
 
 export function savedConnectionPreferences(active: unknown, rememberedRemote: unknown, legacyUrl?: unknown): {
   connection: InstanceConnection; configured: boolean; remote: RemoteInstanceConnection | null;

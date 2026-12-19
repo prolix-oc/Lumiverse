@@ -320,6 +320,7 @@ export function recordConsumedTicket(archiveId: string, userId: string): Consume
 export interface ExportPrepareEntry {
   userId: string;
   includeVectors: boolean;
+  includeExtensionData?: boolean;
   includeSecrets: boolean;
   smk: Uint8Array | null;
   secretKeys: readonly string[];
@@ -357,10 +358,10 @@ export function stashPrepareEntry(archiveId: string, entry: ExportPrepareEntry):
   ensureSweepTimer();
 }
 
-export function consumePrepareEntry(archiveId: string): ExportPrepareEntry | null {
+export function getPrepareEntry(userId: string, archiveId: string, consume: boolean): ExportPrepareEntry | null {
   const entry = PREPARE_CACHE.get(archiveId);
-  if (!entry) return null;
-  PREPARE_CACHE.delete(archiveId);
+  if (!entry || entry.userId !== userId) return null;
+  if (consume) PREPARE_CACHE.delete(archiveId);
   return entry;
 }
 

@@ -2,7 +2,8 @@ import { env } from "../env";
 import * as managerSvc from "./manager.service";
 import type { ExtensionInfo } from "lumiverse-spindle-types";
 import { existsSync, mkdirSync, readdirSync, statSync } from "fs";
-import { join, resolve } from "path";
+import { join } from "path";
+import { readStorageFile, resolveSpindleStoragePath } from "./storage-path";
 
 export interface EphemeralPoolConfig {
   globalMaxBytes: number;
@@ -97,15 +98,13 @@ export async function updateEphemeralPoolConfig(
 }
 
 function getExtensionEphemeralBase(ext: ExtensionInfo): string {
-  return resolve(managerSvc.getStoragePathForExtension(ext), ".ephemeral");
+  return resolveSpindleStoragePath(managerSvc.getStoragePathForExtension(ext), ".ephemeral");
 }
 
 async function getReservations(ext: ExtensionInfo): Promise<ReservationRow[]> {
   const path = join(getExtensionEphemeralBase(ext), ".reservations.json");
-  const file = Bun.file(path);
-  if (!(await file.exists())) return [];
   try {
-    const rows = JSON.parse(await file.text());
+    const rows = JSON.parse(readStorageFile(path).toString("utf8"));
     if (!Array.isArray(rows)) return [];
     return rows.filter((r) => {
       return (
@@ -136,7 +135,7 @@ async function getExtensionUsage(ext: ExtensionInfo) {
       const full = join(base, rel);
       if (full === indexPath || full === reservationsPath) continue;
       try {
-        const st = statSync(full);
+        const st = statSync(resolveSpindleStoragePath(base, full));
         if (!st.isFile()) continue;
         fileCount += 1;
         usedBytes += st.size;
