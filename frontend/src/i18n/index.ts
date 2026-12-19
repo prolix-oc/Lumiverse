@@ -23,6 +23,8 @@ export function readLoginLanguage(): string {
     if (/^zh-(tw|hk|mo|hant)(-|$)/.test(locale)) return 'zh-TW'
     const base = locale.split('-')[0]
     if (isUiLanguage(base)) return base
+    // pt-BR is the only Portuguese locale we ship, so any pt device should land there.
+    if (base === 'pt') return 'pt-BR'
   }
   return DEFAULT_UI_LANGUAGE
 }
