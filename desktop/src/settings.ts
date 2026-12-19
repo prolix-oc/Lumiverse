@@ -5,9 +5,9 @@ import {
   LOCAL_INSTANCE_CONNECTION,
   savedConnectionPreferences,
   type InstanceConnection,
+  type LocalServerSource,
   type RemoteInstanceConnection,
 } from "./instance-connection";
-import { type LocalServerSource } from "./local-server";
 import { type DesktopUpdateChannel } from "./desktop-updates";
 
 const store = new LazyStore("settings.json");

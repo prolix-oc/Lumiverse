@@ -8,7 +8,7 @@ import { uuidv4 } from "../../src/utils/uuid";
  */
 
 import { invoke } from "@tauri-apps/api/core";
-import { LocalServerClient, resolveLocalServerSource } from "./local-server";
+import { LocalServerClient } from "./local-server";
 import { changeNetworkAccess, type BundledNetworkAccess } from "./network-access";
 import { Image } from "@tauri-apps/api/image";
 import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -33,7 +33,12 @@ import { restoreDesktopCaptureConnection, type DesktopCaptureStatus } from "./de
 import { createDiscordPresenceRefreshQueue } from "./discord-presence";
 import { restoreDesktopSession, type DesktopUpdateResume } from "./update-resume";
 import { installDesktopRelease, type DesktopUpdateChannel, type DesktopUpdateInfo, type DesktopReleaseUpdate } from "./desktop-updates";
-import { type InstanceConnection, type InstanceConnectionChange, LOCAL_INSTANCE_CONNECTION } from "./instance-connection";
+import {
+  LOCAL_INSTANCE_CONNECTION,
+  resolveLocalServerSource,
+  type InstanceConnection,
+  type InstanceConnectionChange,
+} from "./instance-connection";
 import { frontendMenuState, frontendWindowOpen, type FrontendWindowState } from "./frontend-menu";
 import {
   pendingRemoteSnapshot,

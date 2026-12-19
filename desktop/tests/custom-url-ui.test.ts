@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JSDOM } from "jsdom";
-import { LOCAL_INSTANCE_CONNECTION, normalizeRemoteOrigin } from "../src/instance-connection";
-import { resolveLocalServerSource } from "../src/local-server";
+import { LOCAL_INSTANCE_CONNECTION, normalizeRemoteOrigin, resolveLocalServerSource } from "../src/instance-connection";
 
 const desktopRoot = new URL("../", import.meta.url);
 const html = await Bun.file(new URL("custom-url.html", desktopRoot)).text();
