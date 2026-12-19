@@ -12,6 +12,8 @@ import {
 } from "../src/runtime/bun-runtime";
 
 const root = join(import.meta.dir, "..");
+const powershell = process.env.LUMIVERSE_TEST_POWERSHELL
+  ?? (process.platform === "win32" ? "powershell.exe" : Bun.which("pwsh"));
 // The first Git Bash launch on Windows runners can exceed Bun's default 5s.
 // Keep a process deadline as well as the test deadline so hangs still fail.
 const shellTestTimeoutMs = process.platform === "win32" ? 30_000 : 5_000;
@@ -85,6 +87,41 @@ describe("Bun runtime version policy", () => {
     expect(gate).toContain("exit 1");
     expect(launcher).toContain("Ensure-Bun\nUpdate-BunChannel\nEnsure-MinimumBunVersion\n");
   });
+
+  test.skipIf(!powershell)("Windows Bun upgrades clear and restore PSModulePath on success and failure", async () => {
+    const launcher = await read("start.ps1");
+    const upgrade = launcher.match(/function Invoke-BunUpgrade \{[\s\S]*?\n\}/)?.[0];
+    expect(upgrade).toBeDefined();
+
+    const script = `
+$ErrorActionPreference = 'Stop'
+${upgrade}
+$env:PSModulePath = 'incompatible-archive-module-path'
+function bun {
+    if ($null -ne $env:PSModulePath) { throw 'Bun inherited PSModulePath' }
+    switch ($args -join ' ') {
+        'upgrade --stable' { $global:LASTEXITCODE = 0 }
+        'upgrade --canary' { $global:LASTEXITCODE = 23 }
+        default { throw "Unexpected Bun arguments $args" }
+    }
+}
+Invoke-BunUpgrade 'stable'
+if ($env:PSModulePath -ne 'incompatible-archive-module-path') { throw 'PSModulePath was lost after success' }
+$failure = $null
+try { Invoke-BunUpgrade 'canary' } catch { $failure = $_.Exception.Message }
+if ($failure -ne 'bun upgrade exited with code 23') { throw "Unexpected upgrade failure: $failure" }
+if ($env:PSModulePath -ne 'incompatible-archive-module-path') { throw 'PSModulePath was lost after failure' }
+`;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    const directory = mkdtempSync(join(tmpdir(), "lumiverse-bun-upgrade-"));
+    try {
+      const result = Bun.spawnSync([powershell!, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+        cwd: directory,
+        timeout: shellTestTimeoutMs - 1_000,
+      });
+      if (result.exitCode !== 0) throw new Error(result.stderr.toString());
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, shellTestTimeoutMs);
 
   test("a checkout can raise the required Bun version but cannot lower the safety floor", () => {
     const directory = mkdtempSync(join(tmpdir(), "lumiverse-bun-floor-"));

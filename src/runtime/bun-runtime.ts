@@ -118,6 +118,11 @@ async function installWindowsRuntime(
   minimum: string,
 ): Promise<void> {
   const installer = join(projectRoot, "scripts", "install-bun-runtime.ps1");
+  // Rebuild the module path at Windows PowerShell startup so the installer
+  // can use its own Archive module even when Bun was started from PowerShell 7.
+  const installerEnv = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "psmodulepath"),
+  );
   const proc = Bun.spawn({
     cmd: [
       "powershell.exe",
@@ -129,6 +134,7 @@ async function installWindowsRuntime(
       "-MinimumVersion", minimum,
     ],
     cwd: projectRoot,
+    env: installerEnv,
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

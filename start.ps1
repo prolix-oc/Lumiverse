@@ -222,11 +222,16 @@ function Invoke-BunUpgrade {
     # Bun writes normal upgrade progress there, so temporarily allow those
     # records through and decide success from the native process exit code.
     $previousErrorActionPreference = $ErrorActionPreference
+    $previousModulePath = $env:PSModulePath
     try {
         $ErrorActionPreference = "Continue"
+        # Older Bun versions launch Windows PowerShell 5.1 to unzip the update.
+        # Let that child build its own module path so it loads its own Archive module.
+        $env:PSModulePath = $null
         & bun upgrade "--$Channel" 2>&1 | ForEach-Object { Write-Host $_ }
         $exitCode = $LASTEXITCODE
     } finally {
+        $env:PSModulePath = $previousModulePath
         $ErrorActionPreference = $previousErrorActionPreference
     }
 
