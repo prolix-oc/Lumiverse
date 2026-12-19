@@ -1374,7 +1374,7 @@ async function buildTray(): Promise<void> {
   trayIcon = await TrayIcon.new({
     id: "lumiverse-tray",
     icon: await loadTrayImage(),
-    iconAsTemplate: isMac,
+    iconIsTemplate: isMac,
     tooltip: "Lumiverse",
     menu,
     showMenuOnLeftClick: true,

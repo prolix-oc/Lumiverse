@@ -48,7 +48,7 @@ impl SurfaceMode {
 
     pub fn webview_background(self, backend: Backend, rgb: [u8; 3]) -> Option<[u8; 4]> {
         match (self, backend) {
-            // Wry 0.55 disables WKWebView's drawsBackground whenever a custom
+            // Wry 0.58 disables WKWebView's drawsBackground whenever a custom
             // WebView color is supplied, even if its alpha is 255. Leave it
             // unset; tint only the native Window and the opaque HTML surface.
             (Self::Opaque, Backend::WebKit) => None,

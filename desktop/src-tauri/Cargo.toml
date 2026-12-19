@@ -17,13 +17,13 @@ serde_json = "1"
 tauri-utils = "2"
 
 [dependencies]
-tauri = { version = "2", features = ["macos-private-api", "tray-icon", "image-png"] }
+tauri = { version = "2.13", features = ["macos-private-api", "tray-icon", "image-png"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-store = "2"
-tauri-plugin-global-shortcut = "=2.3.1"
+tauri-plugin-global-shortcut = "2.4"
 discord-rich-presence = "1"
 reqwest = { version = "0.13", features = ["form", "json", "stream"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -42,17 +42,17 @@ keyring = { version = "3.6.3", features = ["apple-native", "windows-native", "sy
 tauri-plugin-updater = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-window-vibrancy = "0.6"
+window-vibrancy = "0.8"
 objc2 = "0.6.4"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSArray", "NSData", "NSString", "std"] }
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["WKPreferences", "WKWebViewConfiguration", "WKUserContentController", "std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-webview2-com = "0.38.2"
+webview2-com = "0.39"
 windows-version = "0.1"
-windows-future = "0.2"
-windows = { version = "0.61", features = [
+windows-future = "0.3"
+windows = { version = "0.62", features = [
   "Foundation", "Foundation_Metadata", "Graphics", "Graphics_Capture",
   "Graphics_DirectX", "Graphics_DirectX_Direct3D11", "Media_Core",
   "Media_MediaProperties", "Media_Playback", "Media_Transcoding", "Storage_Streams", "System",
@@ -71,8 +71,8 @@ zbus = "=5.18.0"
 # Tauri/Wry does not expose Wayland background effects yet. Bind the staging
 # protocol against GTK's existing display/surface handles until that support
 # lands upstream.
-gtk = "0.18"
-webkit2gtk = { version = "2.0", features = ["v2_40"] }
+gtk = "0.19"
+webkit2gtk = { version = "3", features = ["v2_40"] }
 raw-window-handle = "0.6"
 wayland-client = { version = "0.31", features = ["system"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging"] }

@@ -42,7 +42,7 @@
     "@dnd-kit/utilities": "^3.2.2",
     "@tabler/icons-react": "^3.41.0",
     "@tanstack/react-virtual": "^3.14.21",
-    "@tauri-apps/api": "^2",
+    "@tauri-apps/api": "^2.13.0",
     "better-auth": "1.7.14",
     "clsx": "^2.1.1",
     "dompurify": "^3.5.0",

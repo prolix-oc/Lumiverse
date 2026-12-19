@@ -1614,7 +1614,7 @@ fn supports_windows_rounded_corners(build: u32) -> bool {
 
 #[cfg(any(target_os = "windows", test))]
 fn supports_windows_system_backdrop(build: u32) -> bool {
-    // This is the same cutoff used by window-vibrancy 0.6 before it selects
+    // This is the same cutoff used by window-vibrancy 0.8 before it selects
     // DWMWA_SYSTEMBACKDROP_TYPE instead of SetWindowCompositionAttribute.
     build >= 22_523
 }
@@ -1633,9 +1633,9 @@ fn apply_frontend_native_appearance(
 
         // The semantic macOS material follows the system appearance itself.
         let _ = dark;
-        // Tauri 2.11 does not clear macOS vibrancy when `set_effects(None)` is
-        // called. Manage the tagged NSVisualEffectView directly so blur can be
-        // disabled while retaining a translucent document tint.
+        // Manage the tagged NSVisualEffectView directly so blur can be cleared
+        // or updated with explicit error reporting while retaining a
+        // translucent document tint.
         let material = blur.then(|| match blur_intensity {
             "subtle" => NSVisualEffectMaterial::WindowBackground,
             "strong" => NSVisualEffectMaterial::HudWindow,
