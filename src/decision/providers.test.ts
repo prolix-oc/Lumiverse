@@ -50,13 +50,61 @@ describe("Decision provider adapters", () => {
     expect(decisionEvaluationUrl({ provider: "openrouter", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/alpha/decisions");
     expect(decisionEvaluationUrl({ provider: "nanogpt" })).toBe("https://nano-gpt.com/api/v1/decisions");
     expect(decisionEvaluationUrl({ provider: "nanogpt", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/decisions");
+    expect(decisionEvaluationUrl({ provider: "nvidia-nim" })).toBe("https://integrate.api.nvidia.com/v1/systemone");
+    expect(decisionEvaluationUrl({ provider: "nvidia-nim", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/systemone");
     expect(() => decisionEvaluationUrl({ provider: "typesafe", api_url: "https://key@provider.test/v1" })).toThrow();
   });
   test("lists the built-in Decision providers", () => {
-    expect(listProviders().map((provider) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception"]);
+    expect(listProviders().map((provider) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception", "nvidia-nim"]);
     expect(listProviders().find((provider) => provider.id === "nanogpt")?.capabilities).toEqual({
       apiKeyRequired: true, defaultUrl: "https://nano-gpt.com/api/v1", suggestedModel: "typesafe/jev-latest", modelListStyle: "dynamic",
     });
+    expect(listProviders().find((provider) => provider.id === "nvidia-nim")).toEqual({
+      id: "nvidia-nim", name: "NVIDIA NIM", capabilities: {
+        apiKeyRequired: true, defaultUrl: "https://integrate.api.nvidia.com/v1", suggestedModel: "nvidia/nemotron-3.5-decision-8b", modelListStyle: "dynamic",
+      },
+    });
+  });
+  test("discovers NVIDIA Build models that advertise the System One route", async () => {
+    globalThis.fetch = (async (url: any, init: any) => {
+      expect(String(url)).toBe("https://integrate.api.nvidia.com/v1/models");
+      expect(init.headers.Authorization).toBe("Bearer nvidia-key");
+      return Response.json({ object: "list", data: [
+        { id: "nvidia/nemotron-3.5-decision-8b", supported_endpoints: ["/v1/decisions", "/v1/systemone"] },
+        { id: "perplexity-ai/pplx-decider-v1.3", supported_endpoints: ["/v1/decisions", "/v1/systemone"] },
+        { id: "nvidia/nemotron-3.5-super-vl-120b-a12b" },
+        { id: "decision-only/model", supported_endpoints: ["/v1/decisions"] },
+      ] });
+    }) as unknown as typeof fetch;
+    const models = await fetchDecisionModels({ provider: "nvidia-nim" }, "nvidia-key");
+    expect(models.map(({ id }) => id)).toEqual(["nvidia/nemotron-3.5-decision-8b", "perplexity-ai/pplx-decider-v1.3"]);
+    expect(models[0]).toEqual({
+      id: "nvidia/nemotron-3.5-decision-8b", label: "nvidia/nemotron-3.5-decision-8b",
+      protocol: "supported", input_modalities: ["text"], output_modalities: ["decisions"],
+    });
+  });
+  test("NVIDIA NIM sends JSON state as text and preserves typed answers and usage", async () => {
+    const model = "nvidia/nemotron-3.5-decision-8b";
+    const input: DecisionEvaluationInput = {
+      state: { ticket: "My card was charged twice." }, assets: {}, questions: {
+        duplicate: { type: "noul", instructions: "Was there a duplicate charge?" },
+        team: { type: "choice", instructions: "Pick a team", criteria: { billing: "Payments", support: "Technical" } },
+        urgency: { type: "score", instructions: "Rate urgency", criteria: ["Routine", "Urgent"] },
+      },
+    };
+    const result = { model, answers: {
+      duplicate: { type: "noul", noul: 0.97, probabilities: { yes: 0.97, no: 0.03 }, confidence: 0.97 },
+      team: { type: "choice", choice: "billing", probabilities: { billing: 0.9, support: 0.1 }, confidence: 0.9 },
+      urgency: { type: "score", score: 0.25, legend: { "0": "Routine", "1": "Urgent" }, probabilities: { "0": 0.75, "1": 0.25 }, confidence: 0.75 },
+    }, usage: { input_tokens: 48, output_tokens: 3 } } as const;
+    globalThis.fetch = (async (url: any, init: any) => {
+      expect(String(url)).toBe("https://integrate.api.nvidia.com/v1/systemone");
+      expect(init.method).toBe("POST");
+      expect(init.headers.Authorization).toBe("Bearer nvidia-key");
+      expect(JSON.parse(init.body)).toEqual({ model, state: JSON.stringify(input.state), questions: input.questions });
+      return Response.json(result);
+    }) as unknown as typeof fetch;
+    expect(await evaluateProviderDecision({ provider: "nvidia-nim", model, default_parameters: {} }, "nvidia-key", input)).toEqual(result);
   });
   test("normalizes TypeSafe model names without synthesizing versioned IDs", async () => {
     globalThis.fetch = (async (url: any, init: any) => {

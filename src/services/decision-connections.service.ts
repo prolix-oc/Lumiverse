@@ -146,7 +146,7 @@ export async function listConnectionModels(userId: string, id: string): Promise<
 }
 export async function testConnection(userId: string, id: string): Promise<{ success: boolean; message: string; provider: string }> {
   const result = await listConnectionModels(userId, id);
-  // Some catalogs (NanoGPT) are public, so this only proves catalog access, not the credential.
+  // Public catalogs such as NanoGPT and NVIDIA Build can respond without validating the key.
   return {
     success: !result.error,
     message: result.error || "Model catalog access verified. No decision was run.",

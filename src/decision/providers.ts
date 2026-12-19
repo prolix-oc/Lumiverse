@@ -8,6 +8,7 @@ const PROVIDERS: DecisionProviderDTO[] = [
   { id: "typesafe", name: "TypeSafe", capabilities: { apiKeyRequired: true, defaultUrl: "https://api.typesafe.ai/v1", suggestedModel: "jev-latest", modelListStyle: "dynamic" } },
   { id: "nanogpt", name: "NanoGPT", capabilities: { apiKeyRequired: true, defaultUrl: "https://nano-gpt.com/api/v1", suggestedModel: "typesafe/jev-latest", modelListStyle: "dynamic" } },
   { id: "inception", name: "Inception", capabilities: { apiKeyRequired: true, defaultUrl: "https://api.inceptionlabs.ai/v1", suggestedModel: "mercury-decide", modelListStyle: "dynamic" } },
+  { id: "nvidia-nim", name: "NVIDIA NIM", capabilities: { apiKeyRequired: true, defaultUrl: "https://integrate.api.nvidia.com/v1", suggestedModel: "nvidia/nemotron-3.5-decision-8b", modelListStyle: "dynamic" } },
 ];
 export function listProviders(): DecisionProviderDTO[] { return structuredClone(PROVIDERS); }
 export function getProvider(id: string): DecisionProviderDTO {
@@ -53,6 +54,7 @@ function decisionModelPricing(value: unknown): Record<string, string> | undefine
 }
 export async function fetchDecisionModels(profile: { provider: string; api_url?: string }, apiKey: string, signal?: AbortSignal): Promise<DecisionModelDTO[]> {
   const provider = getProvider(profile.provider);
+  const isNvidia = provider.id === "nvidia-nim";
   const url = new URL(`${resolveDecisionApiUrl(profile)}/models`);
   if (profile.provider === "openrouter") url.searchParams.set("output_modalities", "decisions");
   else if (profile.provider === "nanogpt") url.searchParams.set("detailed", "true");
@@ -70,15 +72,17 @@ export async function fetchDecisionModels(profile: { provider: string; api_url?:
     // Inception advertises modalities at the top level and mixes chat and decision models.
     const architecture = profile.provider === "inception" ? item : isRecord(item.architecture) ? item.architecture : {};
     if (profile.provider === "inception" && (!Array.isArray(item.supported_endpoints) || !item.supported_endpoints.includes("decisions"))) continue;
-    const inputModalities = Array.isArray(architecture.input_modalities) ? architecture.input_modalities.filter((v): v is string => typeof v === "string") : [];
-    const outputModalities = Array.isArray(architecture.output_modalities) ? architecture.output_modalities.filter((v): v is string => typeof v === "string") : [];
+    // NVIDIA Build advertises full route paths in its shared model catalog.
+    if (isNvidia && (!Array.isArray(item.supported_endpoints) || !item.supported_endpoints.includes("/v1/systemone"))) continue;
+    const inputModalities = isNvidia ? ["text"] : Array.isArray(architecture.input_modalities) ? architecture.input_modalities.filter((v): v is string => typeof v === "string") : [];
+    const outputModalities = isNvidia ? ["decisions"] : Array.isArray(architecture.output_modalities) ? architecture.output_modalities.filter((v): v is string => typeof v === "string") : [];
     if (profile.provider === "openrouter" && Array.isArray(architecture.output_modalities) && !architecture.output_modalities.includes("decisions")) continue;
     // NanoGPT mixes chat and decision models in one detailed catalog; keep only Decision models.
     if (profile.provider === "nanogpt" && !outputModalities.includes("decisions")) continue;
-    const supported = profile.provider === "inception" || profile.provider === "typesafe" || profile.provider === "nanogpt" || /^~?typesafe\/jev-|^(cloudflare\/clef|perplexity\/pplx-decider|upstage\/solar-decide|inception\/mercury-decide|liquid\/d1|openai\/gpt-6-luna-decisions)/.test(id);
+    const supported = isNvidia || profile.provider === "inception" || profile.provider === "typesafe" || profile.provider === "nanogpt" || /^~?typesafe\/jev-|^(cloudflare\/clef|perplexity\/pplx-decider|upstage\/solar-decide|inception\/mercury-decide|liquid\/d1|openai\/gpt-6-luna-decisions)/.test(id);
     const pricing = decisionModelPricing(item.pricing);
     models.set(id, {
-      id, label: (profile.provider === "openrouter" || profile.provider === "nanogpt" || profile.provider === "inception") && typeof item.name === "string" ? item.name : id,
+      id, label: profile.provider !== "typesafe" && typeof item.name === "string" ? item.name : id,
       ...(typeof item.description === "string" ? { description: item.description } : {}),
       ...(profile.provider === "typesafe" ? { input_modalities: ["text", "image"] } : inputModalities.length ? { input_modalities: inputModalities } : {}),
       ...(outputModalities.length ? { output_modalities: outputModalities } : {}),
@@ -116,7 +120,13 @@ async function requestProviderDecision(profile: DecisionProviderProfile, apiKey:
   if (isUnsupportedDecisionModel(profile.provider, model)) throw new DecisionValidationError("This model uses chat completions and does not support the Decision API");
   const images = usesDecisionImages(input);
   if (images && profile.provider !== "typesafe") throw new DecisionValidationError("Images and Box questions need a TypeSafe Decision connection");
-  const body = { ...validateDecisionParameters(profile.provider, profile.default_parameters), model, state: input.state, questions: input.questions, ...(input.assets ? { assets: input.assets } : {}) };
+  const isNvidia = provider.id === "nvidia-nim";
+  // NVIDIA Build's hosted API expects text state. Encode structured state as JSON text.
+  const state = isNvidia && typeof input.state !== "string" ? JSON.stringify(input.state) : input.state;
+  const body = {
+    ...validateDecisionParameters(profile.provider, profile.default_parameters), model, state, questions: input.questions,
+    ...(input.assets && !isNvidia ? { assets: input.assets } : {}),
+  };
   signal?.throwIfAborted();
   onDispatch?.();
   return fetchProviderJson<unknown>(provider.name, "decision evaluation", decisionEvaluationUrl(profile), {
