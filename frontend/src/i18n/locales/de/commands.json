@@ -274,7 +274,8 @@
     "noResults": "Keine Ergebnisse für „{{query}}“",
     "listAria": "Befehle",
     "messages": "Nachrichten",
-    "allResults": "Alles nach „{{query}}“ durchsuchen"
+    "allResults": "Alles nach „{{query}}“ durchsuchen",
+    "open": "Suchen"
   },
   "confirm": {
     "forkChat": {

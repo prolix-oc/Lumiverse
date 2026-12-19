@@ -274,7 +274,8 @@
     "noResults": "No results for \"{{query}}\"",
     "listAria": "Commands",
     "messages": "Messages",
-    "allResults": "Search everything for “{{query}}”"
+    "allResults": "Search everything for “{{query}}”",
+    "open": "Search"
   },
   "confirm": {
     "forkChat": {

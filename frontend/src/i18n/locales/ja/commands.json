@@ -274,7 +274,8 @@
     "noResults": "「{{query}}」の結果はありません",
     "listAria": "コマンド",
     "messages": "メッセージ",
-    "allResults": "「{{query}}」をすべて検索"
+    "allResults": "「{{query}}」をすべて検索",
+    "open": "検索"
   },
   "confirm": {
     "forkChat": {

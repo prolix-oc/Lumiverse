@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useCallback, useState } fr
 import { useTranslation } from 'react-i18next'
 import { useOutletContext, useNavigate, useParams, useLocation } from 'react-router'
 import { createPortal } from 'react-dom'
-import { ArrowUp, List, ListChecks, LoaderCircle, Pencil, UserRound, X } from 'lucide-react'
+import { ArrowUp, List, ListChecks, LoaderCircle, Pencil, Search, UserRound, X } from 'lucide-react'
 import { useStore } from '@/store'
 import { toast } from '@/lib/toast'
 import { chatsApi, messagesApi } from '@/api/chats'
@@ -251,6 +251,7 @@ export default function ChatView() {
   const setMessageSelectMode = useStore((s) => s.setMessageSelectMode)
   const activeModal = useStore((s) => s.activeModal)
   const commandPaletteOpen = useStore((s) => s.commandPaletteOpen)
+  const openCommandPalette = useStore((s) => s.openCommandPalette)
   const toggleSelectMode = useCallback(() => {
     setMessageSelectMode(!messageSelectMode)
   }, [messageSelectMode, setMessageSelectMode])
@@ -1363,6 +1364,10 @@ export default function ChatView() {
             <div data-spindle-mount="chat_header_right" data-spindle-scope={`chat:${chatId}:header-right`} style={{ display: 'contents' }} />
             <div ref={chatTopDockRef} className={styles.chatToolbar} data-spindle-mount="chat_top_dock" data-spindle-scope={`chat:${chatId}:top-dock`} data-dock-request={chatTopDockRequest} data-native-action-side={nativeDockActionSide}>
               <div className={styles.nativeDockActions}>
+                {/* Touch devices have no Ctrl/Cmd+K, so the palette needs a tap target. */}
+                <button type="button" className={styles.toolbarBtn} onClick={openCommandPalette} title={t('commands:palette.open')} aria-label={t('commands:palette.open')}>
+                  <Search size={14} />
+                </button>
                 {showNativeSelectMessages && (
                   <button type="button" className={clsx(styles.toolbarBtn, messageSelectMode && styles.toolbarBtnActive)} onClick={toggleSelectMode} title={messageSelectMode ? t('chatView.exitSelectionMode') : t('chatView.selectMessages')} aria-label={messageSelectMode ? t('chatView.exitSelectionMode') : t('chatView.selectMessages')} aria-pressed={messageSelectMode}>
                     <ListChecks size={14} />

@@ -274,7 +274,8 @@
     "noResults": "没有与「{{query}}」匹配的结果",
     "listAria": "命令",
     "messages": "消息",
-    "allResults": "搜索“{{query}}”的所有结果"
+    "allResults": "搜索“{{query}}”的所有结果",
+    "open": "搜索"
   },
   "confirm": {
     "forkChat": {

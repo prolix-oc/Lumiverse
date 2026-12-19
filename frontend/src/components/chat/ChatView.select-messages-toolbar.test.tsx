@@ -333,6 +333,7 @@ describe('ChatView native select-messages toolbar', () => {
           expect(nativeGroup.parentElement).toBe(toolbar)
 
           const expectedLabels = [
+            'commands:palette.open',
             visibility.select && 'chatView.selectMessages',
             visibility.oldest && 'scrollToTop',
             visibility.browse && 'messageNavigator.open',
@@ -381,8 +382,8 @@ describe('ChatView native select-messages toolbar', () => {
 
         expect(nativeLabels(nativeGroup)).toEqual(
           suiteEnabled
-            ? ['chatView.selectMessages', 'messageNavigator.open']
-            : ['chatView.selectMessages', 'scrollToTop', 'messageNavigator.open'],
+            ? ['commands:palette.open', 'chatView.selectMessages', 'messageNavigator.open']
+            : ['commands:palette.open', 'chatView.selectMessages', 'scrollToTop', 'messageNavigator.open'],
         )
         expect(nativeOldest.length).toBe(suiteEnabled ? 0 : 1)
         expect(toolbarOldest.length).toBe(suiteEnabled ? 1 : 0)

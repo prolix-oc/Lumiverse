@@ -274,7 +274,8 @@
     "noResults": "\"{{query}}\"에 대한 결과 없음",
     "listAria": "명령어",
     "messages": "메시지",
-    "allResults": "“{{query}}” 모두 검색"
+    "allResults": "“{{query}}” 모두 검색",
+    "open": "검색"
   },
   "confirm": {
     "forkChat": {
