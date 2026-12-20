@@ -127,7 +127,15 @@ With this opt-in, stored messages on characters whose extension namespace has `d
 
 Check `spindle.host.capabilities['owned-preset-evaluation-v1'] >= 1` before importing preset templates in a foreign macro dialect. Register a macro interceptor with `handlesOwnedSources: true` and save `prompt_owner: true` under `preset.metadata[manifest.identifier]`. The host rejects multiple owner claims. If the only owner is unavailable, the host rejects evaluation unless that namespace explicitly sets `prompt_owner_fallback: 'host'`.
 
-Preset blocks and supported preset prompt settings are sent to the owner using `phase: 'prompt'` and the source hints `prompt_source:preset_block` and `prompt_source:preset_setting`. Blocks can be dispatched even when empty or free of macros. Chat history and the dedicated World Info placement markers still use host assembly. Character system instructions, post-history instructions, and the author's note are available in the macro context for the owner to place explicitly. Prompt-target regex and configured message formatting can still affect the assembled request.
+Preset blocks and supported preset prompt settings are sent to the owner using `phase: 'prompt'` and the source hints `prompt_source:preset_block` and `prompt_source:preset_setting`. Blocks can be dispatched even when empty or free of macros. The host assembles history and World Info unless the owner opts into the level 2 features below. Character system instructions, post-history instructions, and the author's note are available in the macro context for the owner to place explicitly. Prompt-target regex and configured message formatting can still affect the assembled request.
+
+Level 2 of `owned-preset-evaluation-v1` adds owner-rendered history, scoped World Info placement and read-only previews. Extensions that depend on these features must check for a numeric value of at least 2 before converting an existing preset.
+
+Set `prompts.promptBehavior.ownerHistory` to `"macros"` to render marked turns or `"all"` for every visible turn. The host sends one `prompt_source:preset_history` call when it has turns or example dialogue to render. The template is the example dialogue and `ctx.env.extra.presetHistoryTurns` contains ordered objects with `role`, `content` and `greeting`. Full history includes an empty opening for a solo card with no greeting. Hidden drafts and compressed turns are excluded.
+
+Return `{ text: "", history: { examples, turns } }`. Each example contains a role, content and an optional name. Return exactly one result per input turn, with a role, content and an optional boolean `nameAdded`. A blank result omits the turn unless it contains attachments. The host keeps source identities on persisted turns only and preserves consecutive user roles.
+
+Set `includeNewChatPromptInHistory` to `true` on the same object to include the opening separator and placed lore in the history sequence. Interceptors can identify a synthetic separator by `__isHistoryPrefix`, an example or inserted history entry by `__isHistoryItem`, and a preformatted name by `__historyNameAdded`.
 
 | Field | Contents |
 |---|---|
