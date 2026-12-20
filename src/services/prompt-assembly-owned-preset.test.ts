@@ -19,7 +19,7 @@ import { createConnection } from "./connections.service";
 import { dryRunGeneration, stopGenerationSweep } from "./generate.service";
 import { createPersona } from "./personas.service";
 import { createPreset } from "./presets.service";
-import { assemblePrompt, isChatHistoryMessage } from "./prompt-assembly.service";
+import { assemblePrompt, isChatHistoryMessage, isOpaqueMacroOutputMessage } from "./prompt-assembly.service";
 import * as assemblyWorker from "./prompt-assembly-worker-client";
 import { createRegexScript } from "./regex-scripts.service";
 import { putSetting } from "./settings.service";
@@ -866,7 +866,8 @@ describe("owned preset evaluation contract", () => {
       expect(messages.map(m => m.content)).toEqual(["Example", "[Start]", "Guide: Hello", "{{user}}"]);
       expect(messages[0]).toMatchObject({ name: "example_user", __isHistoryItem: true });
       expect(messages[0]).not.toHaveProperty("sourceMessageId");
-      expect(messages[2]).toMatchObject({ __historyNameAdded: true });
+      expect(messages[2]).toMatchObject({ __historyNameAdded: true, __isHistoryGreeting: true });
+      expect(messages[3]).not.toHaveProperty("__isHistoryGreeting");
       expect(messages[3].role).toBe("system");
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["Guide: Hello", "{{user}}"]);
       invalid = true;
@@ -925,7 +926,7 @@ describe("owned preset evaluation contract", () => {
     });
 
     test("owned depth placement counts the standalone prefix without assigning a source ID", async () => {
-      registerOwner(async ctx => ctx.template);
+      registerOwner(async ctx => ctx.env.extra.worldInfoEntryId === row.id ? "Owned {{user}}" : ctx.template);
       const book = createWorldBook(USER_ID, { name: "Depth" });
       const row = createEntry(USER_ID, book.id, { constant: true, content: "Depth" })!;
       cleanups.push(worldInfoInterceptorChain.register({
@@ -946,8 +947,9 @@ describe("owned preset evaluation contract", () => {
         prompt_order: [block({ marker: "chat_history" })],
       });
       const { messages } = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
-      expect(messages.map(m => m.content)).toEqual(["[Opening]", "Depth", "One", "Two"]);
-      expect(messages[1]).toMatchObject({ __isHistoryItem: true });
+      expect(messages.map(m => m.content)).toEqual(["[Opening]", "Owned {{user}}", "One", "Two"]);
+      expect(messages[1]).toMatchObject({ role: "system", __isHistoryItem: true });
+      expect(isOpaqueMacroOutputMessage(messages[1])).toBe(true);
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One", "Two"]);
     });
 

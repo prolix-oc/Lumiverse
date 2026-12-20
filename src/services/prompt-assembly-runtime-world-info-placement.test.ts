@@ -3,6 +3,7 @@ import type { LlmMessage } from "../llm/types";
 import type { WorldBookEntry } from "../types/world-book";
 import {
   buildRuntimeWorldInfoChatPlacements,
+  insertBlocksIntoTaggedHistory,
   insertRuntimeWorldInfoIntoTaggedHistory,
   repositionRuntimeWorldInfoInTaggedHistory,
   type RuntimeWorldInfoChatPlacementEntry,
@@ -162,6 +163,31 @@ describe("runtime world-info chat placement", () => {
       "h2",
       "h3",
       "tail",
+    ]);
+  });
+
+  test("owned slice boundaries count examples, the prefix and depth lore even after clipping", () => {
+    const messages: LlmMessage[] = [
+      { role: "system", content: "rules" },
+      { role: "user", content: "example", __isHistoryItem: true },
+      { role: "system", content: "prefix", __isHistoryPrefix: true },
+      history("old"), history("last"),
+      { role: "assistant", content: "tail" },
+    ];
+    const entries = [placement("lore", 0, "from_end")];
+    insertRuntimeWorldInfoIntoTaggedHistory(messages, entries, messages.length, true);
+    insertBlocksIntoTaggedHistory(messages, [
+      { role: "assistant", content: "start", depth: 5, opaque: true },
+      { role: "assistant", content: "middle", depth: 4, opaque: true },
+      { role: "assistant", content: "end", depth: 1, opaque: true },
+    ], true);
+    expect(messages.map(m => m.content)).toEqual([
+      "rules", "start", "example", "middle", "prefix", "old", "last", "end", "lore", "tail",
+    ]);
+    messages.splice(messages.findIndex(m => m.content === "old"), 1);
+    repositionRuntimeWorldInfoInTaggedHistory(messages, entries);
+    expect(messages.map(m => m.content)).toEqual([
+      "rules", "start", "middle", "example", "prefix", "last", "end", "lore", "tail",
     ]);
   });
 

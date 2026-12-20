@@ -12,7 +12,7 @@ export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
 }
 
 export type WorldInfoRuntimePlacementDTO =
-  | WorldInfoInterceptorPlacementDTO
+  | (WorldInfoInterceptorPlacementDTO & { readonly owned?: true })
   | WorldInfoInterceptorOutletOnlyPlacementDTO
   | {
       readonly type: "preset_block";
@@ -429,7 +429,9 @@ export class WorldInfoInterceptorChain {
           if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan));
           const placement = normalizePlacement(m.placement);
           if (placement && (placement.type !== "preset_block" || ownsPreset)) {
-            placementByEntryId.set(m.id, placement);
+            placementByEntryId.set(m.id, ownsPreset && placement.type === "chat_depth"
+              ? { ...placement, owned: true }
+              : placement);
           }
           if (m.outputOrder === "insertion") {
             insertionOrderByEntryId.set(m.id, handler.extensionId);

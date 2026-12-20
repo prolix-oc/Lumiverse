@@ -370,6 +370,7 @@ describe("world info interceptor runtime placement", () => {
             role: "assistant",
             depth: 3,
             direction: "from_start",
+            owned: true,
           },
         }],
       }),
