@@ -32,6 +32,13 @@ function message(overrides: Partial<Message>): Message {
 }
 
 describe("Loom prompt behavior", () => {
+  test("limits history options to supported owned preset modes", () => {
+    const opts = { ownerHistory: "macros", includeNewChatPromptInHistory: true };
+    expect(resolvePromptBehavior(opts)).toMatchObject(opts);
+    expect(resolvePromptBehavior({ ownerHistory: true, includeNewChatPromptInHistory: "yes" }))
+      .toEqual(DEFAULT_PROMPT_BEHAVIOR);
+  });
+
   test("resolves partial and malformed persisted behavior without overriding explicit opt-outs", () => {
     const resolved = resolvePromptBehavior({
       emptySendNudge: "",

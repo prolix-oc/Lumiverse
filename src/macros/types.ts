@@ -277,7 +277,13 @@ export interface MacroDiagnostic {
 // EVALUATE RESULT
 // ============================================================================
 
+export interface OwnedPresetHistory {
+  examples: { role: "system" | "user" | "assistant"; content: string; name?: string }[];
+  turns: { role: "system" | "user" | "assistant"; content: string; nameAdded?: boolean }[];
+}
+
 export interface EvaluateResult {
+  history?: OwnedPresetHistory;
   text: string;
   diagnostics: MacroDiagnostic[];
   /** `<scope>:<key>` variable reads, plus reserved `context:presetHistory:<chatId>`
