@@ -318,7 +318,7 @@ export class WorldInfoMatcher {
   }
 
   private compileLiterals(entry: WorldBookEntry): boolean {
-    for (const key of [...entry.key, ...entry.keysecondary]) {
+    for (const key of entry.selective ? [...entry.key, ...entry.keysecondary] : entry.key) {
       if (this.literals.has(key)) continue;
       const end = key.lastIndexOf("/");
       if (!key.startsWith("/") || end <= 0) return false;
@@ -371,7 +371,7 @@ export class WorldInfoMatcher {
       }
     };
     run(entry.key, "primary");
-    run(entry.keysecondary, "secondary");
+    if (!entry.runtimeScan?.regexLiterals || entry.selective) run(entry.keysecondary, "secondary");
   }
 
   shouldActivate(entry: WorldBookEntry, state: ScanState): boolean {

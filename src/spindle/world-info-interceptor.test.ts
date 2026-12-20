@@ -100,6 +100,15 @@ describe("prompt-local scan options", () => {
     await expect(project(base, { secondaryGroups: [[]] })).rejects.toThrow(/secondaryGroups/);
   });
 
+  test("ignores disabled secondary regex literals even when reusing a scan cache", async () => {
+    const base = { ...makeEntry("stale"), key: ["/dragon/i"], keysecondary: ["old"], use_regex: true };
+    const optional = await project({ ...base, selective: false }, { regexLiterals: true });
+    const required = await project({ ...base, selective: true }, { regexLiterals: true });
+    expect(matches(optional, "DRAGON")).toBe(true);
+    expect(matches(required, "DRAGON")).toBe(false);
+    expect(matches(optional, "DRAGON")).toBe(true);
+  });
+
   test("literal regex flags are scoped to the requesting view and invalid literals never match", async () => {
     const base = { ...makeEntry("pat"), key: ["/drag[o]n/i"], use_regex: true };
     const row = await project(base, { regexLiterals: true });
