@@ -253,7 +253,7 @@ function conditionalEntriesForScan(
 function computeMessageSignature(messages: readonly Message[]): string {
   const hasher = new Bun.CryptoHasher("sha256");
   for (const message of messages) {
-    hasher.update(JSON.stringify({ id: message.id, content: message.content }));
+    hasher.update(JSON.stringify({ id: message.id, content: message.content, greeting: message.extra?.greeting === true }));
     hasher.update("\0");
   }
   return hasher.digest("hex");
@@ -284,6 +284,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       group_weight: e.group_weight,
       probability: e.probability,
       scan_depth: e.scan_depth,
+      exclude_greeting: e.exclude_greeting,
       case_sensitive: e.case_sensitive,
       match_whole_words: e.match_whole_words,
       use_regex: e.use_regex,
@@ -720,6 +721,7 @@ function scanEntryCacheValue(entry: WorldBookEntry): object {
     key: entry.key,
     keysecondary: entry.keysecondary,
     scan_depth: entry.scan_depth,
+    exclude_greeting: entry.exclude_greeting,
     case_sensitive: entry.case_sensitive,
     match_whole_words: entry.match_whole_words,
     use_regex: entry.use_regex,
@@ -737,19 +739,24 @@ function scanBaseState(
   settings: WorldInfoSettings,
 ): ScanState {
   const state = makeScanState();
-  const depthBuckets = new Map<string, Set<string>>();
-  const depthKey = (depth: number | null) => (depth === null ? "all" : String(depth));
+  const depthBuckets = new Map<string, { depth: number | null; skipGreeting: boolean; scope: Set<string> }>();
   for (const entry of conditional) {
     if (entry.key.length === 0) continue;
-    const key = depthKey(entry.scan_depth ?? settings.globalScanDepth);
-    let scope = depthBuckets.get(key);
-    if (!scope) { scope = new Set(); depthBuckets.set(key, scope); }
-    scope.add(entry.uid);
+    const depth = entry.scan_depth ?? settings.globalScanDepth;
+    const skipGreeting = entry.exclude_greeting;
+    const key = `${depth}:${skipGreeting}`;
+    let bucket = depthBuckets.get(key);
+    if (!bucket) {
+      bucket = { depth, skipGreeting, scope: new Set() };
+      depthBuckets.set(key, bucket);
+    }
+    bucket.scope.add(entry.uid);
   }
-  for (const [key, scope] of depthBuckets) {
-    const depth = key === "all" ? null : Number(key);
-    const selectedMessages = depth === null || depth <= 0 || depth >= messages.length
-      ? messages : messages.slice(-depth);
+  let withoutGreeting: Message[] | undefined;
+  for (const { depth, skipGreeting, scope } of depthBuckets.values()) {
+    const history = skipGreeting ? (withoutGreeting ??= messages.filter(m => m.extra?.greeting !== true)) : messages;
+    const selectedMessages = depth === null || depth <= 0 || depth >= history.length
+      ? history : history.slice(-depth);
     for (const message of selectedMessages) {
       matcher.scanChunk(maskWorldInfoScanExclusions(message.content), state, scope, {
         kind: "message",
