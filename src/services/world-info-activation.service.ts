@@ -285,6 +285,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       probability: e.probability,
       scan_depth: e.scan_depth,
       exclude_greeting: e.exclude_greeting,
+      scan: e.runtimeScan,
       case_sensitive: e.case_sensitive,
       match_whole_words: e.match_whole_words,
       use_regex: e.use_regex,
@@ -722,6 +723,7 @@ function scanEntryCacheValue(entry: WorldBookEntry): object {
     keysecondary: entry.keysecondary,
     scan_depth: entry.scan_depth,
     exclude_greeting: entry.exclude_greeting,
+    scan: entry.runtimeScan,
     case_sensitive: entry.case_sensitive,
     match_whole_words: entry.match_whole_words,
     use_regex: entry.use_regex,
@@ -739,24 +741,24 @@ function scanBaseState(
   settings: WorldInfoSettings,
 ): ScanState {
   const state = makeScanState();
-  const depthBuckets = new Map<string, { depth: number | null; skipGreeting: boolean; scope: Set<string> }>();
+  const depthBuckets = new Map<string, { start: number; skipGreeting: boolean; scope: Set<string> }>();
   for (const entry of conditional) {
     if (entry.key.length === 0) continue;
     const depth = entry.scan_depth ?? settings.globalScanDepth;
     const skipGreeting = entry.exclude_greeting;
-    const key = `${depth}:${skipGreeting}`;
+    const start = entry.runtimeScan?.messageStart ?? (depth !== null && depth > 0 ? -depth : 0);
+    const key = `${start}:${skipGreeting}`;
     let bucket = depthBuckets.get(key);
     if (!bucket) {
-      bucket = { depth, skipGreeting, scope: new Set() };
+      bucket = { start, skipGreeting, scope: new Set() };
       depthBuckets.set(key, bucket);
     }
     bucket.scope.add(entry.uid);
   }
   let withoutGreeting: Message[] | undefined;
-  for (const { depth, skipGreeting, scope } of depthBuckets.values()) {
+  for (const { start, skipGreeting, scope } of depthBuckets.values()) {
     const history = skipGreeting ? (withoutGreeting ??= messages.filter(m => m.extra?.greeting !== true)) : messages;
-    const selectedMessages = depth === null || depth <= 0 || depth >= history.length
-      ? history : history.slice(-depth);
+    const selectedMessages = start === 0 ? history : history.slice(start);
     for (const message of selectedMessages) {
       matcher.scanChunk(maskWorldInfoScanExclusions(message.content), state, scope, {
         kind: "message",

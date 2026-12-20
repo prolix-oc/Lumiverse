@@ -165,6 +165,7 @@ export class WorldInfoMatcher {
   private casedAC: Automaton;
   private uncasedAC: Automaton;
   private regexEntries: WorldBookEntry[];
+  private readonly literals = new Map<string, RegExp>();
   private entriesByUid: Map<string, WorldBookEntry>;
 
   private forceCaseSensitive: boolean;
@@ -181,6 +182,7 @@ export class WorldInfoMatcher {
     for (const e of entries) {
       this.entriesByUid.set(e.uid, e);
       if (e.use_regex) {
+        if (e.runtimeScan?.regexLiterals && !this.compileLiterals(e)) continue;
         if (e.key.length || e.keysecondary.length) regexEntries.push(e);
         continue;
       }
@@ -315,6 +317,21 @@ export class WorldInfoMatcher {
     }
   }
 
+  private compileLiterals(entry: WorldBookEntry): boolean {
+    for (const key of [...entry.key, ...entry.keysecondary]) {
+      if (this.literals.has(key)) continue;
+      const end = key.lastIndexOf("/");
+      if (!key.startsWith("/") || end <= 0) return false;
+      const flags = key.slice(end + 1);
+      try {
+        this.literals.set(key, new RegExp(key.slice(1, end), this.forceCaseSensitive ? flags.replace("i", "") : flags));
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private scanRegexEntry(
     entry: WorldBookEntry,
     text: string,
@@ -322,7 +339,6 @@ export class WorldInfoMatcher {
     source?: WorldInfoMatchSource,
   ) {
     const flags = this.forceCaseSensitive || entry.case_sensitive ? "g" : "gi";
-    const wholeWord = (this.forceMatchWholeWords || entry.match_whole_words) && !entry.use_regex;
     const run = (keys: string[], role: "primary" | "secondary") => {
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
@@ -332,17 +348,18 @@ export class WorldInfoMatcher {
         const hasEnoughLocatorEvidence =
           !source || (state.exactMatches.get(entry.uid)?.length ?? 0) >= 2;
         if (keyAlreadyMatched && hasEnoughLocatorEvidence) continue;
-        const pattern = wholeWord
-          ? `\\b${k.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`
-          : k;
-        const cacheKey = `${pattern}|${flags}`;
-        let regex = state.regexCache.get(cacheKey);
-        if (regex === undefined) {
-          try { regex = new RegExp(pattern, flags); } catch { regex = null; }
-          state.regexCache.set(cacheKey, regex);
+        let regex: RegExp | null | undefined;
+        if (entry.runtimeScan?.regexLiterals) {
+          regex = this.literals.get(k);
+        } else {
+          const cacheKey = `${k}|${flags}`;
+          regex = state.regexCache.get(cacheKey);
+          if (regex === undefined) {
+            try { regex = new RegExp(k, flags); } catch { regex = null; }
+            state.regexCache.set(cacheKey, regex);
+          }
         }
         if (!regex) continue;
-        regex.lastIndex = 0;
         regex.lastIndex = 0;
         const match = regex.exec(text);
         if (match) {
@@ -364,6 +381,15 @@ export class WorldInfoMatcher {
     if (!entry.selective || entry.keysecondary.length === 0) return true;
 
     const hits = state.secondaryHits.get(entry.uid);
+    const groups = entry.runtimeScan?.secondaryGroups;
+    if (groups) {
+      let offset = 0;
+      for (const group of groups) {
+        if (!group.some((_, index) => hits?.has(offset + index))) return false;
+        offset += group.length;
+      }
+      return true;
+    }
     const hitCount = hits?.size ?? 0;
     const total = entry.keysecondary.length;
 
