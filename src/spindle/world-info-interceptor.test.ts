@@ -100,6 +100,37 @@ describe("prompt-local scan options", () => {
     await expect(project(base, { secondaryGroups: [[]] })).rejects.toThrow(/secondaryGroups/);
   });
 
+  test("Risu literal matching removes comments and spaces but only splits whole words at spaces", async () => {
+    const native = makeEntry("dragon");
+    const partial = await project(native, { literalMode: "risu" });
+    const whole = await project({ ...native, match_whole_words: true }, { literalMode: "risu" });
+    expect(matches(partial, "DR A GON")).toBe(true);
+    expect(matches(partial, "DRA\nGON")).toBe(false);
+    expect(matches(partial, "{{//dragon}} {{COMMENT:dragon}}")).toBe(false);
+    expect(matches(whole, "one dragon, two")).toBe(false);
+    expect(matches(whole, "some\ndragon")).toBe(false);
+    expect(matches(whole, "one DRAGON two")).toBe(true);
+    expect(matches({ ...native, match_whole_words: true }, "dragon,")).toBe(true);
+    expect(matches(native, "DRA GON")).toBe(false);
+    const city = await project({ ...native, key: ["New York"] }, {
+      literalMode: "risu", secondaryGroups: [["River Side"], ["Park"]],
+    });
+    expect(matches(city, "NewYork", "riverside", "pa rk")).toBe(true);
+    expect(matches(city, "NewYork", "riverside", "{{//park}}")).toBe(false);
+    await expect(project(native, { literalMode: "other" } as unknown as WorldInfoScanOptions)).rejects.toThrow(/literalMode/);
+  });
+
+  test("Risu recursive literal hits keep their original offsets", async () => {
+    const seed = { ...makeEntry("seed"), constant: true, prevent_recursion: false, content: "a {{//noise}} New York." };
+    const target = await project(makeEntry("newyork"), { literalMode: "risu" });
+    const result = activateWorldInfo({ entries: [seed, target], messages: [], chatTurn: 1, wiState: {} });
+    expect(result.activatedEntries.map(row => row.id)).toContain(target.id);
+    const start = seed.content.indexOf("New York");
+    expect(result.activationProvenanceById.get(target.id)).toMatchObject({
+      exactMatch: { source: { kind: "recursive_entry", start, end: start + "New York".length } },
+    });
+  });
+
   test("ignores disabled secondary regex literals even when reusing a scan cache", async () => {
     const base = { ...makeEntry("stale"), key: ["/dragon/i"], keysecondary: ["old"], use_regex: true };
     const optional = await project({ ...base, selective: false }, { regexLiterals: true });
