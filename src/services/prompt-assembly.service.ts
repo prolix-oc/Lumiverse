@@ -3078,6 +3078,7 @@ export async function assemblePrompt(
   };
   profiler.addPhase("databank-retrieval", performance.now() - phaseStartedAt);
 
+  const ownerMetadata = presetOwner ? (preset?.metadata?.[presetOwner.extensionIdentifier] ?? {}) : undefined;
   const {
     memory: macroHandlesMemory,
     databank: macroHandlesDatabank,
@@ -3087,7 +3088,7 @@ export async function assemblePrompt(
     effectiveBlocks,
     ctx.generationType,
     focusedCharacter.tags,
-    presetOwner ? (preset?.metadata?.[presetOwner.extensionIdentifier] ?? {}) : undefined,
+    ownerMetadata,
   );
 
   // ---- Resolve #mentions in user messages ----
@@ -3308,7 +3309,7 @@ export async function assemblePrompt(
       );
       if (!content.trim()) continue;
       const role = entry.role === "user" || entry.role === "assistant" ? entry.role : "system";
-      const name = formatWorldInfoBreakdownName(`WI @ ${block.marker}`, getRuntimeWorldInfoEntryLabel(entry));
+      const name = formatWorldInfoBreakdownName(`WI @ ${block.marker ?? block.name}`, getRuntimeWorldInfoEntryLabel(entry));
       if (block.position === "in_history") {
         pendingDepthBlocks.push({
           role, content, depth: Math.max(0, block.depth || 0), blockName: name, blockId: block.id,
@@ -3376,7 +3377,9 @@ export async function assemblePrompt(
       }
     }
 
-    const slot = block.marker ? ownedSlots.get(block.marker) : undefined;
+    // Only the first description may carry a native marker. Its owned siblings have independent wrappers.
+    const slotMarker = block.marker ?? (ownerMetadata?.blockMeta?.[block.id]?.type === "description" ? "char_description" : null);
+    const slot = slotMarker ? ownedSlots.get(slotMarker) : undefined;
     if (slot) {
       if (slot.before.length) await emitOwnedEntries(block, slot.before);
       if (slot.after.length) pendingOwnedAfter = { block, entries: slot.after };

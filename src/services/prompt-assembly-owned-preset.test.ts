@@ -778,22 +778,25 @@ describe("owned preset evaluation contract", () => {
       const chat = createChat(USER_ID, { character_id: character.id });
       createMessage(chat.id, { is_user: true, name: "Kai", content: "Hi" }, USER_ID);
       const preset = createPreset(USER_ID, {
-        name: "Sections", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        name: "Sections", provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true, blockMeta: { repeat: { type: "description" } } } },
         prompts: { completionSettings: { squashSystemMessages: true }, promptBehavior: { emptySendNudge: "" } },
         prompt_order: [
           block({ id: "wi", marker: "world_info_before" }),
           block({ id: "intro", content: "Head" }),
           block({ id: "desc", marker: "char_description", role: "user", content: "[<slot>]" }),
           block({ id: "tail", role: "user", content: "Tail" }),
+          block({ id: "repeat", marker: null, role: "user", content: "(<slot>)" }),
         ],
       });
       const { messages } = await assemblePrompt({
         userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset, macroCommit: false,
       });
-      expect(seen).toEqual(["Before", "After"]);
+      expect(seen).toEqual(["Before", "After", "Before", "After"]);
       expect(messages.map(m => [m.role, m.content])).toEqual([
         ["system", "Native"], ["system", "Head\n\n[Keep {{user}}]"], ["user", "[<slot>]"],
         ["assistant", "[End]"], ["user", "Tail"],
+        ["system", "(Keep {{user}})"], ["user", "(<slot>)"], ["assistant", "(End)"],
       ]);
     });
 
