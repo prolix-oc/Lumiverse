@@ -90,6 +90,7 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
   readonly entries: readonly WorldInfoInterceptorEntryDTO[];
   readonly messages: readonly WorldInfoInterceptorMessageDTO[];
   readonly ownsPreset?: true;
+  readonly dryRun?: boolean;
   readonly chatTurn: number;
   readonly chatMetadata: Readonly<Record<string, unknown>>;
   readonly activationSettings: WorldInfoActivationSettingsDTO;

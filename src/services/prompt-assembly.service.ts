@@ -2372,6 +2372,7 @@ export async function assemblePrompt(
     wiEntries,
     {
       purpose: ctx.worldInfoQuery ? "query" : "prompt",
+      dryRun: !!ctx.worldInfoQuery || ctx.macroCommit === false,
       chatId: ctx.chatId,
       characterId: character.id,
       userId: ctx.userId,
