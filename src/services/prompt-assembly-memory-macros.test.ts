@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { join } from "node:path";
 
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
+import { macroInterceptorChain } from "../spindle/macro-interceptor";
 import { initMacros } from "../macros";
 import { macrosRoutes } from "../routes/macros.routes";
 import type { PromptBlock } from "../types/preset";
@@ -240,6 +241,49 @@ describe("memory macro placement", () => {
     // Rejecting a transferred snapshot must not mutate the source caches.
     expect(getCachedCortexResult(chat.id)).not.toBeNull();
     expect(getCachedLinkedCortexResult(chat.id)).not.toBeNull();
+  });
+
+  test("an enabled memory block in the owner's metadata receives recall exactly once", async () => {
+    enableCortex();
+    putSetting(userId, "chatMemorySettings", { injectionStrategy: "fallback" });
+    const unregister = macroInterceptorChain.register({
+      extensionId: "install-memory", extensionIdentifier: "example.memory", userId,
+      handlesOwnedSources: true, priority: 100,
+      handler: async ctx => {
+        if (ctx.env.promptBlock?.id !== "memory") return ctx.template;
+        const data = ctx.env.extra.memory as { enabled: boolean; formatted: string };
+        return data.enabled ? "<slot>" + data.formatted + "</slot>" : "";
+      },
+    });
+    try {
+      const preset = createPreset(userId, {
+        name: "Memory slots", provider: "openai",
+        metadata: { "example.memory": { prompt_owner: true, blockMeta: { memory: { type: "memory" } } } },
+        prompt_order: [
+          block("", { id: "memory", role: "user" }),
+          block("", { marker: "chat_history" }),
+        ],
+      });
+      const render = () => assemblePrompt({
+        userId, chatId: chat.id, presetOverride: preset, generationType: "normal", macroCommit: false,
+      });
+      const active = await render();
+      const recalled = active.messages.filter(m => String(m.content).includes("ENTITY_FACT"));
+      expect(recalled).toHaveLength(1);
+      expect(recalled[0]?.role).toBe("user");
+      expect(recalled[0]?.content).toContain("<slot>");
+      preset.prompt_order[0]!.enabled = false;
+      expect((await render()).memoryStats?.injectionMethod).toBe("fallback");
+      preset.prompt_order[0]!.enabled = true;
+      preset.prompt_order[0]!.injectionTrigger = ["continue"];
+      expect((await render()).memoryStats?.injectionMethod).toBe("fallback");
+      preset.prompt_order[0]!.injectionTrigger = [];
+      putSetting(userId, "chatMemorySettings", { injectionStrategy: "disabled" });
+      const off = await render();
+      expect(off.messages.some(m => String(m.content).includes("ENTITY_FACT"))).toBe(false);
+    } finally {
+      unregister();
+    }
   });
 
   test("falls back before history when Cortex macros are absent, including with macro-only chat memory", async () => {
