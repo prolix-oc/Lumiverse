@@ -81,6 +81,9 @@ export interface LlmThinkingBlock {
 }
 
 export interface LlmMessage {
+  /** Owner-local history items participate in slices without a source message ID. */
+  __isHistoryPrefix?: true;
+  __isHistoryItem?: true;
   role: "system" | "user" | "assistant";
   content: string | LlmMessagePart[];
   name?: string;

@@ -823,6 +823,33 @@ describe("owned preset evaluation contract", () => {
       expect((await run()).messages.map(m => m.content)).toEqual(["First", "Answer"]);
     });
 
+    test("owned depth placement counts the standalone prefix without assigning a source ID", async () => {
+      registerOwner(async ctx => ctx.template);
+      const book = createWorldBook(USER_ID, { name: "Depth" });
+      const row = createEntry(USER_ID, book.id, { constant: true, content: "Depth" })!;
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+        handler: async () => ({ mutated: [{ id: row.id, placement: {
+          type: "chat_depth", direction: "from_start", role: "system", depth: 1,
+        } }] }),
+      }));
+      const character = createCharacter(USER_ID, {
+        name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "One" }, USER_ID);
+      createMessage(chat.id, { is_user: false, name: "Guide", content: "Two" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Depth", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { newChatPrompt: "[Opening]", includeNewChatPromptInHistory: true, emptySendNudge: "" } },
+        prompt_order: [block({ marker: "chat_history" })],
+      });
+      const { messages } = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(messages.map(m => m.content)).toEqual(["[Opening]", "Depth", "One", "Two"]);
+      expect(messages[1]).toMatchObject({ __isHistoryItem: true });
+      expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One", "Two"]);
+    });
+
     test("routes preset utility and prefill strings to owner while keeping host promptBias native", async () => {
       const seenHints: Array<{ template: string; sourceHint?: string }> = [];
       registerOwner(async (ctx) => {
