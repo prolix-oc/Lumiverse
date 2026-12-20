@@ -118,6 +118,7 @@ function rowToWorldBookEntry(row: any): WorldBookEntry {
     prevent_recursion: !!row.prevent_recursion,
     exclude_recursion: !!row.exclude_recursion,
     delay_until_recursion: !!row.delay_until_recursion,
+    exclude_greeting: !!row.exclude_greeting,
     use_probability: !!row.use_probability,
     vectorized: !!row.vectorized,
     vector_index_status: normalizeWorldBookVectorIndexStatus(row),

@@ -5,7 +5,11 @@ import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import {
   createEntry,
   createWorldBook,
+  duplicateEntry,
+  exportWorldBook,
   getEntry,
+  importWorldBookBulk,
+  listEntries,
   normalizeImportedEntryInput,
   updateEntry,
 } from "./world-books.service";
@@ -77,6 +81,21 @@ describe("WI marker fields — persistence round trip", () => {
   });
 
   afterEach(() => closeDatabase());
+
+  test("greeting exclusion survives updates, duplication, export and bulk import", async () => {
+    const book = createWorldBook(USER_ID, { name: "Scan settings" });
+    const row = createEntry(USER_ID, book.id, { content: "lore", exclude_greeting: true })!;
+    expect(getEntry(USER_ID, row.id)?.exclude_greeting).toBe(true);
+    const copy = duplicateEntry(USER_ID, row.id)!;
+    expect(copy.exclude_greeting).toBe(true);
+    updateEntry(USER_ID, copy.id, { exclude_greeting: false });
+    expect(getEntry(USER_ID, copy.id)?.exclude_greeting).toBe(false);
+    for (const format of ["lumiverse", "character_book", "sillytavern"] as const) {
+      const exported = exportWorldBook(USER_ID, book.id, format)!;
+      const { worldBook } = await importWorldBookBulk(USER_ID, exported);
+      expect(listEntries(USER_ID, worldBook.id).map(e => e.exclude_greeting).sort()).toEqual([false, true]);
+    }
+  });
 
   test("create + read preserves wi_marker and wi_marker_side", () => {
     const book = createWorldBook(USER_ID, { name: "Markers" });
