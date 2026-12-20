@@ -1,7 +1,6 @@
 import { uuidv4 } from "../../src/utils/uuid";
-import { mkdtempSync, rmSync } from "node:fs";
 import assert from "node:assert/strict";
-import { resolve } from "node:path";
+import { basename, resolve } from "node:path";
 import { mock } from "bun:test";
 import type { CortexResult, LinkedCortexResult } from "../../src/services/memory-cortex/types";
 import type { CortexWarmJob } from "../../src/services/cortex-warm-worker";
@@ -15,8 +14,9 @@ mock.module(`${root}/src/services/cortex-warm-worker-client.ts`, () => ({
   canUseCortexWorker: () => true,
   warmCortexInWorker: async (job: CortexWarmJob) => { warmJobs.push(job); return warmResult; },
 }));
-const dataDir = mkdtempSync("/private/tmp/lumiverse-memory-worker-");
-process.env.DATA_DIR = dataDir;
+if (!process.env.DATA_DIR || !basename(process.env.DATA_DIR).startsWith("lumiverse-memory-worker-")) {
+  throw new Error("Run this fixture through the disposable prompt assembly worker test.");
+}
 delete process.env.LUMIVERSE_PROMPT_ASSEMBLY_WORKER;
 (globalThis as any).__LUMIVERSE_ASSEMBLY_WORKER = true;
 const { initDatabase, closeDatabase, getDb } = await import("../../src/db/connection.ts");
@@ -191,6 +191,5 @@ try {
 } finally {
   releaseIdlePromptAssemblyWorkers();
   closeDatabase();
-  rmSync(dataDir, { recursive: true, force: true });
 }
 process.exit(0);
