@@ -2397,7 +2397,8 @@ export async function assemblePrompt(
       },
     },
     ctx.userId,
-    wiSources.bookSourceMap
+    wiSources.bookSourceMap,
+    presetOwner?.extensionIdentifier,
   );
   for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);
   const worldInfoSettings: WorldInfoSettings = {
@@ -2591,6 +2592,19 @@ export async function assemblePrompt(
 
   if (ctx.worldInfoQuery?.ownedPresetSnapshot) {
     return { messages: [], breakdown: [], parameters: {}, ownedPresetWorldInfoEntries };
+  }
+  // Owner-rendered entries stay in the snapshot and budget, bypassing the native macro pass.
+  const ownedSlots = new Map<string, { before: WorldBookEntry[]; after: WorldBookEntry[] }>();
+  if (presetOwner) {
+    for (const entry of outputWorldInfo) {
+      const target = interception.placementByEntryId.get(entry.id);
+      if (target?.type !== "preset_block") continue;
+      const slot = ownedSlots.get(target.marker) ?? { before: [], after: [] };
+      if (target.prepend) slot[target.side].unshift(entry);
+      else slot[target.side].push(entry);
+      ownedSlots.set(target.marker, slot);
+      runtimePlacementIds.add(entry.id);
+    }
   }
   const excludedFromCacheIds =
     runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
@@ -3228,11 +3242,40 @@ export async function assemblePrompt(
   // blocks like chat_history, which push several messages before the loop
   // advances. The final block's after-entries are flushed after the loop.
   let pendingPinnedAfter: PinnedMarkerEntry[] | null = null;
+  let pendingOwnedAfter: { block: PromptBlock; entries: WorldBookEntry[] } | undefined;
+  const emitOwnedEntries = async (block: PromptBlock, entries: WorldBookEntry[]) => {
+    for (const entry of entries) {
+      ctx.signal?.throwIfAborted();
+      const content = await evaluatePromptBlockContent(
+        block.content || "",
+        { ...macroEnv, extra: { ...macroEnv.extra, worldInfoEntryId: entry.id } },
+        block, presetOwner, assemblyId,
+      );
+      if (!content.trim()) continue;
+      const role = entry.role === "user" || entry.role === "assistant" ? entry.role : "system";
+      const name = formatWorldInfoBreakdownName(`WI @ ${block.marker}`, getRuntimeWorldInfoEntryLabel(entry));
+      if (block.position === "in_history") {
+        pendingDepthBlocks.push({
+          role, content, depth: Math.max(0, block.depth || 0), blockName: name, blockId: block.id,
+          worldInfo: true, opaque: true,
+        });
+      } else {
+        const message = markAsWorldInfoEntry({ role, content });
+        markAsOpaqueMacroOutput(message);
+        result.push(message);
+        breakdown.push({ type: "world_info", name, role, content });
+      }
+    }
+  };
 
   for (const block of effectiveBlocks) {
     // Flush the previous block's marker-pinned "after" entries before this
     // iteration emits anything. Runs unconditionally — it belongs to the
     // previous block, so it must land even if this block is skipped below.
+    if (pendingOwnedAfter) {
+      await emitOwnedEntries(pendingOwnedAfter.block, pendingOwnedAfter.entries);
+      pendingOwnedAfter = undefined;
+    }
     if (pendingPinnedAfter) {
       pushPinnedMarkerEntries(result, breakdown, pendingPinnedAfter);
       pendingPinnedAfter = null;
@@ -3276,6 +3319,12 @@ export async function assemblePrompt(
       if (pin.after.length > 0) {
         pendingPinnedAfter = pin.after;
       }
+    }
+
+    const slot = block.marker ? ownedSlots.get(block.marker) : undefined;
+    if (slot) {
+      if (slot.before.length) await emitOwnedEntries(block, slot.before);
+      if (slot.after.length) pendingOwnedAfter = { block, entries: slot.after };
     }
 
     // ---- Handle by marker type ----
@@ -3837,6 +3886,7 @@ export async function assemblePrompt(
     }
   }
   // Trailing flush: the final emitting block's marker-pinned "after" entries.
+  if (pendingOwnedAfter) await emitOwnedEntries(pendingOwnedAfter.block, pendingOwnedAfter.entries);
   if (pendingPinnedAfter) {
     pushPinnedMarkerEntries(result, breakdown, pendingPinnedAfter);
     pendingPinnedAfter = null;

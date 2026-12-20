@@ -5207,6 +5207,7 @@ export class WorkerHost {
     this.worldInfoInterceptorUnregister?.();
     const unregister = worldInfoInterceptorChain.register({
       extensionId: this.extensionId,
+      extensionIdentifier: this.manifest.identifier,
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: WorldInfoInterceptorCtxDTO) => {
