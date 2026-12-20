@@ -1719,7 +1719,7 @@ function detectPromptContentPlacements(
   blocks: PromptBlock[],
   generationType: GenerationType,
   characterTags: string[],
-  skipNativeMacroScan = false,
+  ownerMetadata?: { blockMeta?: Record<string, { type?: string }> },
 ): { memory: boolean; databank: boolean; systemPrompt: boolean; postHistoryInstructions: boolean } {
   const usage = { memory: false, databank: false, systemPrompt: false, postHistoryInstructions: false };
   for (const block of blocks) {
@@ -1727,11 +1727,15 @@ function detectPromptContentPlacements(
     // This lets presets suppress a card field without fallback re-injecting it.
     if (block.marker === "system_prompt") usage.systemPrompt = true;
     if (block.marker === "post_history_instructions") usage.postHistoryInstructions = true;
-    if (skipNativeMacroScan) continue;
-    if (!block.enabled || !block.content) continue;
+    if (!block.enabled) continue;
     if (block.injectionTrigger?.length && !block.injectionTrigger.includes(generationType)) continue;
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, characterTags)) continue;
-    if (block.marker && STRUCTURAL_MARKERS.has(block.marker)) continue;
+    if (ownerMetadata) {
+      // An owned memory slot can have an empty template. Only active slots suppress fallback.
+      if (ownerMetadata.blockMeta?.[block.id]?.type === "memory") usage.memory = true;
+      continue;
+    }
+    if (!block.content || (block.marker && STRUCTURAL_MARKERS.has(block.marker))) continue;
 
     const pendingNodes: AstNode[] = [...parse(block.content)];
     while (pendingNodes.length > 0) {
@@ -3033,7 +3037,7 @@ export async function assemblePrompt(
     effectiveBlocks,
     ctx.generationType,
     focusedCharacter.tags,
-    presetOwner !== null,
+    presetOwner ? (preset?.metadata?.[presetOwner.extensionIdentifier] ?? {}) : undefined,
   );
 
   // ---- Resolve #mentions in user messages ----
