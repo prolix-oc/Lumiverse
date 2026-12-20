@@ -524,6 +524,7 @@ interface SpindleContext {
   personaId?: string;
   generationType: string;
   dryRun?: boolean;
+  isDryRun?: boolean;
   userId?: string;
   cancelGeneration?: boolean;
   activatedWorldInfo?: ActivatedWorldInfoEntry[];
@@ -1076,6 +1077,7 @@ async function runPromptPipeline(opts: {
     personaId: opts.personaId,
     generationType: opts.generationType,
     dryRun: opts.isDryRun === true,
+    isDryRun: opts.isDryRun === true,
     userId: opts.userId,
   };
   if (contextHandlerChain.count > 0) {
@@ -1084,7 +1086,10 @@ async function runPromptPipeline(opts: {
       opts.userId,
       opts.signal,
     )) as SpindleContext | undefined;
-    if (handled) spindleContext = { ...handled, frontendSessionId: opts.frontendSessionId };
+    if (handled) spindleContext = {
+      ...handled, frontendSessionId: opts.frontendSessionId,
+      dryRun: opts.isDryRun === true, isDryRun: opts.isDryRun === true,
+    };
     if (spindleContext.cancelGeneration === true) {
       throw new GenerationCancelledByExtensionError();
     }
