@@ -870,6 +870,34 @@ describe("owned preset evaluation contract", () => {
       await expect(run()).rejects.toThrow(OwnedMacroResultError);
     });
 
+    test("supports a rendered empty opening in the full history without inventing a stored message", async () => {
+      const batches: unknown[] = [];
+      registerOwner(async ctx => {
+        if (ctx.sourceHint !== "prompt_source:preset_history") return ctx.template;
+        batches.push(ctx.env.extra.presetHistoryTurns);
+        return { text: "", history: { examples: [], turns: [
+          { role: "assistant" as const, content: "Guide: ", nameAdded: true },
+          { role: "user" as const, content: "One" },
+        ] } };
+      });
+      const character = createCharacter(USER_ID, { name: "Guide", first_mes: "" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "User", content: "One" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "History", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "all", newChatPrompt: "[Start]", includeNewChatPromptInHistory: true, emptySendNudge: "" } },
+        prompt_order: [block({ marker: "chat_history" })],
+      });
+      const { messages } = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(batches).toEqual([[
+        { role: "assistant", content: "", greeting: true },
+        { role: "user", content: "One", greeting: false },
+      ]]);
+      expect(messages.map(m => m.content)).toEqual(["[Start]", "Guide: ", "One"]);
+      expect(messages[1]).toMatchObject({ __isHistoryItem: true, __historyNameAdded: true });
+      expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One"]);
+    });
+
     test("keeps consecutive owner turns distinct without changing the native queue", async () => {
       const batches: unknown[] = [];
       registerOwner(async ctx => {
