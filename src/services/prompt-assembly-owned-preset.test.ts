@@ -736,6 +736,66 @@ describe("owned preset evaluation contract", () => {
       ]);
     });
 
+    test("only the preset owner can render activated entries around a block, preserving roles and opaque text", async () => {
+      const seen: string[] = [];
+      registerOwner(async ctx => {
+        const id = ctx.env.extra.worldInfoEntryId;
+        if (typeof id !== "string") return ctx.template;
+        const entry = (ctx.env.extra.activatedWorldInfoEntries as any[]).find(e => e.id === id);
+        seen.push(entry.comment);
+        return ctx.template.replace("<slot>", entry.content);
+      });
+      const book = createWorldBook(USER_ID, { name: "Sections" });
+      const before = createEntry(USER_ID, book.id, {
+        comment: "Before", constant: true, position: 0, content: "Keep {{user}}",
+      })!;
+      const after = createEntry(USER_ID, book.id, {
+        comment: "After", constant: true, position: 1, content: "End", role: "assistant",
+      })!;
+      const inactive = createEntry(USER_ID, book.id, {
+        comment: "Inactive", key: ["absent"], content: "Should not render", position: 0,
+      })!;
+      const native = createEntry(USER_ID, book.id, {
+        comment: "Unowned", constant: true, position: 0, content: "Native",
+      })!;
+      const target = { type: "preset_block", marker: "char_description", side: "before" } as const;
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "other", extensionIdentifier: "other", priority: 10,
+        handler: async () => ({ mutated: [{ id: native.id, placement: target }] }),
+      }));
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+        handler: async ctx => ctx.ownsPreset ? { mutated: [
+          { id: before.id, placement: target },
+          { id: after.id, placement: { ...target, side: "after" } },
+          { id: inactive.id, placement: target },
+        ] } : {},
+      }));
+      const character = createCharacter(USER_ID, {
+        name: "Ember", extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "Kai", content: "Hi" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Sections", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { completionSettings: { squashSystemMessages: true }, promptBehavior: { emptySendNudge: "" } },
+        prompt_order: [
+          block({ id: "wi", marker: "world_info_before" }),
+          block({ id: "intro", content: "Head" }),
+          block({ id: "desc", marker: "char_description", role: "user", content: "[<slot>]" }),
+          block({ id: "tail", role: "user", content: "Tail" }),
+        ],
+      });
+      const { messages } = await assemblePrompt({
+        userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset, macroCommit: false,
+      });
+      expect(seen).toEqual(["Before", "After"]);
+      expect(messages.map(m => [m.role, m.content])).toEqual([
+        ["system", "Native"], ["system", "Head\n\n[Keep {{user}}]"], ["user", "[<slot>]"],
+        ["assistant", "[End]"], ["user", "Tail"],
+      ]);
+    });
+
     test("owned history prefixes repeat on existing chats, remain standalone and belong to the slice", async () => {
       registerOwner(async ctx => ctx.template);
       const character = createCharacter(USER_ID, { name: "Guide" });

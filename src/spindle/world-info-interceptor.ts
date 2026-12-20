@@ -13,7 +13,13 @@ export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
 
 export type WorldInfoRuntimePlacementDTO =
   | WorldInfoInterceptorPlacementDTO
-  | WorldInfoInterceptorOutletOnlyPlacementDTO;
+  | WorldInfoInterceptorOutletOnlyPlacementDTO
+  | {
+      readonly type: "preset_block";
+      readonly marker: string;
+      readonly side: "before" | "after";
+      readonly prepend?: boolean;
+    };
 
 export interface WorldInfoInterceptorEntryDTO {
   readonly id: string;
@@ -83,6 +89,7 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
   readonly userId?: string;
   readonly entries: readonly WorldInfoInterceptorEntryDTO[];
   readonly messages: readonly WorldInfoInterceptorMessageDTO[];
+  readonly ownsPreset?: true;
   readonly chatTurn: number;
   readonly chatMetadata: Readonly<Record<string, unknown>>;
   readonly activationSettings: WorldInfoActivationSettingsDTO;
@@ -94,7 +101,7 @@ export interface WorldInfoInterceptorMutationDTO {
   readonly content?: string;
   /** Prompt-local alternate used only by host selection and token accounting. */
   readonly selectionContent?: string;
-  /** Prompt-local placement relative to the selected chat history or outlet-only. */
+  /** Only the preset owner can bind an entry to a preset block. */
   readonly placement?: WorldInfoRuntimePlacementDTO;
   /** Prompt-local output ordering; never changes activation or budget competition. */
   readonly outputOrder?: "selection" | "insertion";
@@ -180,6 +187,14 @@ function normalizePlacement(
 ): WorldInfoRuntimePlacementDTO | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
+  if (candidate.type === "preset_block" &&
+    typeof candidate.marker === "string" && /^[a-z0-9_]{1,64}$/i.test(candidate.marker) &&
+    (candidate.side === "before" || candidate.side === "after")) {
+    return {
+      type: "preset_block", marker: candidate.marker, side: candidate.side,
+      ...(candidate.prepend === true ? { prepend: true } : {}),
+    };
+  }
   if (candidate.type === "outlet_only") {
     return { type: "outlet_only" };
   }
@@ -207,6 +222,7 @@ function normalizePlacement(
 
 export interface WorldInfoInterceptor {
   extensionId: string;
+  extensionIdentifier?: string;
   userId?: string | null;
   priority: number;
   handler: (
@@ -233,9 +249,10 @@ export class WorldInfoInterceptorChain {
 
   async run(
     entries: readonly WorldBookEntry[],
-    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries">,
+    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset">,
     userId?: string | null,
-    bookSourceMap?: ReadonlyMap<string, BookSource>
+    bookSourceMap?: ReadonlyMap<string, BookSource>,
+    presetOwnerIdentifier?: string,
   ): Promise<WorldInfoInterceptorChainResult> {
     if (this.handlers.length === 0) {
       return {
@@ -342,8 +359,10 @@ export class WorldInfoInterceptorChain {
     for (const handler of this.handlers) {
       if (handler.userId && handler.userId !== userId) continue;
       try {
+        const ownsPreset = !!presetOwnerIdentifier && handler.extensionIdentifier === presetOwnerIdentifier;
         const result = await handler.handler({
           ...ctx,
+          ...(ownsPreset ? { ownsPreset: true } : {}),
           entries: buildDto(working),
           activationSettings: {
             globalScanDepth: ctx.activationSettings.globalScanDepth,
@@ -401,7 +420,9 @@ export class WorldInfoInterceptorChain {
           }
           if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan));
           const placement = normalizePlacement(m.placement);
-          if (placement) placementByEntryId.set(m.id, placement);
+          if (placement && (placement.type !== "preset_block" || ownsPreset)) {
+            placementByEntryId.set(m.id, placement);
+          }
           if (m.outputOrder === "insertion") {
             insertionOrderByEntryId.set(m.id, handler.extensionId);
           } else if (m.outputOrder === "selection") {
