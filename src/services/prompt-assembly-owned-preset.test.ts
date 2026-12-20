@@ -18,7 +18,7 @@ import { createConnection } from "./connections.service";
 import { dryRunGeneration, stopGenerationSweep } from "./generate.service";
 import { createPersona } from "./personas.service";
 import { createPreset } from "./presets.service";
-import { assemblePrompt } from "./prompt-assembly.service";
+import { assemblePrompt, isChatHistoryMessage } from "./prompt-assembly.service";
 import * as assemblyWorker from "./prompt-assembly-worker-client";
 import { createRegexScript } from "./regex-scripts.service";
 import { putSetting } from "./settings.service";
@@ -734,6 +734,33 @@ describe("owned preset evaluation contract", () => {
         "UnownedModified Devon",
         "Hello world\nAppended {{slot}} {{user}}",
       ]);
+    });
+
+    test("owned history prefixes repeat on existing chats, remain standalone and belong to the slice", async () => {
+      registerOwner(async ctx => ctx.template);
+      const character = createCharacter(USER_ID, { name: "Guide" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: false, name: "Guide", content: "Answer" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Sliced history", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: {
+          promptBehavior: { newChatPrompt: "[Opening]", includeNewChatPromptInHistory: true, emptySendNudge: "" },
+          completionSettings: { squashSystemMessages: true },
+        },
+        prompt_order: [
+          block({ id: "first", content: "First" }),
+          block({ id: "hist", marker: "chat_history", name: "History" }),
+        ],
+      });
+      const run = () => assemblePrompt({
+        userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset, macroCommit: false,
+      });
+      const { messages } = await run();
+      expect(messages.map(m => m.content)).toEqual(["First", "[Opening]", "Answer"]);
+      expect(messages[1]).toMatchObject({ __isHistoryPrefix: true });
+      expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["Answer"]);
+      preset.prompts.promptBehavior.includeNewChatPromptInHistory = false;
+      expect((await run()).messages.map(m => m.content)).toEqual(["First", "Answer"]);
     });
 
     test("routes preset utility and prefill strings to owner while keeping host promptBias native", async () => {

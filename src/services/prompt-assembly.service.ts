@@ -3311,8 +3311,10 @@ export async function assemblePrompt(
         });
       }
 
-      // SillyTavern uses this prompt to mark the start of history on every request.
-      if (importedFromSillyTavern || isGenuinelyNewChat(messages)) {
+      // Some owners slice the prompt prefix and the real turns as one history.
+      const historyPrefix = !!presetOwner && prompts.promptBehavior?.includeNewChatPromptInHistory === true;
+      const repeatSeparator = importedFromSillyTavern || historyPrefix;
+      if (repeatSeparator || isGenuinelyNewChat(messages)) {
         const {
           prompt: newChatPrompt,
           label: newChatPromptLabel,
@@ -3329,10 +3331,12 @@ export async function assemblePrompt(
             assemblyId,
           );
           const trimmed = resolved.trim();
-          if (trimmed && (importedFromSillyTavern || !isDecorativeNewChatSeparator(trimmed))) {
+          if (trimmed && (repeatSeparator || !isDecorativeNewChatSeparator(trimmed))) {
             const content = importedFromSillyTavern || presetOwner ? resolved : trimmed;
             const msg: LlmMessage = { role: "system", content };
-            if (importedFromSillyTavern) standaloneHistorySeparators.add(msg);
+            if (repeatSeparator) standaloneHistorySeparators.add(msg);
+            // A synthetic prefix has no persisted ID. Preserve it across source metadata validation.
+            if (historyPrefix) (msg as LlmMessage & { __isHistoryPrefix: boolean }).__isHistoryPrefix = true;
             if (presetOwner) markAsOpaqueMacroOutput(msg);
             result.push(msg);
             breakdown.push({
