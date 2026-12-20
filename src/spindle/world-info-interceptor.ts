@@ -1,4 +1,4 @@
-import type { WorldBookEntry } from "../types/world-book";
+import type { WorldBookEntry, WorldInfoScanOptions } from "../types/world-book";
 import type { BookSource } from "../services/world-info-sources.service";
 import type {
   WorldInfoInterceptorCtxDTO as PublishedWorldInfoInterceptorCtxDTO,
@@ -52,6 +52,7 @@ export interface WorldInfoInterceptorEntryDTO {
   readonly delay: number;
   readonly placement?: WorldInfoRuntimePlacementDTO;
   readonly outputOrder?: "selection" | "insertion";
+  readonly scan?: WorldInfoScanOptions;
   readonly book_source?: BookSource;
 }
 
@@ -97,6 +98,7 @@ export interface WorldInfoInterceptorMutationDTO {
   readonly placement?: WorldInfoRuntimePlacementDTO;
   /** Prompt-local output ordering; never changes activation or budget competition. */
   readonly outputOrder?: "selection" | "insertion";
+  readonly scan?: WorldInfoScanOptions;
 }
 
 export interface WorldInfoInterceptorResultDTO {
@@ -158,6 +160,19 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
     vectorized: false, vector_index_status: 'not_enabled', vector_indexed_at: null, vector_index_error: null,
     revision: 0, created_at: 0, updated_at: 0,
   };
+}
+
+function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
+  if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
+  const { excludeGreeting, messageStart, secondaryGroups, regexLiterals } = scan;
+  if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
+  if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
+  if (regexLiterals !== undefined && typeof regexLiterals !== "boolean") throw new WorldInfoCandidateError("regexLiterals");
+  if (secondaryGroups !== undefined && (!Array.isArray(secondaryGroups) ||
+    secondaryGroups.some(group => !Array.isArray(group) || !group.length || group.some(key => typeof key !== "string" || !key)))) {
+    throw new WorldInfoCandidateError("secondaryGroups");
+  }
+  return { excludeGreeting, messageStart, secondaryGroups: secondaryGroups?.map(group => [...group]), regexLiterals };
 }
 
 function normalizePlacement(
@@ -239,6 +254,7 @@ export class WorldInfoInterceptorChain {
     >();
     const insertionOrderByEntryId = new Map<string, string>();
     const additionalBookSources = new Map<string, BookSource>();
+    const scanById = new Map<string, WorldInfoScanOptions>();
     const sourceEntries = [...entries];
     const buildDto = (
       src: readonly WorldBookEntry[]
@@ -278,6 +294,7 @@ export class WorldInfoInterceptorChain {
         sticky: e.sticky,
         cooldown: e.cooldown,
         delay: e.delay,
+        ...(e.runtimeScan ? { scan: e.runtimeScan } : {}),
         ...(placementByEntryId.has(e.id)
           ? { placement: placementByEntryId.get(e.id)! }
           : {}),
@@ -304,11 +321,17 @@ export class WorldInfoInterceptorChain {
         const wantsEnable = !isDisabled && enabledByChain.has(e.id) && e.disabled;
         const wantsForce = !isDisabled && forcedByChain.has(e.id);
         const newContent = contentOverrides.get(e.id);
-        if (!isDisabled && !wantsEnable && !wantsForce && newContent === undefined) {
+        const scan = scanById.get(e.id);
+        if (!isDisabled && !wantsEnable && !wantsForce && newContent === undefined && !scan) {
           return e;
         }
         return {
           ...e,
+          ...(scan ? {
+            runtimeScan: scan,
+            exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
+            ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: true } : {}),
+          } : {}),
           ...(isDisabled ? { disabled: true } : {}),
           ...(wantsEnable ? { disabled: false } : {}),
           ...(wantsForce ? { constant: true } : {}),
@@ -376,6 +399,7 @@ export class WorldInfoInterceptorChain {
           if (m.selectionContent !== undefined) {
             selectionContentByEntryId.set(m.id, m.selectionContent);
           }
+          if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan));
           const placement = normalizePlacement(m.placement);
           if (placement) placementByEntryId.set(m.id, placement);
           if (m.outputOrder === "insertion") {

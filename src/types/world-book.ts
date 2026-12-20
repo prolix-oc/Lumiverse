@@ -10,7 +10,19 @@ export interface WorldBook {
 
 export type WorldBookVectorIndexStatus = "not_enabled" | "pending" | "indexed" | "error";
 
+/** Spindle overrides for one activation pass. Stored entries keep their own settings. */
+export interface WorldInfoScanOptions {
+  readonly excludeGreeting?: boolean;
+  /** Array.slice start after greeting exclusion. Overrides the normal depth window. */
+  readonly messageStart?: number;
+  /** Replaces the secondary keys. Every group must match one or more alternatives. */
+  readonly secondaryGroups?: readonly (readonly string[])[];
+  /** Parse /pattern/flags on regex entries instead of applying the default flags. */
+  readonly regexLiterals?: boolean;
+}
+
 export interface WorldBookEntry {
+  runtimeScan?: WorldInfoScanOptions;
   folder: string;
   tags: string[];
   id: string;

@@ -4253,6 +4253,7 @@ const spindleApi: RuntimeSpindleAPI = {
     worldInfoRuntimePlacement: 1,
     worldInfoOutputOrdering: 1,
     worldInfoAdditionalEntries: 1,
+    worldInfoScanOptions: 1,
     runtimeMessageMutations: 1,
   }),
 

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { WorldBookEntry } from "../types/world-book";
+import type { WorldBookEntry, WorldInfoScanOptions } from "../types/world-book";
 import { activateWorldInfo } from '../services/world-info-activation.service';
 import { buildWorldInfoCaptureMap } from './world-info-capture';
 import {
@@ -69,6 +69,59 @@ const context = {
     maxRecursionPasses: 3,
   },
 };
+
+describe("prompt-local scan options", () => {
+  async function project(row: WorldBookEntry, scan: WorldInfoScanOptions) {
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "reader", priority: 10, handler: async () => ({
+      mutated: [{ id: row.id, scan }],
+    }) });
+    return (await chain.run([row], context)).entries[0]!;
+  }
+
+  const matches = (row: WorldBookEntry, ...contents: string[]) => {
+    const messages = contents.map((content, index) => ({
+      id: String(index), content, index_in_chat: index, extra: { greeting: index === 0 },
+      chat_id: "chat", name: "User", is_user: index !== 0, send_date: 0, swipe_id: 0, swipes: [content],
+      swipe_dates: [0], parent_message_id: null, branch_id: null, created_at: 0,
+    }));
+    return activateWorldInfo({ entries: [row], messages, chatTurn: 1, wiState: {} }).activatedEntries.length > 0;
+  };
+
+  test("requires at least one hit per secondary group across messages and keeps the base view intact", async () => {
+    const base = makeEntry("dragon");
+    const row = await project(base, { secondaryGroups: [["castle", "forest"], ["moon"]] });
+    expect(matches(row, "dragon forest")).toBe(false);
+    expect(matches(row, "dragon forest", "moon")).toBe(true);
+    expect(matches(row, "dragon moon")).toBe(false);
+    expect(matches(row, "moon forest")).toBe(false);
+    expect(matches(base, "dragon forest")).toBe(true);
+    expect(base.keysecondary).toEqual([]);
+    await expect(project(base, { secondaryGroups: [[]] })).rejects.toThrow(/secondaryGroups/);
+  });
+
+  test("literal regex flags are scoped to the requesting view and invalid literals never match", async () => {
+    const base = { ...makeEntry("pat"), key: ["/drag[o]n/i"], use_regex: true };
+    const row = await project(base, { regexLiterals: true });
+    expect(matches(row, "DRAGON")).toBe(true);
+    expect(matches(base, "DRAGON")).toBe(false);
+    expect(matches(await project({ ...base, key: ["/dragon/"] }, { regexLiterals: true }), "DRAGON")).toBe(false);
+    expect(matches(await project({ ...base, key: ["dragon"] }, { regexLiterals: true }), "dragon")).toBe(false);
+    expect(matches(await project({ ...base, key: ["/dragon/", "/[/"] }, { regexLiterals: true }), "dragon")).toBe(false);
+    expect(matches({ ...base, key: ["dragon"] }, "DRAGON")).toBe(true);
+  });
+
+  test("slice offsets count from the greeting-filtered message list, including negative offsets", async () => {
+    const base = makeEntry("dragon");
+    const last = await project(base, { excludeGreeting: true, messageStart: -1 });
+    expect(matches(last, "dragon", "dragon", "none")).toBe(false);
+    expect(matches(last, "none", "none", "dragon")).toBe(true);
+    const fromStart = await project(base, { excludeGreeting: true, messageStart: 0 });
+    expect(matches(fromStart, "dragon", "none", "none")).toBe(false);
+    expect(matches(fromStart, "none", "dragon", "none")).toBe(true);
+    expect(matches(base, "dragon", "none", "none")).toBe(true);
+  });
+});
 
 describe('prompt-local world info candidates', () => {
   test('same-result decorations and captures resolve local IDs without changing raw capture contents', async () => {
