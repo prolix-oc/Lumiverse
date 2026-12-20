@@ -19,6 +19,8 @@ export interface WorldInfoScanOptions {
   readonly secondaryGroups?: readonly (readonly string[])[];
   /** Parse /pattern/flags on regex entries instead of applying the default flags. */
   readonly regexLiterals?: boolean;
+  /** Risu literal keys ignore inline comments and use ASCII spaces for word boundaries. */
+  readonly literalMode?: "risu";
 }
 
 export interface WorldBookEntry {

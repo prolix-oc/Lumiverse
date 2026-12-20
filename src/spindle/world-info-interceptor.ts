@@ -171,7 +171,8 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
 
 function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
   if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
-  const { excludeGreeting, messageStart, secondaryGroups, regexLiterals } = scan;
+  const { excludeGreeting, messageStart, secondaryGroups, regexLiterals, literalMode } = scan;
+  if (literalMode !== undefined && literalMode !== "risu") throw new WorldInfoCandidateError("literalMode");
   if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
   if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
   if (regexLiterals !== undefined && typeof regexLiterals !== "boolean") throw new WorldInfoCandidateError("regexLiterals");
@@ -179,7 +180,7 @@ function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
     secondaryGroups.some(group => !Array.isArray(group) || !group.length || group.some(key => typeof key !== "string" || !key)))) {
     throw new WorldInfoCandidateError("secondaryGroups");
   }
-  return { excludeGreeting, messageStart, secondaryGroups: secondaryGroups?.map(group => [...group]), regexLiterals };
+  return { excludeGreeting, messageStart, literalMode, secondaryGroups: secondaryGroups?.map(group => [...group]), regexLiterals };
 }
 
 function normalizePlacement(

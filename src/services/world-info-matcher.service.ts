@@ -47,6 +47,26 @@ function foldWithOriginalOffsets(value: string): FoldedText {
   return { text, originalStartByFoldedIndex, originalEndByFoldedIndex };
 }
 
+// Keep locator indices in the original message after removing CBS comments and spaces.
+function omitMatches(input: FoldedText, pattern: RegExp): FoldedText {
+  const output: FoldedText = { text: "", originalStartByFoldedIndex: [], originalEndByFoldedIndex: [] };
+  let cursor = 0;
+  const copyTo = (end: number) => {
+    output.text += input.text.slice(cursor, end);
+    while (cursor < end) {
+      output.originalStartByFoldedIndex.push(input.originalStartByFoldedIndex[cursor]);
+      output.originalEndByFoldedIndex.push(input.originalEndByFoldedIndex[cursor++]);
+    }
+  };
+  for (const hit of input.text.matchAll(pattern)) {
+    copyTo(hit.index);
+    cursor += hit[0].length;
+  }
+  if (!cursor) return input;
+  copyTo(input.text.length);
+  return output;
+}
+
 export type WorldInfoMatchSource =
   | { kind: "message"; messageId: string; messageOffset: number }
   | { kind: "recursive_entry"; entryId: string };
@@ -164,6 +184,8 @@ export function makeScanState(): ScanState {
 export class WorldInfoMatcher {
   private casedAC: Automaton;
   private uncasedAC: Automaton;
+  private risuPartial: Automaton;
+  private risuWords: Automaton;
   private regexEntries: WorldBookEntry[];
   private readonly literals = new Map<string, RegExp>();
   private entriesByUid: Map<string, WorldBookEntry>;
@@ -176,6 +198,8 @@ export class WorldInfoMatcher {
     this.forceMatchWholeWords = options.forceMatchWholeWords === true;
     const cased: { text: string; meta: PatternMeta }[] = [];
     const uncased: { text: string; meta: PatternMeta }[] = [];
+    const partial: typeof cased = [];
+    const words: typeof cased = [];
     const regexEntries: WorldBookEntry[] = [];
     this.entriesByUid = new Map();
 
@@ -186,14 +210,17 @@ export class WorldInfoMatcher {
         if (e.key.length || e.keysecondary.length) regexEntries.push(e);
         continue;
       }
-      const caseSensitive = this.forceCaseSensitive || e.case_sensitive;
-      const matchWholeWords = this.forceMatchWholeWords || e.match_whole_words;
-      const sink = caseSensitive ? cased : uncased;
+      const risu = e.runtimeScan?.literalMode === "risu";
+      const caseSensitive = !risu && (this.forceCaseSensitive || e.case_sensitive);
+      const matchWholeWords = (!risu && this.forceMatchWholeWords) || e.match_whole_words;
+      const sink = risu ? (matchWholeWords ? words : partial) : (caseSensitive ? cased : uncased);
       const pushKeys = (keys: string[], role: "primary" | "secondary") => {
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           if (!k) continue;
-          const text = caseSensitive ? k : foldWithOriginalOffsets(k).text;
+          let text = risu ? k.trim().toLocaleLowerCase() : caseSensitive ? k : foldWithOriginalOffsets(k).text;
+          if (risu && !matchWholeWords) text = text.replaceAll(" ", "");
+          if (!text || (risu && matchWholeWords && text.includes(" "))) continue;
           sink.push({
             text,
             meta: {
@@ -211,6 +238,8 @@ export class WorldInfoMatcher {
 
     this.casedAC = buildAutomaton(cased);
     this.uncasedAC = buildAutomaton(uncased);
+    this.risuPartial = buildAutomaton(partial);
+    this.risuWords = buildAutomaton(words);
     this.regexEntries = regexEntries;
   }
 
@@ -253,7 +282,9 @@ export class WorldInfoMatcher {
         const originalEnd = offsets
           ? offsets.originalEndByFoldedIndex[foldedEnd - 1]
           : foldedEnd;
-        if (m.wholeWord) {
+        if (ac === this.risuWords) {
+          if ((foldedStart && text[foldedStart - 1] !== " ") || (foldedEnd < text.length && text[foldedEnd] !== " ")) continue;
+        } else if (m.wholeWord) {
           const boundaryText = offsets ? chunk : text;
           if (!verifyWordBoundary(boundaryText, originalStart, originalEnd - 1)) continue;
         }
@@ -269,9 +300,20 @@ export class WorldInfoMatcher {
     };
 
     runAC(this.casedAC, chunk);
-    if (!this.uncasedAC.empty) {
+    const scanRisu = !this.risuPartial.empty || !this.risuWords.empty;
+    if (!this.uncasedAC.empty || scanRisu) {
       const folded = foldWithOriginalOffsets(chunk);
       runAC(this.uncasedAC, folded.text, folded);
+      if (scanRisu) {
+        const lower = chunk.toLocaleLowerCase();
+        if (lower.length === folded.text.length) folded.text = lower;
+        const clean = omitMatches(omitMatches(folded, /\{\{\/\/(.+?)\}\}/g), /\{\{comment:(.+?)\}\}/g);
+        runAC(this.risuWords, clean.text, clean);
+        if (!this.risuPartial.empty) {
+          const compact = omitMatches(clean, / +/g);
+          runAC(this.risuPartial, compact.text, compact);
+        }
+      }
     }
 
     for (const entry of this.regexEntries) {
