@@ -8,6 +8,7 @@ import {
   PresetPromptOwnerError,
   resolvePresetSourceOwner,
   type MacroInterceptorCtx,
+  type MacroInterceptorResult,
 } from "../spindle/macro-interceptor";
 import { worldInfoInterceptorChain } from "../spindle/world-info-interceptor";
 import type { PromptBlock } from "../types/preset";
@@ -64,7 +65,7 @@ describe("owned preset evaluation contract", () => {
   });
 
   function registerOwner(
-    handler: (ctx: MacroInterceptorCtx) => Promise<string | { text: string; touchedVars?: readonly string[]; volatile?: boolean } | void>,
+    handler: (ctx: MacroInterceptorCtx) => Promise<MacroInterceptorResult>,
     opts: { extensionIdentifier?: string; userId?: string | null; handlesOwnedSources?: boolean; priority?: number } = {},
   ) {
     const extensionIdentifier = opts.extensionIdentifier ?? OWNER_ID;
@@ -821,6 +822,75 @@ describe("owned preset evaluation contract", () => {
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["Answer"]);
       preset.prompts.promptBehavior.includeNewChatPromptInHistory = false;
       expect((await run()).messages.map(m => m.content)).toEqual(["First", "Answer"]);
+    });
+
+    test("renders examples and visible turns once with the owner, preserving only real message identities", async () => {
+      const batches: unknown[] = [];
+      let invalid = false;
+      registerOwner(async ctx => {
+        if (ctx.sourceHint !== "prompt_source:preset_history") return ctx.template;
+        batches.push([ctx.template, ctx.env.extra.presetHistoryTurns]);
+        return {
+          text: "",
+          history: {
+            examples: [{ role: "user" as const, name: "example_user", content: "Example", sourceMessageId: "unknown" }],
+            turns: invalid ? [] : [
+              { role: "assistant" as const, content: "Guide: Hello", nameAdded: true },
+              { role: "system" as const, content: "{{user}}" },
+              { role: "user" as const, content: "" },
+            ],
+          },
+        };
+      });
+      const character = createCharacter(USER_ID, { name: "Guide", mes_example: "Samples" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: false, name: "Guide", content: "Hello", extra: { greeting: true } }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hidden", extra: { hidden: true } }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "{{raw}}" }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "{{comment}}" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "History", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "all", newChatPrompt: "[Start]", includeNewChatPromptInHistory: true, emptySendNudge: "" } },
+        prompt_order: [block({ marker: "chat_history" })],
+      });
+      const run = () => assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      const { messages } = await run();
+      expect(batches).toEqual([["Samples", [
+        { role: "assistant", content: "Hello", greeting: true },
+        { role: "user", content: "{{raw}}", greeting: false },
+        { role: "user", content: "{{comment}}", greeting: false },
+      ]]]);
+      expect(messages.map(m => m.content)).toEqual(["Example", "[Start]", "Guide: Hello", "{{user}}"]);
+      expect(messages[0]).toMatchObject({ name: "example_user", __isHistoryItem: true });
+      expect(messages[0]).not.toHaveProperty("sourceMessageId");
+      expect(messages[2]).toMatchObject({ __historyNameAdded: true });
+      expect(messages[3].role).toBe("system");
+      expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["Guide: Hello", "{{user}}"]);
+      invalid = true;
+      await expect(run()).rejects.toThrow(OwnedMacroResultError);
+    });
+
+    test("keeps consecutive owner turns distinct without changing the native queue", async () => {
+      const batches: unknown[] = [];
+      registerOwner(async ctx => {
+        if (ctx.sourceHint === "prompt_source:preset_history") batches.push(ctx.env.extra.presetHistoryTurns);
+        return ctx.template;
+      });
+      const character = createCharacter(USER_ID, { name: "Guide" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      for (const content of ["First", "Second"]) {
+        createMessage(chat.id, { is_user: true, name: "User", content }, USER_ID);
+      }
+      const preset = createPreset(USER_ID, {
+        name: "History", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "macros", newChatPrompt: "", emptySendNudge: "" } },
+        prompt_order: [block({ marker: "chat_history" })],
+      });
+      const run = () => assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect((await run()).messages.map(m => m.content)).toEqual(["First", "Second"]);
+      expect(batches).toHaveLength(0);
+      preset.metadata = {};
+      expect((await run()).messages.map(m => m.content)).toEqual(["First\n\nSecond"]);
     });
 
     test("owned depth placement counts the standalone prefix without assigning a source ID", async () => {

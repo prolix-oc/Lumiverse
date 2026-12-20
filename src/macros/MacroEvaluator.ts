@@ -75,6 +75,7 @@ export async function evaluate(
       return {
         text: owned.text, diagnostics: [], touchedVars: new Set(owned.touchedVars),
         cacheable: !owned.volatile && !owned.opaque,
+        ...(owned.history ? { history: owned.history } : {}),
       };
     }
     if (options.alwaysDispatchOwned) {

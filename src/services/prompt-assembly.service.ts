@@ -60,7 +60,7 @@ import {
   withPromptBlockContext,
   restoreLiteralBraces,
 } from "../macros";
-import type { AstNode, MacroEnv } from "../macros/types";
+import type { AstNode, MacroEnv, OwnedPresetHistory } from "../macros/types";
 import { parse } from "../macros/MacroParser";
 import { withJsonBlocksProtected } from "../macros/json-blocks";
 import { shieldMessageLiterals } from "../macros/message-literals";
@@ -95,6 +95,7 @@ import {
 } from "../spindle/world-info-interceptor";
 import {
   resolvePresetSourceOwner,
+  OwnedMacroResultError,
   type PresetPromptOwner,
 } from "../spindle/macro-interceptor";
 import { buildWorldInfoCaptureMap } from "../spindle/world-info-capture";
@@ -1538,6 +1539,39 @@ async function evaluatePresetPromptSource(
     })).text;
   }
   return evaluateHostPromptSource(content, macroEnv, sourceHint);
+}
+
+async function evaluatePresetHistory(
+  examples: string,
+  messages: Message[],
+  macroEnv: MacroEnv,
+  extensionIdentifier: string,
+  assemblyId?: string,
+): Promise<OwnedPresetHistory> {
+  const presetHistoryTurns = messages.map(msg => ({
+    role: getMessageRole(msg),
+    content: shieldMessageLiterals(msg.content, msg),
+    greeting: msg.extra?.greeting === true,
+  }));
+  const { history } = await evaluateForPromptAssembly(examples, {
+    ...macroEnv,
+    extra: { ...macroEnv.extra, presetHistoryTurns },
+  }, {
+    phase: "prompt",
+    sourceHint: "prompt_source:preset_history",
+    sourceOwner: { extensionIdentifier },
+    alwaysDispatchOwned: true,
+    assemblyId,
+  });
+  const valid = (turn: { role: string; content: string }) => typeof turn?.content === "string"
+    && (turn.role === "system" || turn.role === "user" || turn.role === "assistant");
+  if (!history || !Array.isArray(history.examples) || !Array.isArray(history.turns)
+    || history.turns.length !== messages.length
+    || ![...history.examples].every(e => valid(e) && (e.name === undefined || typeof e.name === "string"))
+    || ![...history.turns].every(t => valid(t) && (t.nameAdded === undefined || typeof t.nameAdded === "boolean"))) {
+    throw new OwnedMacroResultError(extensionIdentifier, "Invalid history result or mismatched turn count");
+  }
+  return history;
 }
 
 async function evaluatePromptBlockContent(
@@ -3210,7 +3244,7 @@ export async function assemblePrompt(
   let hasWiAfter = false;
   let firstChatIdx = -1;
   const standaloneHistorySeparators = new WeakSet<LlmMessage>();
-  const historyPrefix = !!presetOwner && prompts.promptBehavior?.includeNewChatPromptInHistory === true;
+  const historyPrefix = !!presetOwner && promptBehavior.includeNewChatPromptInHistory === true;
   let blockYieldCounter = 0;
   phaseStartedAt = performance.now();
 
@@ -3368,6 +3402,29 @@ export async function assemblePrompt(
         });
       }
 
+      const historyMode = promptBehavior.ownerHistory;
+      const renderedTurns = new Map<string, OwnedPresetHistory["turns"][number]>();
+      const ownerHistory = presetOwner && (historyMode === "all" || historyMode === "macros");
+      if (ownerHistory) {
+        const selected = effectiveHistoryMessages.filter(msg =>
+          msg.extra?.hidden !== true && !cortexHistoryPlan?.replacedMessageIds.has(msg.id)
+          && !cortexHistoryPlan?.replacements.has(msg.id)
+          && (historyMode === "all" || /\{\{|<(?:user|bot|char|Thoughts)>/i.test(msg.content)));
+        const examples = effectiveCharacter.mes_example ?? "";
+        if (examples.trim() || selected.length) {
+          const history = await evaluatePresetHistory(examples, selected, macroEnv, presetOwner.extensionIdentifier, assemblyId);
+          for (const { role, content, name } of history.examples) {
+            if (!content.trim()) continue;
+            result.push(markAsOpaqueMacroOutput({
+              role, content, ...(name ? { name } : {}), __isHistoryItem: true,
+              ...(role === "system" ? { __isHistoryPrefix: true } : {}),
+            }));
+            breakdown.push({ type: "block", name: "Example", role, content });
+          }
+          selected.forEach((msg, i) => renderedTurns.set(msg.id, history.turns[i]));
+        }
+      }
+
       // Some owners slice the prompt prefix and the real turns as one history.
       const repeatSeparator = importedFromSillyTavern || historyPrefix;
       if (repeatSeparator || isGenuinelyNewChat(messages)) {
@@ -3474,7 +3531,8 @@ export async function assemblePrompt(
         } else if (ctx.signal?.aborted) {
           throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        const role = getMessageRole(msg);
+        const rendered = renderedTurns.get(msg.id);
+        const role = rendered?.role ?? getMessageRole(msg);
         const replacement = cortexHistoryPlan?.replacements.get(msg.id);
         if (replacement) {
           result.push(markAsChatHistory({
@@ -3489,13 +3547,13 @@ export async function assemblePrompt(
         // alloc) when no markers are present. This mirrors the evaluator's own
         // fast-path but avoids the function-call overhead and 4 string scans
         // that evaluate() performs before reaching its early return.
-        const rawContent = shieldMessageLiterals(msg.content, msg);
+        const rawContent = rendered?.content ?? shieldMessageLiterals(msg.content, msg);
         const needsEval =
           rawContent.includes("{{") ||
           rawContent.includes("<USER>") ||
           rawContent.includes("<BOT>") ||
           rawContent.includes("<CHAR>");
-        const visibleResolvedContent = needsEval
+        const visibleResolvedContent = !rendered && needsEval
           ? await withJsonBlocksProtected(rawContent, macroEnv, async (protectedContent) =>
               healFormattingArtifacts(
                 (await evaluateForPromptAssembly(protectedContent, macroEnv)).text,
@@ -3504,7 +3562,7 @@ export async function assemblePrompt(
           : rawContent;
         const resolvedContent = appendAssociativeRegexContext(visibleResolvedContent, msg);
         const attachments = attachmentsForContext(msg, generatedImageContextPolicy);
-        if (msg.extra?.image_gen && resolvedContent.trim().length === 0 && attachments.length === 0) {
+        if ((rendered || msg.extra?.image_gen) && resolvedContent.trim().length === 0 && attachments.length === 0) {
           continue;
         }
 
@@ -3516,6 +3574,7 @@ export async function assemblePrompt(
             ? msg.name
             : null;
         const contentForPrompt = mpSpeaker ? `${mpSpeaker}: ${resolvedContent}` : resolvedContent;
+        const reasoning = role === "assistant" ? getStoredReasoningCarrier(msg, connection) : {};
 
         if (attachments.length > 0) {
           // Build multipart content: text + attachment parts. Skip the text part
@@ -3559,7 +3618,7 @@ export async function assemblePrompt(
           if (parts.length > 0) {
             result.push(
               markAsChatHistory(
-                { role, content: parts, ...getStoredReasoningCarrier(msg, connection) },
+                { role, content: parts, ...reasoning },
                 source,
                 contextAnchorProtected,
               ),
@@ -3570,7 +3629,7 @@ export async function assemblePrompt(
                 {
                   role,
                   content: contentForPrompt,
-                  ...getStoredReasoningCarrier(msg, connection),
+                  ...reasoning,
                 },
                 source,
                 contextAnchorProtected,
@@ -3583,7 +3642,7 @@ export async function assemblePrompt(
               {
                 role,
                 content: contentForPrompt,
-                ...getStoredReasoningCarrier(msg, connection),
+                ...reasoning,
               },
               {
                 id: msg.id,
@@ -3594,6 +3653,11 @@ export async function assemblePrompt(
                 msg.index_in_chat >= contextAnchorIndex,
             ),
           );
+        }
+        if (rendered) {
+          const message = markAsOpaqueMacroOutput(result[result.length - 1]);
+          if (rendered.nameAdded) message.__historyNameAdded = true;
+          if (role === "system") standaloneHistorySeparators.add(message);
         }
         historyCount++;
       }
@@ -3645,12 +3709,10 @@ export async function assemblePrompt(
         }
       }
 
-      // Merge consecutive user messages (queued messages) into single LLM turns
-      historyCount = mergeConsecutiveUserMessages(
-        result,
-        firstChatIdx,
-        historyCount,
-      );
+      // A preset owner may slice individual turns or deliberately assign consecutive user roles.
+      if (!ownerHistory) {
+        historyCount = mergeConsecutiveUserMessages(result, firstChatIdx, historyCount);
+      }
 
       chatHistoryInserted = true;
       chatHistoryCount = historyCount;
