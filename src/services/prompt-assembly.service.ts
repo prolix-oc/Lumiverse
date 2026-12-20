@@ -469,7 +469,7 @@ function placeRuntimeWorldInfoIntoTaggedHistory(
   fallbackIndex = messages.length,
 ): void {
   const historySequence = new Set<LlmMessage>(
-    messages.filter(isChatHistoryMessage),
+    messages.filter(m => isChatHistoryMessage(m) || m.__isHistoryPrefix || m.__isHistoryItem),
   );
   const emptyHistoryFallback = Math.max(
     0,
@@ -515,12 +515,14 @@ export function insertRuntimeWorldInfoIntoTaggedHistory(
   messages: LlmMessage[],
   entries: readonly RuntimeWorldInfoChatPlacementEntry[],
   fallbackIndex = messages.length,
+  includeInHistory = false,
 ): void {
   const messageByEntryId = new Map<string, LlmMessage>();
   for (const entry of entries) {
     messageByEntryId.set(entry.id, {
       role: entry.placement.role,
       content: entry.content,
+      ...(includeInHistory ? { __isHistoryItem: true } : {}),
     });
   }
   placeRuntimeWorldInfoIntoTaggedHistory(
@@ -3208,6 +3210,7 @@ export async function assemblePrompt(
   let hasWiAfter = false;
   let firstChatIdx = -1;
   const standaloneHistorySeparators = new WeakSet<LlmMessage>();
+  const historyPrefix = !!presetOwner && prompts.promptBehavior?.includeNewChatPromptInHistory === true;
   let blockYieldCounter = 0;
   phaseStartedAt = performance.now();
 
@@ -3366,7 +3369,6 @@ export async function assemblePrompt(
       }
 
       // Some owners slice the prompt prefix and the real turns as one history.
-      const historyPrefix = !!presetOwner && prompts.promptBehavior?.includeNewChatPromptInHistory === true;
       const repeatSeparator = importedFromSillyTavern || historyPrefix;
       if (repeatSeparator || isGenuinelyNewChat(messages)) {
         const {
@@ -3390,7 +3392,7 @@ export async function assemblePrompt(
             const msg: LlmMessage = { role: "system", content };
             if (repeatSeparator) standaloneHistorySeparators.add(msg);
             // A synthetic prefix has no persisted ID. Preserve it across source metadata validation.
-            if (historyPrefix) (msg as LlmMessage & { __isHistoryPrefix: boolean }).__isHistoryPrefix = true;
+            if (historyPrefix) msg.__isHistoryPrefix = true;
             if (presetOwner) markAsOpaqueMacroOutput(msg);
             result.push(msg);
             breakdown.push({
@@ -4042,6 +4044,7 @@ export async function assemblePrompt(
     result,
     runtimeWorldInfoPlacements,
     firstChatIdx >= 0 ? firstChatIdx : result.length,
+    historyPrefix,
   );
   for (const entry of runtimeWorldInfoPlacements) {
     breakdown.push({
@@ -7424,7 +7427,7 @@ function applyCompletionSettings(
 
     // Track the original role so role conversion still permits system squashing.
     const isSystem = msg.role === "system";
-    const isMergeableSystem = isSystem && !standaloneHistorySeparators.has(msg);
+    const isMergeableSystem = isSystem && !msg.__isHistoryItem && !msg.__isHistoryPrefix && !standaloneHistorySeparators.has(msg);
 
     if (
       squash &&
