@@ -721,6 +721,7 @@ function scanEntryCacheValue(entry: WorldBookEntry): object {
     uid: entry.uid,
     key: entry.key,
     keysecondary: entry.keysecondary,
+    selective: entry.selective,
     scan_depth: entry.scan_depth,
     exclude_greeting: entry.exclude_greeting,
     scan: entry.runtimeScan,
