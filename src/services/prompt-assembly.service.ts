@@ -90,7 +90,6 @@ import { resolveChatGenerationConnection } from "./generation/connection-resolut
 import { getMessageRole } from "../utils/message-role";
 import {
   worldInfoInterceptorChain,
-  type WorldInfoInterceptorPlacementDTO,
   type WorldInfoRuntimePlacementDTO,
 } from "../spindle/world-info-interceptor";
 import {
@@ -380,18 +379,23 @@ export function shouldPreserveDisplayReasoningDelimiters(
   return (msg as any)[PRESERVE_DISPLAY_REASONING_DELIMS_KEY] === true;
 }
 
+function isHistorySliceItem(message: LlmMessage): boolean {
+  return isChatHistoryMessage(message) || message.__isHistoryPrefix === true || message.__isHistoryItem === true;
+}
+
 export function resolveChatHistoryInsertionIndex(
   messages: LlmMessage[],
   depth: number,
+  fallbackIndex = messages.length,
 ): number {
   const clampedDepth = Math.max(0, depth);
   const historyIndices: number[] = [];
 
   for (let i = 0; i < messages.length; i++) {
-    if (isChatHistoryMessage(messages[i])) historyIndices.push(i);
+    if (isHistorySliceItem(messages[i])) historyIndices.push(i);
   }
 
-  if (historyIndices.length === 0) return messages.length;
+  if (historyIndices.length === 0) return fallbackIndex;
 
   const offsetFromStart = Math.max(0, historyIndices.length - clampedDepth);
   if (offsetFromStart >= historyIndices.length) {
@@ -400,6 +404,10 @@ export function resolveChatHistoryInsertionIndex(
 
   return historyIndices[offsetFromStart];
 }
+
+// Assembly-local, including object spreads made by prompt regex and completion settings.
+const sliceDepth = Symbol("sliceDepth");
+type SliceBlock = LlmMessage & { [sliceDepth]?: number };
 
 export function insertBlocksIntoTaggedHistory(
   messages: LlmMessage[],
@@ -410,6 +418,24 @@ export function insertBlocksIntoTaggedHistory(
       opaque?: boolean;
     }
   >,
+  retainSliceDepth = false,
+): void {
+  const tagged = blocks.map(block => {
+    const message: SliceBlock = { role: block.role, content: block.content };
+    if (block.worldInfo) markAsWorldInfoEntry(message);
+    if (block.opaque) {
+      markAsOpaqueMacroOutput(message);
+      if (retainSliceDepth) message[sliceDepth] = block.depth;
+    }
+    return { message, depth: block.depth };
+  });
+  placeHistoryBlocks(messages, tagged);
+}
+
+function placeHistoryBlocks(
+  messages: LlmMessage[],
+  blocks: { message: LlmMessage; depth: number }[],
+  fallbackIndex = messages.length,
 ): void {
   // Resolve every boundary before splicing, then insert from the last boundary
   // back so earlier indices stay valid. Within one boundary the later block goes
@@ -417,16 +443,11 @@ export function insertBlocksIntoTaggedHistory(
   const placements = blocks.map((block, order) => ({
     block,
     order,
-    insertAt: resolveChatHistoryInsertionIndex(messages, block.depth),
+    insertAt: resolveChatHistoryInsertionIndex(messages, block.depth, fallbackIndex),
   }));
   placements.sort((a, b) => b.insertAt - a.insertAt || b.order - a.order);
   for (const { block, insertAt } of placements) {
-    messages.splice(insertAt, 0, {
-      role: block.role,
-      content: block.content,
-    });
-    if (block.worldInfo) markAsWorldInfoEntry(messages[insertAt]);
-    if (block.opaque) markAsOpaqueMacroOutput(messages[insertAt]);
+    messages.splice(insertAt, 0, block.message);
   }
 }
 
@@ -435,7 +456,7 @@ export interface RuntimeWorldInfoChatPlacementEntry {
   content: string;
   readonly entryLabel: string;
   readonly orderValue: number;
-  readonly placement: WorldInfoInterceptorPlacementDTO;
+  readonly placement: Extract<WorldInfoRuntimePlacementDTO, { type: "chat_depth" }>;
 }
 
 export function buildRuntimeWorldInfoChatPlacements(
@@ -470,7 +491,7 @@ function placeRuntimeWorldInfoIntoTaggedHistory(
   fallbackIndex = messages.length,
 ): void {
   const historySequence = new Set<LlmMessage>(
-    messages.filter(m => isChatHistoryMessage(m) || m.__isHistoryPrefix || m.__isHistoryItem),
+    messages.filter(isHistorySliceItem),
   );
   const emptyHistoryFallback = Math.max(
     0,
@@ -520,11 +541,13 @@ export function insertRuntimeWorldInfoIntoTaggedHistory(
 ): void {
   const messageByEntryId = new Map<string, LlmMessage>();
   for (const entry of entries) {
-    messageByEntryId.set(entry.id, {
+    const message: LlmMessage = {
       role: entry.placement.role,
       content: entry.content,
       ...(includeInHistory ? { __isHistoryItem: true } : {}),
-    });
+    };
+    if (entry.placement.owned) markAsOpaqueMacroOutput(message);
+    messageByEntryId.set(entry.id, message);
   }
   placeRuntimeWorldInfoIntoTaggedHistory(
     messages,
@@ -541,13 +564,19 @@ export function repositionRuntimeWorldInfoInTaggedHistory(
   messages: LlmMessage[],
   entries: readonly RuntimeWorldInfoChatPlacementEntry[],
 ): void {
-  if (entries.length === 0) return;
+  const blocks: { message: LlmMessage; depth: number }[] = [];
   const entryIds = new Set(entries.map((entry) => entry.id));
   const messageByEntryId = new Map<string, LlmMessage>();
   let fallbackIndex = messages.length;
   let write = 0;
   for (let read = 0; read < messages.length; read++) {
-    const message = messages[read];
+    const message: SliceBlock = messages[read];
+    if (message[sliceDepth] !== undefined) {
+      blocks.push({ message, depth: message[sliceDepth] });
+      delete message[sliceDepth];
+      fallbackIndex = Math.min(fallbackIndex, write);
+      continue;
+    }
     const entryId = getRuntimeWorldInfoPlacementId(message);
     if (entryId && entryIds.has(entryId)) {
       if (messageByEntryId.size === 0) fallbackIndex = write;
@@ -556,14 +585,13 @@ export function repositionRuntimeWorldInfoInTaggedHistory(
     }
     messages[write++] = message;
   }
-  if (messageByEntryId.size === 0) return;
+  if (!messageByEntryId.size && !blocks.length) return;
   messages.length = write;
-  placeRuntimeWorldInfoIntoTaggedHistory(
-    messages,
-    entries,
-    messageByEntryId,
-    fallbackIndex,
-  );
+  if (messageByEntryId.size) {
+    placeRuntimeWorldInfoIntoTaggedHistory(messages, entries, messageByEntryId, fallbackIndex);
+  }
+  // Risu inserts depth lore before slicing. Surviving boundaries count those entries too.
+  if (blocks.length) placeHistoryBlocks(messages, blocks, fallbackIndex);
 }
 
 function getRuntimeWorldInfoEntryLabel(
@@ -3187,7 +3215,7 @@ export async function assemblePrompt(
   // Flattened into a single loop across all buckets with cooperative yields
   // every 8 entries so /generate/stop can land during large lorebooks.
   {
-    const allWiEntries: Array<{ content: string }>[] = [
+    const allWiEntries: Array<{ content: string } | RuntimeWorldInfoChatPlacementEntry>[] = [
       wiCache.before,
       wiCache.after,
       wiCache.anBefore,
@@ -3207,9 +3235,15 @@ export async function assemblePrompt(
         } else if (ctx.signal?.aborted) {
           throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        entry.content = (
-          await evaluateForPromptAssembly(entry.content, macroEnv)
-        ).text;
+        if (presetOwner && "placement" in entry && entry.placement.owned) {
+          entry.content = await evaluatePresetPromptSource(
+            entry.content,
+            { ...macroEnv, extra: { ...macroEnv.extra, worldInfoEntryId: entry.id } },
+            "prompt_source:preset_setting", presetOwner, assemblyId,
+          );
+        } else {
+          entry.content = (await evaluateForPromptAssembly(entry.content, macroEnv)).text;
+        }
       }
     }
   }
@@ -3682,6 +3716,9 @@ export async function assemblePrompt(
                 msg.index_in_chat >= contextAnchorIndex,
             ),
           );
+        }
+        if (ownerHistory && msg.extra?.greeting === true) {
+          result[result.length - 1].__isHistoryGreeting = true;
         }
         if (rendered) {
           const message = markAsOpaqueMacroOutput(result[result.length - 1]);
@@ -4192,7 +4229,7 @@ export async function assemblePrompt(
   // the actual tagged chat-history messages, not the tail of the full prompt.
   // This keeps them inside chat history even when post-history/system utility
   // blocks have already been appended around it.
-  insertBlocksIntoTaggedHistory(result, pendingDepthBlocks);
+  insertBlocksIntoTaggedHistory(result, pendingDepthBlocks, historyPrefix);
 
   for (const depthBlock of pendingDepthBlocks) {
     if (depthBlock.worldInfo) {
@@ -4723,10 +4760,9 @@ export async function assemblePrompt(
       ctx.signal,
     )
   );
-  repositionRuntimeWorldInfoInTaggedHistory(
-    result,
-    runtimeWorldInfoPlacements,
-  );
+  if (runtimeWorldInfoPlacements.length || (historyPrefix && pendingDepthBlocks.length)) {
+    repositionRuntimeWorldInfoInTaggedHistory(result, runtimeWorldInfoPlacements);
+  }
 
   // Build memory stats for dry-run diagnostics
   const memoryStats: MemoryStats = {
@@ -7518,7 +7554,7 @@ function applyCompletionSettings(
 
     // Track the original role so role conversion still permits system squashing.
     const isSystem = msg.role === "system";
-    const isMergeableSystem = isSystem && !msg.__isHistoryItem && !msg.__isHistoryPrefix && !standaloneHistorySeparators.has(msg);
+    const isMergeableSystem = isSystem && !(sliceDepth in msg) && !msg.__isHistoryItem && !msg.__isHistoryPrefix && !standaloneHistorySeparators.has(msg);
 
     if (
       squash &&
