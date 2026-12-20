@@ -90,6 +90,10 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
   readonly entries: readonly WorldInfoInterceptorEntryDTO[];
   readonly messages: readonly WorldInfoInterceptorMessageDTO[];
   readonly ownsPreset?: true;
+  readonly ownedPreset?: {
+    readonly metadata: unknown;
+    readonly promptVariables: Readonly<Record<string, string | number>>;
+  };
   readonly dryRun?: boolean;
   readonly chatTurn: number;
   readonly chatMetadata: Readonly<Record<string, unknown>>;
@@ -251,10 +255,11 @@ export class WorldInfoInterceptorChain {
 
   async run(
     entries: readonly WorldBookEntry[],
-    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset">,
+    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset">,
     userId?: string | null,
     bookSourceMap?: ReadonlyMap<string, BookSource>,
     presetOwnerIdentifier?: string,
+    ownedPreset?: WorldInfoInterceptorCtxDTO["ownedPreset"],
   ): Promise<WorldInfoInterceptorChainResult> {
     if (this.handlers.length === 0) {
       return {
@@ -365,6 +370,7 @@ export class WorldInfoInterceptorChain {
         const result = await handler.handler({
           ...ctx,
           ...(ownsPreset ? { ownsPreset: true } : {}),
+          ...(ownsPreset && ownedPreset ? { ownedPreset } : {}),
           entries: buildDto(working),
           activationSettings: {
             globalScanDepth: ctx.activationSettings.globalScanDepth,
