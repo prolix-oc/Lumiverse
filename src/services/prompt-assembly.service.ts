@@ -1544,6 +1544,7 @@ async function evaluatePresetPromptSource(
 async function evaluatePresetHistory(
   examples: string,
   messages: Message[],
+  includeEmptyOpening: boolean,
   macroEnv: MacroEnv,
   extensionIdentifier: string,
   assemblyId?: string,
@@ -1553,6 +1554,7 @@ async function evaluatePresetHistory(
     content: shieldMessageLiterals(msg.content, msg),
     greeting: msg.extra?.greeting === true,
   }));
+  if (includeEmptyOpening) presetHistoryTurns.unshift({ role: "assistant", content: "", greeting: true });
   const { history } = await evaluateForPromptAssembly(examples, {
     ...macroEnv,
     extra: { ...macroEnv.extra, presetHistoryTurns },
@@ -1566,7 +1568,7 @@ async function evaluatePresetHistory(
   const valid = (turn: { role: string; content: string }) => typeof turn?.content === "string"
     && (turn.role === "system" || turn.role === "user" || turn.role === "assistant");
   if (!history || !Array.isArray(history.examples) || !Array.isArray(history.turns)
-    || history.turns.length !== messages.length
+    || history.turns.length !== presetHistoryTurns.length
     || ![...history.examples].every(e => valid(e) && (e.name === undefined || typeof e.name === "string"))
     || ![...history.turns].every(t => valid(t) && (t.nameAdded === undefined || typeof t.nameAdded === "boolean"))) {
     throw new OwnedMacroResultError(extensionIdentifier, "Invalid history result or mismatched turn count");
@@ -3404,6 +3406,7 @@ export async function assemblePrompt(
 
       const historyMode = promptBehavior.ownerHistory;
       const renderedTurns = new Map<string, OwnedPresetHistory["turns"][number]>();
+      let renderedOpening: OwnedPresetHistory["turns"][number] | undefined;
       const ownerHistory = presetOwner && (historyMode === "all" || historyMode === "macros");
       if (ownerHistory) {
         const selected = effectiveHistoryMessages.filter(msg =>
@@ -3411,8 +3414,11 @@ export async function assemblePrompt(
           && !cortexHistoryPlan?.replacements.has(msg.id)
           && (historyMode === "all" || /\{\{|<(?:user|bot|char|Thoughts)>/i.test(msg.content)));
         const examples = effectiveCharacter.mes_example ?? "";
-        if (examples.trim() || selected.length) {
-          const history = await evaluatePresetHistory(examples, selected, macroEnv, presetOwner.extensionIdentifier, assemblyId);
+        // A full-history template may add a name to the otherwise empty opening of a solo card.
+        const emptyOpening = historyMode === "all" && !effectiveCharacter.first_mes && chat.metadata?.group !== true
+          && !messages.some(msg => msg.extra?.greeting === true);
+        if (examples.trim() || selected.length || emptyOpening) {
+          const history = await evaluatePresetHistory(examples, selected, emptyOpening, macroEnv, presetOwner.extensionIdentifier, assemblyId);
           for (const { role, content, name } of history.examples) {
             if (!content.trim()) continue;
             result.push(markAsOpaqueMacroOutput({
@@ -3421,7 +3427,8 @@ export async function assemblePrompt(
             }));
             breakdown.push({ type: "block", name: "Example", role, content });
           }
-          selected.forEach((msg, i) => renderedTurns.set(msg.id, history.turns[i]));
+          if (emptyOpening) renderedOpening = history.turns[0];
+          selected.forEach((msg, i) => renderedTurns.set(msg.id, history.turns[i + Number(emptyOpening)]));
         }
       }
 
@@ -3460,6 +3467,14 @@ export async function assemblePrompt(
             });
           }
         }
+      }
+
+      if (renderedOpening?.content.trim()) {
+        const { role, content, nameAdded } = renderedOpening;
+        result.push(markAsOpaqueMacroOutput({
+          role, content, __isHistoryItem: true, ...(nameAdded ? { __historyNameAdded: true } : {}),
+        }));
+        breakdown.push({ type: "block", name: "Opening", role, content });
       }
 
       // Multiplayer: inject the cast of remote participants (name + persona)
