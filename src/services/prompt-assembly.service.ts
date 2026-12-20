@@ -2570,8 +2570,28 @@ export async function assemblePrompt(
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
     interception.insertionOrderByEntryId,
-    ctx.worldInfoQuery ? new Set<string>() : runtimePlacementIds,
+    ctx.worldInfoQuery && !ctx.worldInfoQuery.ownedPresetSnapshot ? new Set<string>() : runtimePlacementIds,
   );
+  const ownedPresetWorldInfoEntries = presetOwner || ctx.worldInfoQuery?.ownedPresetSnapshot ? outputWorldInfo.map((entry) => ({
+    id: entry.id,
+    uid: entry.uid,
+    world_book_id: entry.world_book_id,
+    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
+    comment: entry.comment,
+    content: entry.content,
+    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
+    depth: entry.depth,
+    role: entry.role,
+    priority: entry.priority,
+    order_value: entry.order_value,
+    outlet_name: entry.outlet_name,
+    constant: entry.constant,
+    extensions: entry.extensions ?? {},
+  })) : undefined;
+
+  if (ctx.worldInfoQuery?.ownedPresetSnapshot) {
+    return { messages: [], breakdown: [], parameters: {}, ownedPresetWorldInfoEntries };
+  }
   const excludedFromCacheIds =
     runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
       ? null
@@ -2759,22 +2779,7 @@ export async function assemblePrompt(
   }
   macroEnv.extra.promptActivation = promptActivation;
   macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
-  macroEnv.ownedPresetWorldInfoEntries = presetOwner ? outputWorldInfo.map((entry) => ({
-    id: entry.id,
-    uid: entry.uid,
-    world_book_id: entry.world_book_id,
-    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
-    comment: entry.comment,
-    content: entry.content,
-    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
-    depth: entry.depth,
-    role: entry.role,
-    priority: entry.priority,
-    order_value: entry.order_value,
-    outlet_name: entry.outlet_name,
-    constant: entry.constant,
-    extensions: entry.extensions ?? {},
-  })) : undefined;
+  macroEnv.ownedPresetWorldInfoEntries = ownedPresetWorldInfoEntries;
 
   // Prompt variables — resolve creator-defined schemas + end-user overrides and
   // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}

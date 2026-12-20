@@ -319,7 +319,7 @@ export interface AssemblyContext {
   /** Whether macro handlers may commit side effects. Defaults to true. */
   macroCommit?: boolean;
   /** Resolve active world info without running prompt blocks or memory retrieval. */
-  worldInfoQuery?: { reserveTokens?: number };
+  worldInfoQuery?: { reserveTokens?: number; ownedPresetSnapshot?: true };
   /** Explicit override: use presetId directly, bypassing profile block states and variable values too. */
   forcePresetId?: boolean;
   generationType: GenerationType;
@@ -529,6 +529,8 @@ export interface ContextClipStats {
 }
 
 export interface AssemblyResult {
+  /** Available only to internal, read-only preset preview queries. */
+  ownedPresetWorldInfoEntries?: import("../macros/types").MacroEnv["ownedPresetWorldInfoEntries"];
   messages: LlmMessage[];
   breakdown: AssemblyBreakdownEntry[];
   parameters: Record<string, any>;
