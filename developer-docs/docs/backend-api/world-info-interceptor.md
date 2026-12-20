@@ -30,6 +30,12 @@ One interceptor per extension; a second registration replaces the first.
 ```ts
 interface WorldInfoInterceptorCtx {
   purpose?: 'prompt' | 'query'
+  dryRun?: boolean
+  ownsPreset?: true
+  ownedPreset?: {
+    metadata: unknown
+    promptVariables: Record<string, string | number>
+  }
   chatId: string
   characterId: string
   userId?: string
@@ -93,6 +99,8 @@ interface WorldInfoInterceptorMessage {
 `entries` reflects the current state of the chain: each interceptor sees the previous one's mutations. `disabled: true` on an incoming entry can mean either "stored as disabled" or "an earlier interceptor disabled it"; use `extensions` to mark your own provenance if you need to tell them apart.
 
 `chatMetadata` is the chat-level metadata blob. Persist cross-turn state here via `spindle.chats.update`; the snapshot is read-only.
+
+Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The flattened variables include defaults, saved overrides and the current request's profile or editor values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
 
 `activationSettings` contains the host scan depth and recursion limit for this prompt. A null scan depth uses all available messages. A recursion limit of `0` disables recursion.
 

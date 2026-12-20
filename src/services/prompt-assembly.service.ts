@@ -1437,7 +1437,7 @@ function definePromptVariableEntry<T extends object>(target: T, key: string, val
  * Missing profile blocks and keys inherit from the preset, including legacy
  * bindings created before prompt-variable snapshots existed.
  */
-function resolveStoredPromptVariableValues(
+export function resolveStoredPromptVariableValues(
   presetValues: Record<string, Record<string, PromptVariableValue>>,
   profileValues?: PromptVariableValues,
 ): Record<string, Record<string, PromptVariableValue>> {
@@ -1663,10 +1663,11 @@ export function resolvePromptVariables(
   preset: Preset | null,
   profileValues?: PromptVariableValues,
 ): void {
-  const presetValues = (preset?.metadata?.promptVariables ?? {}) as Record<
-    string,
-    Record<string, PromptVariableValue>
-  >;
+  applyPromptVariables(env, collectPromptVariables(blocks, preset, profileValues));
+}
+
+function collectPromptVariables(blocks: PromptBlock[], preset: Preset | null, profileValues?: PromptVariableValues) {
+  const presetValues = (preset?.metadata?.promptVariables ?? {}) as PromptVariableValues;
   const stored = resolveStoredPromptVariableValues(presetValues, profileValues);
 
   const values: Record<string, string | number> = {};
@@ -1707,12 +1708,16 @@ export function resolvePromptVariables(
     }
   }
 
-  env.extra.promptVariables = values;
-  env.extra.promptVariablesByBlock = byBlock;
-  env.extra.promptVariableDefaults = defaults;
-  env.extra.promptVariableDefaultsByBlock = defaultsByBlock;
-  env.extra.promptVariableSelections = selections;
-  env.extra.promptVariableSelectionsByBlock = selectionsByBlock;
+  return {
+    promptVariables: values, promptVariablesByBlock: byBlock,
+    promptVariableDefaults: defaults, promptVariableDefaultsByBlock: defaultsByBlock,
+    promptVariableSelections: selections, promptVariableSelectionsByBlock: selectionsByBlock,
+  };
+}
+
+function applyPromptVariables(env: MacroEnv, snapshot: ReturnType<typeof collectPromptVariables>) {
+  Object.assign(env.extra, snapshot);
+  const values = snapshot.promptVariables;
 
   // Seed the local-variables Map so {{getvar::name}} resolves to the same
   // value as {{var::name}} outside a defining block. While a block renders,
@@ -2115,7 +2120,7 @@ export async function assemblePrompt(
     preset = prefetchedPreset;
   }
 
-  const presetOwner = ctx.worldInfoQuery
+  const presetOwner = ctx.worldInfoQuery && !ctx.worldInfoQuery.ownedPresetSnapshot
     ? null
     : resolvePresetSourceOwner(preset, ctx.userId);
   const assemblyId = presetOwner ? uuidv4() : undefined;
@@ -2406,6 +2411,9 @@ export async function assemblePrompt(
   const normalizedWorldInfoSettings = normalizeWorldInfoSettings(
     configuredWorldInfoSettings,
   );
+  // Lore selection and block evaluation must see the same request-local values.
+  const profilePromptVariables = resolvedProfile.binding?.prompt_variables;
+  const promptVariables = collectPromptVariables(blocks, preset, profilePromptVariables);
   const interception = await worldInfoInterceptorChain.run(
     wiEntries,
     {
@@ -2442,6 +2450,10 @@ export async function assemblePrompt(
     ctx.userId,
     wiSources.bookSourceMap,
     presetOwner?.extensionIdentifier,
+    presetOwner ? {
+      metadata: preset?.metadata?.[presetOwner.extensionIdentifier],
+      promptVariables: { ...promptVariables.promptVariables },
+    } : undefined,
   );
   for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);
   const worldInfoSettings: WorldInfoSettings = {
@@ -2841,8 +2853,7 @@ export async function assemblePrompt(
   // Prompt variables — resolve creator-defined schemas + end-user overrides and
   // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
   // can read consistent values across every block in this assembly.
-  const profilePromptVariables = resolvedProfile.binding?.prompt_variables;
-  resolvePromptVariables(macroEnv, blocks, preset, profilePromptVariables);
+  applyPromptVariables(macroEnv, promptVariables);
 
   // A select variable may choose an in-memory insertion profile for its own
   // block. Project that configuration before ordering/rendering, rather than
