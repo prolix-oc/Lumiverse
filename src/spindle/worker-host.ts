@@ -1475,7 +1475,7 @@ export class WorkerHost {
           "desktop-capture-displays-v1": 1,
           "desktop-capture-approval-status-v1": 1,
           [NATIVE_RUNNER_CAPABILITY]: 1,
-          "owned-preset-evaluation-v1": 1,
+          "owned-preset-evaluation-v1": 2,
           "presets-preserve-block-links-v1": 1,
           ...(this.sharedRpcEnabled ? { [SHARED_RPC_POOL_CAPABILITY]: 1 as const } : {}),
         }),
