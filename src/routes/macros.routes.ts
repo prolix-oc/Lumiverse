@@ -22,6 +22,7 @@ import {
 import type { EvaluateOptions } from "../macros/MacroEvaluator";
 import { uuidv4 } from "../utils/uuid";
 import {
+  assemblePrompt,
   normalizePromptBlockText,
   resolvePromptBlockPlacements,
   populateLumiaLoomContext,
@@ -71,7 +72,7 @@ app.post("/resolve", async (c) => {
   seedPromptVariablesForPreview(env, body);
 
   try {
-    const ownedOptions = await prepareOwnedPreview(userId, env, body.preset_id);
+    const ownedOptions = await prepareOwnedPreview(userId, env, body);
     if (!body.template && !ownedOptions) {
       return c.json({ text: "", diagnostics: [] });
     }
@@ -157,7 +158,7 @@ app.post("/resolve-batch", async (c) => {
   }
 
   try {
-    const ownedOptions = await prepareOwnedPreview(userId, env, body.preset_id);
+    const ownedOptions = await prepareOwnedPreview(userId, env, body);
 
     const resolved: Record<string, string> = {};
     const touchedVars: Record<string, string[]> = {};
@@ -390,8 +391,9 @@ function seedPromptVariablesForPreview(env: MacroEnv, body: {
 async function prepareOwnedPreview(
   userId: string,
   env: MacroEnv,
-  presetId?: string,
+  body: { preset_id?: string; connection_id?: string; persona_id?: string },
 ): Promise<EvaluateOptions | undefined> {
+  const presetId = body.preset_id;
   if (presetId === undefined) return;
   if (typeof presetId !== "string" || !presetId) {
     throw new PresetPromptOwnerError("Invalid preset_id");
@@ -405,6 +407,22 @@ async function prepareOwnedPreview(
   env.extra.userId = userId;
   env.extra.presetId = preset.id;
   env.extra.presetMetadata = preset.metadata || {};
+  if (env.chat.id) {
+    const snapshot = await assemblePrompt({
+      userId,
+      chatId: env.chat.id,
+      generationType: "normal",
+      connectionId: body.connection_id,
+      personaId: body.persona_id,
+      targetCharacterId: env.names.isGroupChat === "yes" ? env.extra.characterId : undefined,
+      presetOverride: preset,
+      macroCommit: false,
+      worldInfoQuery: { ownedPresetSnapshot: true },
+    });
+    env.ownedPresetWorldInfoEntries = snapshot.ownedPresetWorldInfoEntries;
+  } else {
+    env.ownedPresetWorldInfoEntries = [];
+  }
   return {
     phase: "prompt",
     sourceHint: "prompt_source:preset_block",

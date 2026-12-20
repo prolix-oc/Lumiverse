@@ -9,6 +9,10 @@ import * as personasSvc from "../services/personas.service";
 import * as presetsSvc from "../services/presets.service";
 import { macroInterceptorChain, type MacroInterceptorCtx } from "../spindle/macro-interceptor";
 import type { PromptBlock } from "../types/preset";
+import { createChat, createMessage, getChat } from "../services/chats.service";
+import { createEntry, createWorldBook } from "../services/world-books.service";
+import { worldInfoInterceptorChain } from "../spindle/world-info-interceptor";
+import { setCharacterWorldBookIds } from "../utils/character-world-books";
 import { macrosRoutes } from "./macros.routes";
 
 const USER_ID = "macros-route-owned-user";
@@ -77,6 +81,45 @@ describe("macrosRoutes owned preset preview routing", () => {
       .toMatchObject({ text: "selected-model" });
     expect(await resolve("resolve-batch", { templates: { model: "{{model}}" }, connection_id: selected.id }))
       .toMatchObject({ resolved: { model: "selected-model" } });
+  });
+
+  test("single and batch previews use the current activated lore without persisting a query", async () => {
+    const book = createWorldBook(USER_ID, { name: "Preview" });
+    createEntry(USER_ID, book.id, { key: ["dragon"], content: "live", sticky: 3 });
+    createEntry(USER_ID, book.id, { key: ["absent"], content: "inactive" });
+    const character = charactersSvc.createCharacter(USER_ID, {
+      name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]),
+    });
+    const chat = createChat(USER_ID, { character_id: character.id });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Preview", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+    const purposes: unknown[] = [];
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "observe", priority: 100, userId: USER_ID,
+      handler: async ctx => { purposes.push(ctx.purpose); },
+    }));
+    cleanups.push(macroInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, handlesOwnedSources: true,
+      userId: USER_ID, priority: 100, handler: async ctx => {
+        const entries = ctx.env.extra.activatedWorldInfoEntries as { content: string }[] | undefined;
+        return entries ? "[" + entries.map(e => e.content).join(",") + "]" : "missing snapshot";
+      },
+    }));
+    const resolve = async (path: string, body: object) => {
+      const response = await app.request("/macros/" + path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, ...body }),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await resolve("resolve", { template: "first" })).toMatchObject({ text: "[]" });
+    createMessage(chat.id, { is_user: true, name: "User", content: "dragon" }, USER_ID);
+    expect(await resolve("resolve-batch", { templates: { a: "a", b: "b" } }))
+      .toMatchObject({ resolved: { a: "[live]", b: "[live]" } });
+    expect(purposes).toEqual(["query", "query"]);
+    expect(getChat(USER_ID, chat.id)?.metadata.wi_state).toBeUndefined();
   });
 
   test("POST /macros/resolve routes owned presets including empty templates and preserves whitespace", async () => {
