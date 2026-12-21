@@ -100,6 +100,21 @@ describe("prompt-local scan options", () => {
     await expect(project(base, { secondaryGroups: [[]] })).rejects.toThrow(/secondaryGroups/);
   });
 
+  test("separates collapsed primary and secondary keys for one activation without modifying the stored row", async () => {
+    const base = { ...makeEntry("dragon"), key: ["dragon", "castle"] };
+    const keys = ["dragon"];
+    const row = await project(base, { primaryKeys: keys, secondaryGroups: [["castle"]] });
+    keys[0] = "castle";
+    expect(row.key).toEqual(["dragon"]);
+    expect(matches(row, "castle")).toBe(false);
+    expect(matches(row, "dragon")).toBe(false);
+    expect(matches(row, "castle dragon")).toBe(true);
+    expect(matches(base, "castle")).toBe(true);
+    expect(base.key).toEqual(["dragon", "castle"]);
+    expect(matches(await project(base, { primaryKeys: [] }), "castle dragon")).toBe(false);
+    await expect(project(base, { primaryKeys: [""] })).rejects.toThrow(/primaryKeys/);
+  });
+
   test("Risu literal matching removes comments and spaces but only splits whole words at spaces", async () => {
     const native = makeEntry("dragon");
     const partial = await project(native, { literalMode: "risu" });

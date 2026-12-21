@@ -121,6 +121,7 @@ type WorldInfoPlacement =
 interface WorldInfoScanOptions {
   excludeGreeting?: boolean
   messageStart?: number
+  primaryKeys?: string[]
   secondaryGroups?: string[][]
   regexLiterals?: boolean
   literalMode?: "risu"
@@ -172,7 +173,7 @@ An owner can also place an entry before or after a preset block marker with `pre
 
 ## Scan options
 
-Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
+Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Set `primaryKeys` to replace the primary alternatives for this pass only. An empty list rules out keyword matches. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
 
 ## Output Order
 
