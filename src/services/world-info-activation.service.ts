@@ -267,15 +267,18 @@ function computeMessageSignature(messages: readonly Message[]): string {
   return hasher.digest("hex");
 }
 
+function hasSourceProbability(entry: WorldBookEntry): boolean {
+  return entry.runtimeScan?.sourceOrder !== undefined && entry.use_probability && entry.probability < 100;
+}
+
 function computeWiActivationCacheKey(input: ActivationInput): string | null {
   const entries = input.entries;
   const messages = input.messages;
   const wiState = input.wiState;
   const settings = normalizeWorldInfoSettings(input.settings);
-  const conditional = conditionalEntriesForScan(entries, settings);
   // An owner must roll again on generation even when a preview used the same scan.
-  if (conditional.some(e => e.runtimeScan?.sourceOrder !== undefined && e.key.length > 0 &&
-      e.use_probability && e.probability > 0 && e.probability < 100)) return null;
+  if (entries.some(e => !e.disabled && hasSourceProbability(e) && e.probability > 0 &&
+      (e.constant || e.key.length > 0))) return null;
   const entrySig = entries
     .map((e) => JSON.stringify({
       id: e.id,
@@ -315,7 +318,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string | null {
       vectorized: e.vectorized,
     }))
     .join("|");
-  const readsMessages = conditional.some((entry) => entry.key.length > 0);
+  const readsMessages = conditionalEntriesForScan(entries, settings).some((entry) => entry.key.length > 0);
   let msgSig = "";
   if (readsMessages) {
     msgSig = input.scanCache?.messageSignature ?? "";
@@ -417,7 +420,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     return true;
   });
 
-  // 2. Separate constants (always activate)
+  // 2. Constants bypass keyword matching. Source-ordered probabilities still roll in the scan.
   const constants: WorldBookEntry[] = [];
   const conditional: WorldBookEntry[] = [];
   for (const e of candidates) {
@@ -426,11 +429,11 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   }
 
   // 3. Evaluate conditional entries
-  const activated: WorldBookEntry[] = [...constants];
+  const activated: WorldBookEntry[] = constants.filter(e => !hasSourceProbability(e));
   const activationProvenanceById = new Map<string, ActivationProvenance>();
   const firstTriggeredForBookById = new Map<string, boolean>();
   const triggeredBooks = new Set<string>();
-  for (const entry of constants) {
+  for (const entry of activated) {
     activationProvenanceById.set(entry.id, { origin: "constant" });
     firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
     triggeredBooks.add(entry.world_book_id);
@@ -449,7 +452,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   }
 
   const activatedUids = new Set<string>();
-  for (const entry of constants) {
+  for (const entry of activated) {
     activatedUids.add(entry.uid);
   }
 
@@ -871,14 +874,34 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     }
   };
   let recursionPassesUsed = 0;
-  let newContent = constants.filter(entry => entry.content && !entry.prevent_recursion && !entry.vectorized);
+  // An empty ordered row can still request a new pass for previously unsuccessful rolls.
+  const propagates = (entry: WorldBookEntry) => !entry.prevent_recursion && !entry.vectorized &&
+    (entry.content.length > 0 || entry.runtimeScan?.sourceOrder !== undefined);
+  const passesProbability = (entry: WorldBookEntry) => {
+    if (!entry.use_probability || entry.probability >= 100) return true;
+    const roll = random() * 100;
+    return entry.runtimeScan?.sourceOrder !== undefined
+      ? entry.probability > 0 && roll <= entry.probability
+      : roll < entry.probability;
+  };
+  let newContent = activated.filter(propagates);
+  const admit = (entry: WorldBookEntry, pass: number) => {
+    activated.push(entry);
+    activatedUids.add(entry.uid);
+    activationProvenanceById.set(entry.id, entry.constant ? { origin: "constant" } : keywordProvenance(entry, pass, state));
+    firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
+    triggeredBooks.add(entry.world_book_id);
+    if (order) discover(entry);
+    if (propagates(entry)) newContent.push(entry);
+  };
 
   for (let pass = 0; pass <= maxPasses; pass++) {
+    const scanNative = pass === 0 || newContent.some(chunk => chunk.content.length > 0);
     if (pass > 0) {
       if (newContent.length === 0) break;
       for (const chunk of newContent) {
         const scope = chunk.runtimeScan?.sourceOrder !== undefined ? batch : undefined;
-        if (scope?.size === 0) continue;
+        if (!chunk.content || scope?.size === 0) continue;
         matcher.scanChunk(chunk.content, state, scope, {
           kind: "recursive_entry",
           entryId: chunk.id,
@@ -890,21 +913,26 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     let activatedThisPass = false;
 
     for (const entry of rows) {
+      if (!scanNative && entry.runtimeScan?.sourceOrder === undefined) continue;
       if (entry.constant) {
-        if (pass === 0) discover(entry);
+        if (activatedUids.has(entry.uid)) {
+          if (pass === 0) discover(entry);
+        } else if (passesProbability(entry)) {
+          admit(entry, pass);
+          activatedThisPass = true;
+        }
         continue;
       }
       if (activatedUids.has(entry.uid)) continue;
       if (blockedByCooldown.has(entry.uid)) continue;
       if (pass === 0 && entry.delay_until_recursion) continue;
-      // "Non-recursable" — exclude_recursion means the entry cannot be
-      // activated by a recursion pass (pass > 0). It can still activate on
-      // pass 0 from the raw chat messages.
-      if (pass > 0 && entry.exclude_recursion) continue;
+      // A chat-only source row can retry its original match without seeing recursive text.
+      const retryChatMatch = pass > 0 && entry.exclude_recursion;
+      if (retryChatMatch && !(hasSourceProbability(entry) && matchedThisTurn.has(entry.uid))) continue;
       if (pass > 0 && entry.vectorized) continue;
       if (entry.key.length === 0) continue;
 
-      if (!matcher.shouldActivate(entry, state)) continue;
+      if (!retryChatMatch && !matcher.shouldActivate(entry, state)) continue;
 
       const entryState = getOrInitState(wiState, entry);
       matchedThisTurn.add(entry.uid);
@@ -915,26 +943,14 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
       }
       if (entry.delay > 0 && entryState.delayCount < entry.delay) continue;
 
-      if (entry.use_probability && entry.probability < 100) {
-        if (random() * 100 >= entry.probability) continue;
-      }
+      if (!passesProbability(entry)) continue;
 
       entryState.active = true;
       entryState.delayCount = 0;
       if (entry.sticky > 0) entryState.stickyLeft = entry.sticky;
 
-      activated.push(entry);
-      activatedUids.add(entry.uid);
-      activationProvenanceById.set(entry.id, keywordProvenance(entry, pass, state));
-      firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
-      triggeredBooks.add(entry.world_book_id);
+      admit(entry, pass);
       activatedThisPass = true;
-      if (order) discover(entry);
-      // "Prevent Further Recursion" — activated entry's content is not fed
-      // back into the scanner for subsequent recursion passes.
-      if (entry.content && !entry.prevent_recursion && !entry.vectorized) {
-        newContent.push(entry);
-      }
     }
 
     if (activatedThisPass && pass > 0) recursionPassesUsed = pass;

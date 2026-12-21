@@ -145,6 +145,29 @@ describe("prompt-local scan options", () => {
     await expect(result.notifyMatches!(new Set(["one"]))).rejects.toThrow(/Could not persist match/);
   });
 
+  test("owner recursion restrictions and forced probability are local to the intercepted row", async () => {
+    const source = { ...makeEntry("src"), constant: true, prevent_recursion: false, probability: 20, use_probability: true };
+    const forced = { ...makeEntry("forced"), probability: 20, use_probability: true };
+    const target = { ...makeEntry("target"), key: [source.content] };
+    const rows = [source, forced, target];
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 10, handler: async () => ({
+      forced: [forced.id],
+      mutated: rows.map(({ id }, sourceOrder) => ({
+        id, scan: { sourceOrder, ...(id === source.id ? { preventRecursion: true as const } : {}) },
+      })),
+    }) });
+    const run = async (owner?: string) => (await chain.run(rows, context, null, undefined, owner)).entries;
+    const native = await run();
+    expect(native[0]!.prevent_recursion).toBe(false);
+    expect(native[1]!.use_probability).toBe(true);
+    const owned = await run("owner");
+    expect(owned[0]).toMatchObject({ prevent_recursion: true, use_probability: true });
+    expect(owned[1]).toMatchObject({ constant: true, use_probability: false });
+    expect(source.prevent_recursion).toBe(false);
+    expect(forced.use_probability).toBe(true);
+  });
+
   test("only the owner can request a source sequence for resolved entries", async () => {
     const row = makeEntry("one");
     const scan = { sourceOrder: 3 };

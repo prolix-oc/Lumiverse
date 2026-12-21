@@ -130,6 +130,7 @@ interface WorldInfoScanOptions {
   regexLiterals?: boolean
   literalMode?: "risu"
   sourceOrder?: number
+  preventRecursion?: true
 }
 
 interface WorldInfoInterceptorResult {
@@ -172,6 +173,10 @@ Return `void` or omit all fields for a no-op pass-through. The fields are indepe
 A mutation has no effect if an interceptor disabled the entry.
 
 ## Owner placements
+
+Use `scan.preventRecursion` with `sourceOrder` to keep an entry from triggering a new pass or sharing its text with later entries. This only affects the intercepted copy. A source entry cannot raise the host's recursion limit.
+
+A source-ordered entry with probability enabled rolls on each eligible pass until admitted, including constants. A positive threshold accepts an equal roll. A forced activation bypasses the roll. A row with `exclude_recursion` can retry a failed probability check on its original chat match without consuming recursive text. The host recomputes random decisions between preview and generation. An empty source match can request a new source pass without retrying native rows.
 
 Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. Native constants retain their usual exemption. Each source-ordered row keeps its identity during content deduplication. The owner can still edit an empty target after selection. Activation groups and token limits still apply.
 

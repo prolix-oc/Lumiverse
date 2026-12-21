@@ -219,7 +219,57 @@ describe("world-info admission provenance", () => {
       expect(run(true)).toBe(0);
       roll.mockReturnValue(0.1);
       expect(run(true)).toBe(1);
-      expect(roll).toHaveBeenCalledTimes(4);
+      roll.mockReturnValue(0.2);
+      expect(run(true)).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(5);
+    } finally {
+      roll.mockRestore();
+    }
+  });
+
+  test("source rolls retry only when another admitted entry requests a recursive pass", () => {
+    const chance = entry({ id: "chance", uid: "chance", constant: true, content: "phoenix",
+      use_probability: true, probability: 20, runtimeScan: { sourceOrder: 0 } });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, content: "fire", runtimeScan: { sourceOrder: 1 } });
+    const tail = entry({ id: "tail", uid: "tail", key: ["phoenix"], runtimeScan: { sourceOrder: 2 } });
+    const run = (row: WorldBookEntry, control: WorldBookEntry, maxRecursionPasses = 3) => {
+      const values = [0.8, 0.1];
+      let rolls = 0;
+      const result = activateWorldInfo({
+        entries: [row, control, tail], messages: [message("chat", 1, "dragon")], chatTurn: 1, wiState: {},
+        settings: { maxRecursionPasses }, random: () => values[rolls++] ?? 0.9,
+      });
+      return { rows: [...result.activationOrderById!.keys()], origin: result.activationProvenanceById.get(row.id)?.origin, rolls };
+    };
+    const retry = { rows: ["seed", "chance", "tail"], origin: "constant" as const, rolls: 2 };
+    expect(run(chance, seed)).toEqual(retry);
+    expect(run(chance, { ...seed, content: "" })).toEqual(retry);
+    const noRetry = { rows: ["seed"], origin: undefined, rolls: 1 };
+    expect(run(chance, seed, 0)).toEqual(noRetry);
+    expect(run(chance, { ...seed, prevent_recursion: true })).toEqual(noRetry);
+    const chatOnly = { ...chance, constant: false, key: ["dragon"], exclude_recursion: true };
+    expect(run(chatOnly, seed)).toEqual({ ...retry, origin: "keyword" });
+    expect(run({ ...chatOnly, key: ["fire"] }, seed)).toEqual({ ...noRetry, rolls: 0 });
+    const native = { ...chatOnly, exclude_recursion: false, runtimeScan: undefined };
+    expect(run(native, { ...seed, content: "" }).rolls).toBe(1);
+    expect(run({ ...chatOnly, key: ["fire"] }, { ...seed, runtimeScan: undefined }).rolls).toBe(0);
+  });
+
+  test("a preview cannot settle a source constant probability for the next request", () => {
+    const row = entry({ id: "coin", uid: "coin", constant: true, use_probability: true, probability: 20 });
+    const run = (owned: boolean) => activateWorldInfo({
+      entries: [owned ? { ...row, runtimeScan: { sourceOrder: 0 } } : row],
+      messages: [], wiState: {}, chatTurn: 0,
+    }).activatedEntries.length;
+    const roll = spyOn(Math, "random").mockReturnValue(0.9);
+    try {
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(run(true)).toBe(1);
+      roll.mockReturnValue(0.2);
+      expect(run(true)).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(3);
     } finally {
       roll.mockRestore();
     }
