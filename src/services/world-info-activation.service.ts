@@ -716,6 +716,7 @@ function cloneScanState(state: ScanState, include?: ReadonlySet<string>): ScanSt
   return {
     primaryHits: new Map(selected(state.primaryHits).map(([uid, hits]) => [uid, new Set(hits)])),
     secondaryHits: new Map(selected(state.secondaryHits).map(([uid, hits]) => [uid, new Set(hits)])),
+    excluded: new Map(selected(state.excluded).map(([uid, groups]) => [uid, new Set(groups)])),
     regexCache: new Map(),
     exactMatches: new Map(selected(state.exactMatches).map(([uid, matches]) =>
       [uid, matches.map((match) => ({ ...match, source: { ...match.source } }))])),
@@ -824,21 +825,41 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     : scanBaseState(matcher, conditional, messages, settings);
   if (!cachedBaseState && scanKey !== null) scanCache?.baseStates.set(scanKey, cloneScanState(state));
 
-  const orderState = args.activationOrderById && maxPasses > 0 && conditional.length
+  // A later exclusion cannot revoke an earlier match. Only owners with negative queries need
+  // recursive results during admission, before the normal end-of-pass scan.
+  const sequential = maxPasses > 0 && conditional.some(e =>
+    e.runtimeScan?.sourceOrder !== undefined && e.runtimeScan.excludedGroups?.length);
+  const rows = sequential
+    ? [...conditional, ...constants.filter(e => e.runtimeScan?.sourceOrder !== undefined)].sort((a, b) =>
+        (a.runtimeScan?.sourceOrder ?? Infinity) - (b.runtimeScan?.sourceOrder ?? Infinity))
+    : conditional;
+  const pending = sequential ? new Set(conditional.filter(e =>
+    e.runtimeScan?.sourceOrder !== undefined && !e.exclude_recursion && !e.vectorized).map(e => e.uid)) : undefined;
+  const batch = sequential ? new Set(conditional.filter(e => e.runtimeScan?.sourceOrder === undefined).map(e => e.uid)) : undefined;
+  const discover = (entry: WorldBookEntry) => {
+    if (!pending || entry.runtimeScan?.sourceOrder === undefined) return;
+    const order = args.activationOrderById!;
+    order.set(entry.id, order.size);
+    pending.delete(entry.uid);
+    if (pending.size && entry.content && !entry.prevent_recursion && !entry.vectorized) {
+      matcher.scanChunk(entry.content, state, pending, { kind: "recursive_entry", entryId: entry.id });
+    }
+  };
+  const orderState = !sequential && args.activationOrderById && maxPasses > 0 && conditional.length
     ? cloneScanState(state, new Set(conditional.filter(e => e.runtimeScan?.sourceOrder !== undefined).map(e => e.uid)))
     : undefined;
   let recursionPassesUsed = 0;
-  let newContent = constants
-    .filter((entry) => entry.content && !entry.prevent_recursion && !entry.vectorized)
-    .map((entry) => ({ entryId: entry.id, content: entry.content }));
+  let newContent = constants.filter(entry => entry.content && !entry.prevent_recursion && !entry.vectorized);
 
   for (let pass = 0; pass <= maxPasses; pass++) {
     if (pass > 0) {
       if (newContent.length === 0) break;
       for (const chunk of newContent) {
-        matcher.scanChunk(chunk.content, state, undefined, {
+        const scope = chunk.runtimeScan?.sourceOrder !== undefined ? batch : undefined;
+        if (scope?.size === 0) continue;
+        matcher.scanChunk(chunk.content, state, scope, {
           kind: "recursive_entry",
-          entryId: chunk.entryId,
+          entryId: chunk.id,
         });
       }
       newContent = [];
@@ -846,7 +867,11 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
 
     let activatedThisPass = false;
 
-    for (const entry of conditional) {
+    for (const entry of rows) {
+      if (entry.constant) {
+        if (pass === 0) discover(entry);
+        continue;
+      }
       if (activatedUids.has(entry.uid)) continue;
       if (blockedByCooldown.has(entry.uid)) continue;
       if (pass === 0 && entry.delay_until_recursion) continue;
@@ -882,10 +907,11 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
       firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
       triggeredBooks.add(entry.world_book_id);
       activatedThisPass = true;
+      if (sequential) discover(entry);
       // "Prevent Further Recursion" — activated entry's content is not fed
       // back into the scanner for subsequent recursion passes.
       if (entry.content && !entry.prevent_recursion && !entry.vectorized) {
-        newContent.push({ entryId: entry.id, content: entry.content });
+        newContent.push(entry);
       }
     }
 
@@ -893,7 +919,7 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     if (!activatedThisPass && (pass > 0 || newContent.length === 0 || pass >= maxPasses)) break;
   }
 
-  if (args.activationOrderById) {
+  if (args.activationOrderById && !sequential) {
     projectSourceOrder(args.activationOrderById, activated, activationProvenanceById, matcher, orderState, recursionPassesUsed);
   }
   return recursionPassesUsed;

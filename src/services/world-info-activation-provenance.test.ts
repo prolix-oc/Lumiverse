@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import type { Message } from "../types/message";
 import type { WorldBookEntry } from "../types/world-book";
-import { activateWorldInfo, type WiState } from "./world-info-activation.service";
+import { activateWorldInfo, createWorldInfoActivationScanCache, primeWorldInfoActivationScanCache, type WiState } from "./world-info-activation.service";
 import { WorldInfoMatcher, makeScanState } from "./world-info-matcher.service";
 
 function entry(partial: Partial<WorldBookEntry>): WorldBookEntry {
@@ -98,6 +98,46 @@ describe("world-info admission provenance", () => {
     const capped = run("abc", 3, 1);
     expect(capped.activatedEntries.map(e => e.id)).toEqual(["c"]);
     expect([...capped.activationOrderById!.keys()]).toEqual(["c"]);
+  });
+
+  test("earlier owned results can exclude later matches without retroactively removing an activated row", () => {
+    const run = (order: string, constant: boolean, excludeRecursion = false, maxRecursionPasses = 3) => {
+      const seed = entry({ id: "a", uid: "a", constant, key: ["dragon"], content: "moon" });
+      const target = entry({ id: "b", uid: "b", key: ["dragon"], content: "phoenix", exclude_recursion: excludeRecursion });
+      const follow = entry({ id: "c", uid: "c", key: ["phoenix"] });
+      const rows = [follow, target, seed].map(row => ({ ...row, runtimeScan: {
+        sourceOrder: order.indexOf(row.id), literalMode: "risu" as const,
+        ...(row === target ? { excludedGroups: [{ keys: ["moon"] }] } : {}),
+      } }));
+      return activateWorldInfo({ entries: rows, messages: [message("m", 1, "dragon")], chatTurn: 1,
+        wiState: {}, settings: { maxRecursionPasses } });
+    };
+    for (const constant of [true, false]) {
+      expect(run("abc", constant).activatedEntries.map(e => e.id)).toEqual(["a"]);
+      expect([...run("bac", constant).activationOrderById!.keys()]).toEqual(["b", "a", "c"]);
+      expect([...run("abc", constant, true).activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+      expect([...run("abc", constant, false, 0).activationOrderById!.keys()]).toEqual(["a", "b"]);
+    }
+  });
+
+  test("keeps exclusions local to each cached view and preserves native recursion in a mixed book", () => {
+    const owned = entry({ id: "owned", uid: "owned", key: ["dragon"], runtimeScan: {
+      sourceOrder: 1, literalMode: "risu", excludedGroups: [{ keys: ["moon"] }],
+    } });
+    const native = entry({ id: "native", uid: "native", key: ["moon"] });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, content: "moon", runtimeScan: { sourceOrder: 0 } });
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("m", 1, "dragon")];
+    const run = (entries: WorldBookEntry[]) =>
+      activateWorldInfo({ entries, messages, scanCache, chatTurn: 1, wiState: {} });
+    primeWorldInfoActivationScanCache(scanCache, [[owned, native, seed], [owned]]);
+    const mixed = run([owned, native, seed]);
+    expect(mixed.activationProvenanceById.has("owned")).toBe(false);
+    expect(mixed.activationProvenanceById.get("native")).toMatchObject({ origin: "keyword", activationPass: 1 });
+    expect(run([owned]).activationProvenanceById.get("owned")).toMatchObject({
+      matchedPrimaryKeys: ["dragon"], matchedSecondaryKeys: [], exactMatch: { configuredPattern: "dragon" },
+    });
+    expect(run([owned, seed]).activationProvenanceById.has("owned")).toBe(false);
   });
 
   test("captures constants and exact keyword message locators without content", () => {
