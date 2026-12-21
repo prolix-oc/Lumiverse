@@ -678,7 +678,9 @@ function stripEmptyTextParts(result: LlmMessage[]): void {
     const msg = result[read];
 
     if (typeof msg.content === "string") {
-      if (msg.content.trim().length > 0) {
+      // The owner slices tagged depth entries before discarding blank output.
+      if (msg.content.trim().length > 0 ||
+          (msg.__isHistoryItem && isOpaqueMacroOutputMessage(msg) && getRuntimeWorldInfoPlacementId(msg))) {
         result[write++] = msg;
       }
       continue;
@@ -3293,8 +3295,10 @@ export async function assemblePrompt(
     }
   }
   pruneEmptyWorldInfoCacheEntries(wiCache);
+  const historyPrefix = !!presetOwner && promptBehavior.includeNewChatPromptInHistory === true;
   for (let index = runtimeWorldInfoPlacements.length - 1; index >= 0; index--) {
-    if (runtimeWorldInfoPlacements[index].content.trim().length === 0) {
+    const entry = runtimeWorldInfoPlacements[index];
+    if (!(historyPrefix && entry.placement.owned) && !entry.content.trim()) {
       runtimeWorldInfoPlacements.splice(index, 1);
     }
   }
@@ -3337,7 +3341,6 @@ export async function assemblePrompt(
   let hasWiAfter = false;
   let firstChatIdx = -1;
   const standaloneHistorySeparators = new WeakSet<LlmMessage>();
-  const historyPrefix = !!presetOwner && promptBehavior.includeNewChatPromptInHistory === true;
   let blockYieldCounter = 0;
   phaseStartedAt = performance.now();
 

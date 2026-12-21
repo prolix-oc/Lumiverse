@@ -1148,7 +1148,8 @@ describe("owned preset evaluation contract", () => {
     });
 
     test("owned depth placement counts the standalone prefix without assigning a source ID", async () => {
-      registerOwner(async ctx => ctx.env.extra.worldInfoEntryId === row.id ? "Owned {{user}}" : ctx.template);
+      let rendered = "Owned {{user}}";
+      registerOwner(async ctx => ctx.env.extra.worldInfoEntryId === row.id ? rendered : ctx.template);
       const book = createWorldBook(USER_ID, { name: "Depth" });
       const row = createEntry(USER_ID, book.id, { constant: true, content: "Depth" })!;
       cleanups.push(worldInfoInterceptorChain.register({
@@ -1173,6 +1174,16 @@ describe("owned preset evaluation contract", () => {
       expect(messages[1]).toMatchObject({ role: "system", __isHistoryItem: true });
       expect(isOpaqueMacroOutputMessage(messages[1])).toBe(true);
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One", "Two"]);
+
+      rendered = "";
+      const empty = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(empty.messages.map(m => m.content)).toEqual(["[Opening]", "", "One", "Two"]);
+      expect(empty.messages[1]).toMatchObject({ __isHistoryItem: true, __opaqueMacroOutput: true });
+      expect(empty.messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One", "Two"]);
+
+      preset.prompts.promptBehavior.includeNewChatPromptInHistory = false;
+      const untagged = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(untagged.messages.map(m => m.content)).not.toContain("");
     });
 
     test("routes preset utility and prefill strings to owner while keeping host promptBias native", async () => {
