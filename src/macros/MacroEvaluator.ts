@@ -679,6 +679,11 @@ function snapshotEnvForInterceptor(env: MacroEnv, presetOwner?: string): MacroIn
     if (typeof v === "string") dyn[k] = v;
   }
   const extra = { ...env.extra };
+  const frame = presetOwner ? env.ownedPresetFrame : undefined;
+  if (frame && Array.isArray(extra.messages)) {
+    extra.messages = extra.messages.map(message => frame.contents.has(message.id)
+      ? { ...message, content: frame.contents.get(message.id) } : message);
+  }
   if (presetOwner) {
     const ownMetadata = readOwnPresetMetadata(
       { [INTERNAL_PRESET_METADATA_KEY]: extra.presetMetadata },
@@ -696,7 +701,7 @@ function snapshotEnvForInterceptor(env: MacroEnv, presetOwner?: string): MacroIn
     variables: {
       local: Object.fromEntries(env.variables.local),
       global: Object.fromEntries(env.variables.global),
-      chat: Object.fromEntries(env.variables.chat),
+      chat: { ...Object.fromEntries(env.variables.chat), ...frame?.variables },
     },
     ...(env.promptBlock
       ? {

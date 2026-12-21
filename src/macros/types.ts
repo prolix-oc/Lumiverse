@@ -243,6 +243,10 @@ export interface MacroEnv {
   signal?: AbortSignal;
   /** Snapshot sent only to the extension evaluating the owned preset. */
   ownedPresetWorldInfoEntries?: readonly OwnedPresetWorldInfoEntry[];
+  ownedPresetFrame?: {
+    contents: ReadonlyMap<string, string>;
+    variables: Readonly<Record<string, string>>;
+  };
   extra: Record<string, any>;
 }
 
@@ -278,6 +282,7 @@ export interface MacroDiagnostic {
 // ============================================================================
 
 export interface OwnedPresetHistory {
+  variables?: Record<string, string>;
   examples: { role: "system" | "user" | "assistant"; content: string; name?: string }[];
   turns: { role: "system" | "user" | "assistant"; content: string; nameAdded?: boolean }[];
 }

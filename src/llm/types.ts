@@ -536,6 +536,7 @@ export interface ContextClipStats {
 export interface AssemblyResult {
   /** Available only to internal, read-only preset preview queries. */
   ownedPresetWorldInfoEntries?: import("../macros/types").MacroEnv["ownedPresetWorldInfoEntries"];
+  ownedPresetFrame?: import("../macros/types").MacroEnv["ownedPresetFrame"];
   messages: LlmMessage[];
   breakdown: AssemblyBreakdownEntry[];
   parameters: Record<string, any>;

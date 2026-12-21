@@ -135,6 +135,10 @@ Set `prompts.promptBehavior.ownerHistory` to `"macros"` to render marked turns o
 
 Return `{ text: "", history: { examples, turns } }`. Each example contains a role, content and an optional name. Return exactly one result per input turn, with a role, content and an optional boolean `nameAdded`. A blank result omits the turn unless it contains attachments. The host keeps source identities on persisted turns only and preserves consecutive user roles.
 
+Set `ownerMessageFrame` to `true` with `ownerHistory` to resolve references before keyword selection. When a stored turn has macro syntax, the host first sends a read-only `prompt_source:preset_history` request with `ctx.env.extra.presetHistoryFrame === true`. It includes visible turns in order, excluding greetings. Return a turn for every input. The host uses only the content and keeps each original ID and role. The optional `history.variables` record contains string values scoped to the current request.
+
+The active owner's block reads, preview and final history pass share this frame. Keyword selection sees the processed text. The owner can apply formatting in the final pass. Neither stored messages nor saved variables change when preparing the frame.
+
 Set `includeNewChatPromptInHistory` to `true` on the same object to include the opening separator and placed lore in the history sequence. Interceptors can identify a synthetic separator by `__isHistoryPrefix`, an example or inserted history entry by `__isHistoryItem`, and a preformatted name by `__historyNameAdded`.
 
 | Field | Contents |

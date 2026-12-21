@@ -37,6 +37,7 @@ interface WorldInfoInterceptorCtx {
     metadata: unknown
     promptVariables: Record<string, string | number>
     promptVariableDefaults: Record<string, string | number>
+    frameVariables?: Record<string, string>
   }
   chatId: string
   characterId: string
@@ -105,7 +106,7 @@ interface WorldInfoInterceptorMessage {
 
 `chatMetadata` is the chat-level metadata blob. Persist cross-turn state here via `spindle.chats.update`; the snapshot is read-only.
 
-Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The flattened variables include defaults, saved overrides and the current request's profile or editor values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
+Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The flattened variables include defaults, saved overrides and the current request's profile or editor values. When the owner prepares a [message frame](macros.md#extension-owned-preset-evaluation), `messages` reflects the processed turns and `frameVariables` carries any request-local values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
 
 `activationSettings` contains the host scan depth and recursion limit for this prompt. A null scan depth uses all available messages. A recursion limit of `0` disables recursion.
 

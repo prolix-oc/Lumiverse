@@ -42,6 +42,7 @@ export function resolvePromptBehavior(value: unknown): PromptBehavior {
   if (value.ownerHistory === "all" || value.ownerHistory === "macros") {
     resolved.ownerHistory = value.ownerHistory;
   }
+  if (resolved.ownerHistory && value.ownerMessageFrame === true) resolved.ownerMessageFrame = true;
   if (value.includeNewChatPromptInHistory === true) resolved.includeNewChatPromptInHistory = true;
 
   // Older presets that predate the dedicated group separator used the solo

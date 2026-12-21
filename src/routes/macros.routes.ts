@@ -434,8 +434,10 @@ async function prepareOwnedPreview(
       worldInfoQuery: { ownedPresetSnapshot: true },
     });
     env.ownedPresetWorldInfoEntries = snapshot.ownedPresetWorldInfoEntries;
+    env.ownedPresetFrame = snapshot.ownedPresetFrame;
   } else {
     env.ownedPresetWorldInfoEntries = [];
+    env.ownedPresetFrame = undefined;
   }
   return {
     phase: "prompt",
