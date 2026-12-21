@@ -28,7 +28,7 @@ export interface WorldInfoScanOptions {
   /** Any matching group vetoes a keyword match. Literal all-groups require every key in every chunk. */
   readonly excludedGroups?: readonly { readonly keys: readonly string[]; readonly all?: boolean }[];
   readonly matchWholeWords?: boolean;
-  /** Parse /pattern/flags on regex entries instead of applying the default flags. */
+  /** Use /pattern/flags. With owner sourceOrder this also enables regex for the current scan. */
   readonly regexLiterals?: boolean;
   /** Risu literal keys ignore inline comments and use ASCII spaces for word boundaries. */
   readonly literalMode?: "risu";

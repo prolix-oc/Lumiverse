@@ -183,6 +183,28 @@ describe("prompt-local scan options", () => {
     await expect(run()).rejects.toThrow(/sourceOrder/);
   });
 
+  test("only the owner can enable archived regex keys on a literal entry for this request", async () => {
+    const row = { ...makeEntry("one"), key: ["/drag[o]n/i"] };
+    const scan = { sourceOrder: 0, primaryKeys: row.key, regexLiterals: true };
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 10, handler: async () => ({
+      mutated: [{ id: row.id, scan }],
+    }) });
+    const run = async (owner?: string) => (await chain.run([row], context, null, undefined, owner)).entries[0]!;
+    expect(matches(await run("owner"), "DRAGON")).toBe(true);
+    expect(matches(await run(), "dragon")).toBe(false);
+    expect(row.use_regex).toBe(false);
+  });
+
+  test("an empty set of required groups replaces a saved condition when it becomes an exclusion", async () => {
+    const row = { ...makeEntry("dragon"), keysecondary: ["castle"], selective: true };
+    const current = await project(row, { secondaryGroups: [], excludedGroups: [{ keys: ["castle"] }] });
+    expect(current.selective).toBe(false);
+    expect(matches(current, "dragon")).toBe(true);
+    expect(matches(current, "dragon castle")).toBe(false);
+    expect(row.selective).toBe(true);
+  });
+
   test("only the owner may project an ordered list of probability checks", async () => {
     const row = { ...makeEntry("one"), use_probability: false };
     const scan = { sourceOrder: 0, probabilities: [20, 100] };
