@@ -925,6 +925,39 @@ describe("owned preset evaluation contract", () => {
       expect((await run()).messages.map(m => m.content)).toEqual(["First", "Answer"]);
     });
 
+    test("owner scans ignore hidden drafts before taking the last turn, even without a history expansion", async () => {
+      const book = createWorldBook(USER_ID, { name: "Drafts" });
+      for (const key of ["Shown", "Hidden"]) {
+        createEntry(USER_ID, book.id, { content: key, key: [key], position: 8, scan_depth: 1 });
+      }
+      const character = createCharacter(USER_ID, { name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]) });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: false, name: "Guide", content: "Hi", extra: { greeting: true } }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "Shown" }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "Hidden", extra: { hidden: true } }, USER_ID);
+      registerOwner(async ctx => {
+        if (ctx.sourceHint === "prompt_source:preset_history") {
+          const turns = ctx.env.extra.presetHistoryTurns as import("../macros/types").OwnedPresetHistory["turns"];
+          return { text: "", history: { examples: [], turns } };
+        }
+        return ctx.env.promptBlock?.id === "rule"
+          ? (ctx.env.extra.activatedWorldInfoEntries as { content: string }[]).map(e => e.content).join(",")
+          : ctx.template;
+      });
+      const preset = createPreset(USER_ID, {
+        name: "Drafts", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "all", ownerMessageFrame: true, newChatPrompt: "", emptySendNudge: "" } },
+        prompt_order: [block({ id: "rule", content: "Summary" }), block({ marker: "chat_history" })],
+      });
+      const input = { userId: USER_ID, chatId: chat.id, generationType: "normal" as const, presetOverride: preset };
+      const preview = await assemblePrompt({ ...input, worldInfoQuery: { ownedPresetSnapshot: true }, macroCommit: false });
+      const active = await assemblePrompt(input);
+      expect(preview.ownedPresetWorldInfoEntries?.map(m => m.content)).toEqual(["Shown"]);
+      expect(active.messages.map(m => m.content)).toEqual(["Shown", "Hi", "Shown"]);
+      preset.prompts.promptBehavior.ownerMessageFrame = false;
+      expect((await assemblePrompt(input)).messages[0]?.content).toBe("Hidden");
+    });
+
     test("shares a read-only owner message frame between lore, previews, blocks and history", async () => {
       let frames = 0;
       let invalid = false;
@@ -948,7 +981,7 @@ describe("owned preset evaluation contract", () => {
         return last.content + "/" + ctx.env.variables.chat.x + "/" + (ctx.env.extra.activatedWorldInfoEntries as unknown[]).length;
       });
       const book = createWorldBook(USER_ID, { name: "Frame" });
-      createEntry(USER_ID, book.id, { content: "Selected", key: ["Found"], position: 8 });
+      createEntry(USER_ID, book.id, { content: "Selected", key: ["Found"], position: 8, scan_depth: 1 });
       const character = createCharacter(USER_ID, { name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]) });
       const chat = createChat(USER_ID, { character_id: character.id, metadata: { chat_variables: { x: "saved" } } });
       createMessage(chat.id, { is_user: false, name: "Guide", content: "Hi", extra: { greeting: true } }, USER_ID);

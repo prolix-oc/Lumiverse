@@ -2505,7 +2505,8 @@ export async function assemblePrompt(
   // A preset may read a turn before the history block renders it. Keep the source and the request-local frame separate.
   let scanMessages = messages;
   if (presetOwner && promptBehavior.ownerMessageFrame) {
-    const visible = messages.filter(m => m.extra?.hidden !== true && m.extra?.greeting !== true);
+    scanMessages = messages.filter(m => m.extra?.hidden !== true);
+    const visible = scanMessages.filter(m => m.extra?.greeting !== true);
     if (visible.some(m => /\{[{#]|<(?:user|bot|char)>/i.test(m.content))) {
       const frame = await evaluatePresetHistory("", visible, false, macroEnv, presetOwner.extensionIdentifier, assemblyId, true);
       const variables = frame.variables === undefined ? {} : frame.variables;
@@ -2515,7 +2516,7 @@ export async function assemblePrompt(
       }
       const contents = new Map(visible.map((m, i) => [m.id, frame.turns[i].content]));
       macroEnv.ownedPresetFrame = { contents, variables: { ...variables } };
-      scanMessages = messages.map(m => contents.has(m.id) ? { ...m, content: contents.get(m.id)! } : m);
+      scanMessages = scanMessages.map(m => contents.has(m.id) ? { ...m, content: contents.get(m.id)! } : m);
     }
   }
   const interception = await worldInfoInterceptorChain.run(
@@ -2544,7 +2545,7 @@ export async function assemblePrompt(
           index_in_chat: m.index_in_chat,
         };
       }),
-      chatTurn: messages.length,
+      chatTurn: scanMessages.length,
       chatMetadata: chat.metadata ?? {},
       activationSettings: {
         globalScanDepth: normalizedWorldInfoSettings.globalScanDepth,
@@ -2597,7 +2598,7 @@ export async function assemblePrompt(
     () => activateWorldInfo({
       entries: intercepted,
       messages: scanMessages,
-      chatTurn: messages.length,
+      chatTurn: scanMessages.length,
       wiState,
       settings: worldInfoSettings,
       scanCache: activationScanCache,
