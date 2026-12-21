@@ -2558,6 +2558,9 @@ export async function assemblePrompt(
     presetOwner && preset ? {
       id: preset.id,
       metadata: preset.metadata?.[presetOwner.extensionIdentifier],
+      userName: macroEnv.names.user,
+      charName: macroEnv.names.char,
+      personaText: macroEnv.character.persona,
       promptVariables: { ...promptVariables.promptVariables },
       promptVariableDefaults: { ...promptVariables.promptVariableDefaults },
       ...(macroEnv.ownedPresetFrame ? { frameVariables: macroEnv.ownedPresetFrame.variables } : {}),
