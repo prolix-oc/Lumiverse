@@ -2478,9 +2478,11 @@ export async function assemblePrompt(
     ctx.userId,
     wiSources.bookSourceMap,
     presetOwner?.extensionIdentifier,
-    presetOwner ? {
-      metadata: preset?.metadata?.[presetOwner.extensionIdentifier],
+    presetOwner && preset ? {
+      id: preset.id,
+      metadata: preset.metadata?.[presetOwner.extensionIdentifier],
       promptVariables: { ...promptVariables.promptVariables },
+      promptVariableDefaults: { ...promptVariables.promptVariableDefaults },
     } : undefined,
   );
   for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);

@@ -134,7 +134,8 @@ describe("macrosRoutes owned preset preview routing", () => {
     expect(await resolve(false, false)).toMatchObject({ text: "1/1" });
     expect(others).toEqual([undefined, undefined, undefined]);
     expect(seen).toEqual([1, 0, 1].map(toggle_show => ({
-      metadata: { prompt_owner: true, defaultVariables: "mood=calm" }, promptVariables: { toggle_show },
+      id: preset.id, metadata: { prompt_owner: true, defaultVariables: "mood=calm" },
+      promptVariables: { toggle_show }, promptVariableDefaults: { toggle_show: 0 },
     })));
   });
 
