@@ -189,6 +189,7 @@ export interface PromptBehavior {
   /** Opt in to history slicing and one batched render by the scoped preset owner. */
   includeNewChatPromptInHistory?: boolean;
   ownerHistory?: "macros" | "all";
+  ownerMessageFrame?: boolean;
   continueNudge: string;
   emptySendNudge: string;
   impersonationPrompt: string;

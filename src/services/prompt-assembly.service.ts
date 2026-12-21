@@ -1576,16 +1576,18 @@ async function evaluatePresetHistory(
   macroEnv: MacroEnv,
   extensionIdentifier: string,
   assemblyId?: string,
+  prepareFrame = false,
 ): Promise<OwnedPresetHistory> {
   const presetHistoryTurns = messages.map(msg => ({
     role: getMessageRole(msg),
-    content: shieldMessageLiterals(msg.content, msg),
+    content: macroEnv.ownedPresetFrame?.contents.get(msg.id) ?? shieldMessageLiterals(msg.content, msg),
     greeting: msg.extra?.greeting === true,
   }));
   if (includeEmptyOpening) presetHistoryTurns.unshift({ role: "assistant", content: "", greeting: true });
   const { history } = await evaluateForPromptAssembly(examples, {
     ...macroEnv,
-    extra: { ...macroEnv.extra, presetHistoryTurns },
+    ...(prepareFrame ? { commit: false } : {}),
+    extra: { ...macroEnv.extra, presetHistoryTurns, ...(prepareFrame ? { presetHistoryFrame: true } : {}) },
   }, {
     phase: "prompt",
     sourceHint: "prompt_source:preset_history",
@@ -2442,6 +2444,85 @@ export async function assemblePrompt(
   // Lore selection and block evaluation must see the same request-local values.
   const profilePromptVariables = resolvedProfile.binding?.prompt_variables;
   const promptVariables = collectPromptVariables(blocks, preset, profilePromptVariables);
+  initMacros();
+  const groupCharsMap = pf?.groupCharacters;
+  const resolveCharName = (cid: string) => {
+    const char =
+      groupCharsMap?.get(cid) ?? charactersSvc.getCharacter(ctx.userId, cid);
+    return char ? getEffectiveCharacterName(char) : undefined;
+  };
+  const groupCharacterNames = resolveGroupCharacterNames(chat, resolveCharName);
+  const mutedIds = chatsSvc.getGroupMutedIds(chat);
+  const groupNotMutedNames =
+    groupCharacterNames && mutedIds.length > 0
+      ? resolveGroupCharacterNames(chat, (cid) =>
+          mutedIds.includes(cid) ? undefined : resolveCharName(cid),
+        )
+      : undefined;
+  const focusedCharacter = resolveCharacterWithAlternateFields(character, chat);
+  // Resolve alternate field overrides, apply group card merge/swap mode, then
+  // group scenario override. This is done at assembly time so chat settings and
+  // mute state cannot be ignored by an older client payload.
+  const effectiveCharacter = resolveGroupScenarioOverride(
+    buildGroupMergedCharacter(
+      focusedCharacter,
+      chat,
+      ctx.userId,
+      groupCharsMap,
+    ),
+    chat,
+    ctx.userId,
+  );
+
+  const macroEnv: MacroEnv = buildEnv({
+    userId: ctx.userId,
+    presetHistory,
+    character: effectiveCharacter,
+    focusedCharacter,
+    persona,
+    chat,
+    messages,
+    generationType: ctx.generationType,
+    commit: ctx.worldInfoQuery ? false : ctx.macroCommit,
+    connection,
+    rejectedSwipe: ctx.rejectedSwipe,
+    userInput: ctx.userInput,
+    groupCharacterNames,
+    groupNotMutedNames,
+    targetCharacterId: ctx.targetCharacterId,
+    targetCharacterName: ctx.targetCharacterId
+      ? getEffectiveCharacterName(focusedCharacter)
+      : undefined,
+    signal: ctx.signal,
+  });
+  if (preset) {
+    macroEnv.extra.presetId = preset.id;
+    macroEnv.extra.presetMetadata = preset.metadata || {};
+  }
+  macroEnv.extra.promptActivation = promptActivation;
+  macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
+
+  // Prompt variables — resolve creator-defined schemas + end-user overrides and
+  // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
+  // can read consistent values across every block in this assembly.
+  applyPromptVariables(macroEnv, promptVariables);
+
+  // A preset may read a turn before the history block renders it. Keep the source and the request-local frame separate.
+  let scanMessages = messages;
+  if (presetOwner && promptBehavior.ownerMessageFrame) {
+    const visible = messages.filter(m => m.extra?.hidden !== true && m.extra?.greeting !== true);
+    if (visible.some(m => /\{[{#]|<(?:user|bot|char)>/i.test(m.content))) {
+      const frame = await evaluatePresetHistory("", visible, false, macroEnv, presetOwner.extensionIdentifier, assemblyId, true);
+      const variables = frame.variables === undefined ? {} : frame.variables;
+      if (!variables || typeof variables !== "object" || Array.isArray(variables) ||
+          Object.values(variables).some(value => typeof value !== "string")) {
+        throw new OwnedMacroResultError(presetOwner.extensionIdentifier, "Invalid history frame variables");
+      }
+      const contents = new Map(visible.map((m, i) => [m.id, frame.turns[i].content]));
+      macroEnv.ownedPresetFrame = { contents, variables: { ...variables } };
+      scanMessages = messages.map(m => contents.has(m.id) ? { ...m, content: contents.get(m.id)! } : m);
+    }
+  }
   const interception = await worldInfoInterceptorChain.run(
     wiEntries,
     {
@@ -2450,7 +2531,7 @@ export async function assemblePrompt(
       chatId: ctx.chatId,
       characterId: character.id,
       userId: ctx.userId,
-      messages: messages.map((m) => {
+      messages: scanMessages.map((m) => {
         const extra = (m.extra ?? {}) as { greeting?: unknown; greeting_index?: unknown };
         const isGreeting = extra.greeting === true;
         const greetingIndex =
@@ -2483,6 +2564,7 @@ export async function assemblePrompt(
       metadata: preset.metadata?.[presetOwner.extensionIdentifier],
       promptVariables: { ...promptVariables.promptVariables },
       promptVariableDefaults: { ...promptVariables.promptVariableDefaults },
+      ...(macroEnv.ownedPresetFrame ? { frameVariables: macroEnv.ownedPresetFrame.variables } : {}),
     } : undefined,
   );
   for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);
@@ -2518,7 +2600,7 @@ export async function assemblePrompt(
     "world-info-keyword",
     () => activateWorldInfo({
       entries: intercepted,
-      messages,
+      messages: scanMessages,
       chatTurn: messages.length,
       wiState,
       settings: worldInfoSettings,
@@ -2681,7 +2763,7 @@ export async function assemblePrompt(
   })) : undefined;
 
   if (ctx.worldInfoQuery?.ownedPresetSnapshot) {
-    return { messages: [], breakdown: [], parameters: {}, ownedPresetWorldInfoEntries };
+    return { messages: [], breakdown: [], parameters: {}, ownedPresetWorldInfoEntries, ownedPresetFrame: macroEnv.ownedPresetFrame };
   }
   // Owner-rendered entries stay in the snapshot and budget, bypassing the native macro pass.
   const ownedSlots = new Map<string, { before: WorldBookEntry[]; after: WorldBookEntry[] }>();
@@ -2835,69 +2917,7 @@ export async function assemblePrompt(
 
   // ---- Macro engine ----
   phaseStartedAt = performance.now();
-  initMacros();
-  const groupCharsMap = pf?.groupCharacters;
-  const resolveCharName = (cid: string) => {
-    const char =
-      groupCharsMap?.get(cid) ?? charactersSvc.getCharacter(ctx.userId, cid);
-    return char ? getEffectiveCharacterName(char) : undefined;
-  };
-  const groupCharacterNames = resolveGroupCharacterNames(chat, resolveCharName);
-  const mutedIds = chatsSvc.getGroupMutedIds(chat);
-  const groupNotMutedNames =
-    groupCharacterNames && mutedIds.length > 0
-      ? resolveGroupCharacterNames(chat, (cid) =>
-          mutedIds.includes(cid) ? undefined : resolveCharName(cid),
-        )
-      : undefined;
-  const focusedCharacter = resolveCharacterWithAlternateFields(character, chat);
-  // Resolve alternate field overrides, apply group card merge/swap mode, then
-  // group scenario override. This is done at assembly time so chat settings and
-  // mute state cannot be ignored by an older client payload.
-  const effectiveCharacter = resolveGroupScenarioOverride(
-    buildGroupMergedCharacter(
-      focusedCharacter,
-      chat,
-      ctx.userId,
-      groupCharsMap,
-    ),
-    chat,
-    ctx.userId,
-  );
-
-  const macroEnv: MacroEnv = buildEnv({
-    userId: ctx.userId,
-    presetHistory,
-    character: effectiveCharacter,
-    focusedCharacter,
-    persona,
-    chat,
-    messages,
-    generationType: ctx.generationType,
-    commit: ctx.worldInfoQuery ? false : ctx.macroCommit,
-    connection,
-    rejectedSwipe: ctx.rejectedSwipe,
-    userInput: ctx.userInput,
-    groupCharacterNames,
-    groupNotMutedNames,
-    targetCharacterId: ctx.targetCharacterId,
-    targetCharacterName: ctx.targetCharacterId
-      ? getEffectiveCharacterName(focusedCharacter)
-      : undefined,
-    signal: ctx.signal,
-  });
-  if (preset) {
-    macroEnv.extra.presetId = preset.id;
-    macroEnv.extra.presetMetadata = preset.metadata || {};
-  }
-  macroEnv.extra.promptActivation = promptActivation;
-  macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
   macroEnv.ownedPresetWorldInfoEntries = ownedPresetWorldInfoEntries;
-
-  // Prompt variables — resolve creator-defined schemas + end-user overrides and
-  // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
-  // can read consistent values across every block in this assembly.
-  applyPromptVariables(macroEnv, promptVariables);
 
   // A select variable may choose an in-memory insertion profile for its own
   // block. Project that configuration before ordering/rendering, rather than

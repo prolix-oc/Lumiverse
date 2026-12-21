@@ -14,7 +14,7 @@ import { worldInfoInterceptorChain } from "../spindle/world-info-interceptor";
 import type { PromptBlock } from "../types/preset";
 import { setCharacterWorldBookIds } from "../utils/character-world-books";
 import { createCharacter } from "./characters.service";
-import { createChat, createMessage } from "./chats.service";
+import { createChat, createMessage, getMessages } from "./chats.service";
 import { createConnection } from "./connections.service";
 import { dryRunGeneration, stopGenerationSweep } from "./generate.service";
 import { createPersona } from "./personas.service";
@@ -837,6 +837,55 @@ describe("owned preset evaluation contract", () => {
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["Answer"]);
       preset.prompts.promptBehavior.includeNewChatPromptInHistory = false;
       expect((await run()).messages.map(m => m.content)).toEqual(["First", "Answer"]);
+    });
+
+    test("shares a read-only owner message frame between lore, previews, blocks and history", async () => {
+      let frames = 0;
+      let invalid = false;
+      registerOwner(async ctx => {
+        if (ctx.sourceHint === "prompt_source:preset_history") {
+          const turns = ctx.env.extra.presetHistoryTurns as import("../macros/types").OwnedPresetHistory["turns"];
+          if (ctx.env.extra.presetHistoryFrame) {
+            frames++;
+            expect(ctx.commit).toBe(false);
+            expect(turns.map(m => m.content)).toEqual(["{{turn}}"]);
+            return { text: "", history: {
+              examples: [], turns: [{ role: "user", content: "Found" }],
+              variables: invalid ? { x: 4 as any } : { x: "changed" },
+            } };
+          }
+          return { text: "", history: { examples: [], turns } };
+        }
+        if (ctx.env.promptBlock?.id !== "rule") return ctx.template;
+        const items = ctx.env.extra.messages as { hidden?: boolean; content: string }[];
+        const last = items.filter(m => !m.hidden).at(-1)!;
+        return last.content + "/" + ctx.env.variables.chat.x + "/" + (ctx.env.extra.activatedWorldInfoEntries as unknown[]).length;
+      });
+      const book = createWorldBook(USER_ID, { name: "Frame" });
+      createEntry(USER_ID, book.id, { content: "Selected", key: ["Found"], position: 8 });
+      const character = createCharacter(USER_ID, { name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]) });
+      const chat = createChat(USER_ID, { character_id: character.id, metadata: { chat_variables: { x: "saved" } } });
+      createMessage(chat.id, { is_user: false, name: "Guide", content: "Hi", extra: { greeting: true } }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "{{turn}}" }, USER_ID);
+      createMessage(chat.id, { is_user: true, name: "User", content: "{{hidden}}", extra: { hidden: true } }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Frames", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "all", ownerMessageFrame: true, newChatPrompt: "", emptySendNudge: "" } },
+        prompt_order: [block({ id: "rule", content: "Summary" }), block({ marker: "chat_history" })],
+      });
+      const input = { userId: USER_ID, chatId: chat.id, generationType: "normal" as const, presetOverride: preset };
+      const preview = await assemblePrompt({ ...input, worldInfoQuery: { ownedPresetSnapshot: true }, macroCommit: false });
+      expect(preview.ownedPresetWorldInfoEntries?.map(m => m.content)).toEqual(["Selected"]);
+      expect(preview.ownedPresetFrame?.variables).toEqual({ x: "changed" });
+      const active = await assemblePrompt(input);
+      expect(active.messages.map(m => m.content)).toEqual(["Found/changed/1", "Hi", "Found"]);
+      expect(frames).toBe(2);
+      expect(getMessages(USER_ID, chat.id).map(m => m.content)).toContain("{{turn}}");
+      invalid = true;
+      await expect(assemblePrompt(input)).rejects.toThrow(OwnedMacroResultError);
+      preset.prompts.promptBehavior.ownerMessageFrame = false;
+      expect((await assemblePrompt(input)).messages[0]?.content).toBe("{{turn}}/saved/0");
+      expect(frames).toBe(3);
     });
 
     test("renders examples and visible turns once with the owner, preserving only real message identities", async () => {

@@ -99,6 +99,7 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
     readonly metadata: unknown;
     readonly promptVariables: Readonly<Record<string, string | number>>;
     readonly promptVariableDefaults: Readonly<Record<string, string | number>>;
+    readonly frameVariables?: Readonly<Record<string, string>>;
   };
   readonly dryRun?: boolean;
   readonly chatTurn: number;
