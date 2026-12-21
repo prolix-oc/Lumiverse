@@ -821,6 +821,42 @@ describe("owned preset evaluation contract", () => {
       ]);
     });
 
+    test("ordered description slots break insertion ties by priority and discovery across constants", async () => {
+      const book = createWorldBook(USER_ID, { name: "Description order" });
+      const rows = ["A", "B", "C"].map((content, index) => createEntry(USER_ID, book.id, {
+        comment: content, key: ["dragon"], content, constant: index === 1,
+        priority: index === 2 ? 50 : 10, order_value: 10,
+      })!);
+      registerOwner(async ctx => rows.find(row => row.id === ctx.env.extra.worldInfoEntryId)?.content ?? ctx.template);
+      const character = createCharacter(USER_ID, {
+        name: "Ember", extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "Kai", content: "dragon" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Descriptions", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" }, completionSettings: { squashSystemMessages: true } },
+        prompt_order: [block({ id: "desc", marker: "char_description", role: "user", content: "Base" })],
+      });
+      for (const side of ["after", "before"] as const) {
+        const unregister = worldInfoInterceptorChain.register({
+          extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+          handler: async () => ({ mutated: rows.map(({ id }, sourceOrder) => ({
+            id, outputOrder: "insertion" as const, scan: { sourceOrder },
+            placement: { type: "preset_block" as const, marker: "char_description", side,
+              ...(side === "before" ? { prepend: true as const } : {}) },
+          })) }),
+        });
+        try {
+          const { messages } = await assemblePrompt({
+            userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset, macroCommit: false,
+          });
+          expect(messages.map(m => m.content)).toEqual(side === "after"
+            ? ["Base", "B\n\nA\n\nC"] : ["C\n\nA\n\nB", "Base"]);
+        } finally { unregister(); }
+      }
+    });
+
     test("owned history prefixes repeat on existing chats, remain standalone and belong to the slice", async () => {
       registerOwner(async ctx => ctx.template);
       const character = createCharacter(USER_ID, { name: "Guide" });

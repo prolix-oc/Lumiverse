@@ -1,7 +1,29 @@
-export function orderWorldInfoForOutput<T extends { id: string; order_value: number }>(
+type OutputEntry = { id: string; order_value: number; priority?: number };
+
+// Selection gives constants first claim on the budget. Restore priority and discovery
+// within owner-requested insertion slots only after that decision has been made.
+export function sortForInsertion<T extends OutputEntry>(
+  rows: T[],
+  activationOrderById?: ReadonlyMap<string, number>,
+): T[] {
+  rows.sort((a, b) => b.order_value - a.order_value);
+  if (activationOrderById?.size) {
+    const scoped = rows.filter(e => activationOrderById.has(e.id));
+    scoped.sort((a, b) => b.order_value - a.order_value || (b.priority ?? 0) - (a.priority ?? 0)
+      || activationOrderById.get(a.id)! - activationOrderById.get(b.id)!);
+    let next = 0;
+    for (let i = 0; i < rows.length; i++) {
+      if (activationOrderById.has(rows[i]!.id)) rows[i] = scoped[next++]!;
+    }
+  }
+  return rows.reverse();
+}
+
+export function orderWorldInfoForOutput<T extends OutputEntry>(
   entries: T[],
   insertionOrderByEntryId: ReadonlyMap<string, string>,
   runtimePlacementIds: ReadonlySet<string>,
+  activationOrderById?: ReadonlyMap<string, number>,
 ): T[] {
   if (insertionOrderByEntryId.size === 0) return entries;
   const groups = new Map<string, { indices: number[]; entries: T[] }>();
@@ -21,8 +43,7 @@ export function orderWorldInfoForOutput<T extends { id: string; order_value: num
   for (const group of groups.values()) {
     if (group.entries.length < 2) continue;
     if (ordered === entries) ordered = [...entries];
-    // Match insertion ordering used by chat placements, including reversed ties.
-    group.entries.sort((a, b) => b.order_value - a.order_value).reverse();
+    sortForInsertion(group.entries, activationOrderById);
     for (let index = 0; index < group.indices.length; index++) {
       ordered[group.indices[index]] = group.entries[index];
     }
