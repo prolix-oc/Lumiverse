@@ -610,6 +610,9 @@ describe("owned preset evaluation contract", () => {
       expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
       expect(snapA.book_source).toBe("character");
       expect(snapA.slotName).toBe("first");
+      expect(snapA.sourceOrder).toBe(2);
+      expect(capturedEntries.find(e => e.comment === "EntryB")?.sourceOrder).toBe(1);
+      expect(capturedEntries.find(e => e.comment === "Routed")).not.toHaveProperty("sourceOrder");
       expect(snapA.activationOrder).toBe(0);
       expect(capturedEntries.find(e => e.comment === "EntryB")?.activationOrder).toBe(1);
       expect(capturedEntries.find((e) => e.comment === "Routed")).toMatchObject({

@@ -2760,6 +2760,7 @@ export async function assemblePrompt(
     content: entry.content,
     position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
     ...ownerRouting.get(entry.id),
+    ...(entry.runtimeScan?.sourceOrder !== undefined ? { sourceOrder: entry.runtimeScan.sourceOrder } : {}),
     ...(wiResult.activationOrderById?.has(entry.id) ? { activationOrder: wiResult.activationOrderById.get(entry.id) } : {}),
     depth: entry.depth,
     role: entry.role,
