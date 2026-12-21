@@ -114,10 +114,11 @@ Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the activ
 ## Return Value
 
 ```ts
-type WorldInfoPlacement =
-  | { type: "outlet_only", slotName?: string, ownerData?: Record<string, string> }
+type WorldInfoPlacement = (
+  | { type: "outlet_only", slotName?: string }
   | { type: "chat_depth", role: "system" | "user" | "assistant", direction: "from_start" | "from_end", depth: number }
   | { type: "preset_block", marker: string, side: "before" | "after", prepend?: boolean, last?: true, shared?: true }
+) & { ownerData?: Record<string, string> }
 
 interface WorldInfoScanOptions {
   excludeGreeting?: boolean
@@ -147,6 +148,7 @@ interface WorldInfoInterceptorResult {
   notifyOnMatch?: { id: string, tag: string }[]
   activationOverrides?: {
     disableRecursion?: true
+    sourceTokenBudget?: number
   }
 }
 ```
@@ -165,14 +167,17 @@ Return `void` or omit all fields for a no-op pass-through. The fields are indepe
 | `mutated.placement` | On hosts with `spindle.host.capabilities['owned-preset-evaluation-v1'] >= 1`, `{ type: "outlet_only" }` suppresses direct insertion during prompt assembly. The entry still participates in activation and budgeting, can contribute to `outlet_name`, and remains visible to explicit World Info queries. |
 | `additionalEntries` | Adds candidates for this prompt only. They go through normal activation and are never saved. The host scopes their IDs to this extension and chat. A malformed or duplicate entry fails the prompt build, because silently dropping it would change the prompt with no sign of why. Needs `spindle.host.capabilities['world-info-additional-entries-v1']`. |
 | `activationOverrides.disableRecursion` | Disables recursive activation for this prompt. |
+| `activationOverrides.sourceTokenBudget` | The preset owner can set a nonnegative token limit for entries with `scan.sourceOrder`. Zero excludes all these rows. The host's global cap still applies. |
 
 A mutation has no effect if an interceptor disabled the entry.
 
 ## Owner placements
 
+Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. Native constants retain their usual exemption.
+
 At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
 
-For operations that depend on the final selection, the owner can attach `ownerData` to an `outlet_only` placement. This string-to-string map travels with the selected entry in the owner snapshot. It stays out of recursive search and token estimates. Entries with `slotName` or `ownerData` retain distinct identities even if their text matches. The host still applies keyword checks, group selection and the activation budget. An extension that does not own the preset cannot set either field.
+For operations that depend on the final selection, the owner can attach `ownerData` to any placement. A depth or block placement still inserts the entry in the designated position. This string-to-string map travels with the selected entry in the owner snapshot. It stays out of recursive search and token estimates. Entries with `slotName` or `ownerData` retain distinct identities even if their text matches. The host still applies keyword checks, group selection and the activation budget. An extension that does not own the preset cannot set either field.
 
 A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
 

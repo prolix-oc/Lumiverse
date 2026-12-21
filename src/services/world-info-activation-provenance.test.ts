@@ -140,6 +140,27 @@ describe("world-info admission provenance", () => {
     expect(run([owned, seed]).activationProvenanceById.has("owned")).toBe(false);
   });
 
+  test("source-ordered rows compete by priority and discovery while native constants remain protected", () => {
+    const owned = (id: string, sourceOrder: number, constant: boolean, content: string, order: number, priority = 1) =>
+      entry({ id, uid: id, constant, key: ["dragon"], content, priority, order_value: order, runtimeScan: { sourceOrder } });
+    const big = owned("big", 0, true, "too large", 0, 100);
+    const first = owned("first", 1, false, "ABCD", 50);
+    const other = owned("other", 2, true, "EFGH", 2);
+    const native = entry({ id: "native", uid: "native", constant: true, content: "1" });
+    const run = (rows: WorldBookEntry[], maxTokenBudget: number, sourceTokenBudget?: number) =>
+      activateWorldInfo({ entries: rows, messages: [message("m", 1, "dragon")], chatTurn: 1,
+        wiState: {}, settings: { maxTokenBudget }, sourceTokenBudget,
+      }).activatedEntries.map(e => e.id);
+    expect(run([other, first, big], 1)).toEqual(["first"]);
+    expect(run([other, first, big, native], 2)).toEqual(["native", "first"]);
+    expect(run([other, first, big], 0, 1)).toEqual(["first"]);
+    expect(run([other, first, big], 0, 0)).toEqual([]);
+    expect(run([other, first, big], 0, 5)).toEqual(["big", "first", "other"]);
+    expect(run([other, first, big], 0, 1)).toEqual(["first"]);
+    expect(run([other, first, big, native], 0, 0)).toEqual(["native"]);
+    expect(run([native, { ...big, runtimeScan: undefined }], 1)).toEqual(["big", "native"]);
+  });
+
   test("reports successful activations before applying the budget and without extra probability rolls", () => {
     const winner = entry({ id: "hit", uid: "hit", key: ["dragon"], content: "oversized".repeat(30) });
     const skipped = entry({ id: "skip", uid: "skip", key: ["dragon"], use_probability: true, probability: 10 });
