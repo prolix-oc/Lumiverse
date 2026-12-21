@@ -177,6 +177,32 @@ describe("macrosRoutes owned preset preview routing", () => {
     expect(getChat(USER_ID, chat.id)?.metadata.wi_state).toBeUndefined();
   });
 
+  test("single and batch previews stop before evaluation on an owner lore error", async () => {
+    const character = charactersSvc.createCharacter(USER_ID, { name: "Guide" });
+    const chat = createChat(USER_ID, { character_id: character.id });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Owned", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, priority: 100, userId: USER_ID,
+      handler: async () => { throw new Error("selection failed"); },
+    }));
+    let evaluated = false;
+    cleanups.push(macroInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, handlesOwnedSources: true,
+      userId: USER_ID, priority: 100, handler: async ctx => { evaluated = true; return ctx.template; },
+    }));
+    for (const path of ["resolve", "resolve-batch"]) {
+      const response = await app.request("/macros/" + path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, template: "a", templates: { a: "a" } }),
+      });
+      expect(response.status).toBe(500);
+      expect((await response.json()).error).toContain("selection failed");
+    }
+    expect(evaluated).toBe(false);
+  });
+
   test("POST /macros/resolve routes owned presets including empty templates and preserves whitespace", async () => {
     const seen: MacroInterceptorCtx[] = [];
     cleanups.push(

@@ -518,6 +518,7 @@ type RuntimeWorkerToHost =
       type: "world_info_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | {
       type: "frontend_process_spawn";
@@ -4994,18 +4995,21 @@ async function handleHostMessage(msg: RuntimeHostToWorker & SharedRpcAccountEnve
             requestId: msg.requestId,
             result,
           });
-        } catch (err: any) {
-          post({
-            type: "log",
-            level: "error",
-            message: `World-info interceptor error: ${err.message}`,
-          });
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          post({ type: "log", level: "error", message: `World-info interceptor error: ${error}` });
           post({
             type: "world_info_interceptor_result",
             requestId: msg.requestId,
             result: undefined,
+            ...(msg.ctx.ownsPreset ? { error } : {}),
           });
         }
+      } else {
+        post({
+          type: "world_info_interceptor_result", requestId: msg.requestId, result: undefined,
+          ...(msg.ctx.ownsPreset ? { error: "World-info interceptor unavailable" } : {}),
+        });
       }
       break;
     }

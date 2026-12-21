@@ -925,6 +925,24 @@ describe("owned preset evaluation contract", () => {
       expect((await run()).messages.map(m => m.content)).toEqual(["First\n\nSecond"]);
     });
 
+    test("world info errors abort only the active owner's prompt", async () => {
+      registerOwner(async ctx => ctx.template);
+      const character = createCharacter(USER_ID, { name: "Guide" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      const preset = createPreset(USER_ID, {
+        name: "Owned", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompt_order: [block({ content: "Keep" })],
+      });
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+        handler: async () => { throw new Error("selection failed"); },
+      }));
+      const run = () => assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      await expect(run()).rejects.toThrow(OwnedMacroResultError);
+      preset.metadata = {};
+      expect((await run()).messages.map(m => m.content)).toContain("Keep");
+    });
+
     test("owned depth placement counts the standalone prefix without assigning a source ID", async () => {
       registerOwner(async ctx => ctx.env.extra.worldInfoEntryId === row.id ? "Owned {{user}}" : ctx.template);
       const book = createWorldBook(USER_ID, { name: "Depth" });
