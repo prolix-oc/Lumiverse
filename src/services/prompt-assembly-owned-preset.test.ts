@@ -902,6 +902,33 @@ describe("owned preset evaluation contract", () => {
       expect(messages.filter(isChatHistoryMessage).map(m => m.content)).toEqual(["One"]);
     });
 
+    test("dispatches legacy conditionals and angle tags even without double braces", async () => {
+      const batches: unknown[] = [];
+      registerOwner(async ctx => {
+        if (ctx.sourceHint !== "prompt_source:preset_history") return ctx.template;
+        const turns = ctx.env.extra.presetHistoryTurns;
+        if (!Array.isArray(turns)) throw new Error("Missing history turns");
+        batches.push(turns);
+        return { text: "", history: { examples: [], turns: turns.map(() => ({ role: "user" as const, content: "Expanded" })) } };
+      });
+      const character = createCharacter(USER_ID, { name: "Guide" });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      for (const content of ["Hi <CHAR>", "A{#if 0\nHidden#}B", "Plain"]) {
+        createMessage(chat.id, { is_user: true, name: "User", content }, USER_ID);
+      }
+      const preset = createPreset(USER_ID, {
+        name: "History", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { ownerHistory: "macros", newChatPrompt: "", emptySendNudge: "" } },
+        prompt_order: [block({ marker: "chat_history" })],
+      });
+      const result = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(batches).toEqual([[
+        { role: "user", content: "Hi <CHAR>", greeting: false },
+        { role: "user", content: "A{#if 0\nHidden#}B", greeting: false },
+      ]]);
+      expect(result.messages.map(m => m.content)).toEqual(["Expanded", "Expanded", "Plain"]);
+    });
+
     test("keeps consecutive owner turns distinct without changing the native queue", async () => {
       const batches: unknown[] = [];
       registerOwner(async ctx => {
