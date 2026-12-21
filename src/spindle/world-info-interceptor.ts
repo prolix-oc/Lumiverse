@@ -11,6 +11,7 @@ export type { WorldInfoInterceptorPlacementDTO } from "lumiverse-spindle-types";
 export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
   readonly type: "outlet_only";
   readonly slotName?: string;
+  readonly ownerData?: Readonly<Record<string, string>>;
 }
 
 export type WorldInfoRuntimePlacementDTO =
@@ -219,9 +220,17 @@ function normalizePlacement(
   }
   if (candidate.type === "outlet_only") {
     // Keep routing metadata out of the recursive search and token budget.
-    return ownsPreset && typeof candidate.slotName === "string" && candidate.slotName
-      ? { type: "outlet_only", slotName: candidate.slotName }
-      : { type: "outlet_only" };
+    if (!ownsPreset) return { type: "outlet_only" };
+    const { slotName, ownerData } = candidate;
+    if (ownerData !== undefined && (!ownerData || typeof ownerData !== "object" ||
+        Array.isArray(ownerData) || Object.values(ownerData).some(value => typeof value !== "string"))) {
+      throw new WorldInfoCandidateError("ownerData");
+    }
+    return {
+      type: "outlet_only",
+      ...(typeof slotName === "string" && slotName ? { slotName } : {}),
+      ...(ownerData ? { ownerData: { ...ownerData } as Record<string, string> } : {}),
+    };
   }
   if (
     candidate.type !== "chat_depth" ||

@@ -513,6 +513,9 @@ describe("owned preset evaluation contract", () => {
       const twin = createEntry(USER_ID, book.id, {
         comment: "Twin", key: ["dragon"], content: entryA.content, position: 0,
       })!;
+      const routed = createEntry(USER_ID, book.id, {
+        comment: "Routed", key: ["dragon"], content: entryA.content, position: 0,
+      })!;
       const initializer = createEntry(USER_ID, book.id, {
         comment: "Init", key: ["dragon"], content: "{{initialize}}", position: 0,
       })!;
@@ -558,6 +561,7 @@ describe("owned preset evaluation contract", () => {
           return {
             mutated: [
               { id: entryA.id, placement: { type: "outlet_only", slotName: "first" } },
+              { id: routed.id, placement: { type: "outlet_only", ownerData: { target: "EntryA" } } },
               { id: twin.id, placement: { type: "outlet_only", slotName: "second" } },
               { id: initializer.id, selectionContent: "", placement: { type: "outlet_only", slotName: "init" } },
               { id: entryB.id, placement: { type: "outlet_only" } },
@@ -606,6 +610,9 @@ describe("owned preset evaluation contract", () => {
       expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
       expect(snapA.book_source).toBe("character");
       expect(snapA.slotName).toBe("first");
+      expect(capturedEntries.find((e) => e.comment === "Routed")).toMatchObject({
+        position: 8, content: snapA.content, ownerData: { target: "EntryA" },
+      });
       expect(capturedEntries.find((e) => e.slotName === "second")?.content).toBe(snapA.content);
       expect(capturedEntries.find((e) => e.slotName === "init")?.content).toBe("{{initialize}}");
       expect(snapA.outlet_name).toBe("slot-a");

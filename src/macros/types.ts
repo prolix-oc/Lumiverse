@@ -253,7 +253,7 @@ export interface MacroEnv {
 type OwnedPresetWorldInfoEntry = Pick<WorldBookEntry,
   "id" | "uid" | "world_book_id" | "comment" | "content" | "position" | "depth" |
   "role" | "priority" | "order_value" | "outlet_name" | "constant" | "extensions"
-> & { book_source: BookSource | null; slotName?: string };
+> & { book_source: BookSource | null; slotName?: string; ownerData?: Readonly<Record<string, string>> };
 
 /** Read-only placement configuration for the preset block currently rendering. */
 export interface PromptBlockMacroContext {

@@ -114,7 +114,7 @@ Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the activ
 
 ```ts
 type WorldInfoPlacement =
-  | { type: "outlet_only", slotName?: string }
+  | { type: "outlet_only", slotName?: string, ownerData?: Record<string, string> }
   | { type: "chat_depth", role: "system" | "user" | "assistant", direction: "from_start" | "from_end", depth: number }
   | { type: "preset_block", marker: string, side: "before" | "after", prepend?: boolean, last?: true, shared?: true }
 
@@ -166,6 +166,8 @@ A mutation has no effect if an interceptor disabled the entry.
 ## Owner placements
 
 At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
+
+For operations that depend on the final selection, the owner can attach `ownerData` to an `outlet_only` placement. This string-to-string map travels with the selected entry in the owner snapshot. It stays out of recursive search and token estimates. Entries with `slotName` or `ownerData` retain distinct identities even if their text matches. The host still applies keyword checks, group selection and the activation budget. An extension that does not own the preset cannot set either field.
 
 A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
 
