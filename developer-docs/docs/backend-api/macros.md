@@ -142,7 +142,7 @@ Set `includeNewChatPromptInHistory` to `true` on the same object to include the 
 | `ctx.assemblyId` | Correlates calls for one assembly or preview batch. Token-count probes get a separate ID. |
 | `ctx.env.promptBlock` | Current block's `id`, `name`, `marker`, `role`, `position`, and `depth`, when evaluating a block. |
 | `ctx.env.extra.presetMetadata` | Preset metadata keyed by the owning extension's identifier, containing that extension's namespace. |
-| `ctx.env.extra.activatedWorldInfoEntries` | During assembly, selected entries after activation and budgeting, before native macro expansion. Entries moved to outlet-only placement report position `8`. |
+| `ctx.env.extra.activatedWorldInfoEntries` | In assembly and chat-backed owner previews, selected entries after activation and budgeting, before native macro expansion. Outlet-only entries report position `8`. A [named outlet](world-info-interceptor.md#owner-placements) carries its `slotName` separately from the source text. |
 
 Loom previews, dry runs and token-count probes pass `ctx.commit === false`. Keep extension state changes behind this flag. Spindle's macro write guard rejects host mutations covered by the guard and keeps nested macro resolves in dry mode for owned preset calls. An owner must return a string or a result with a string `text`, including when the intended output is empty.
 

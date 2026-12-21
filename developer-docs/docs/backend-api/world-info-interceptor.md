@@ -33,8 +33,10 @@ interface WorldInfoInterceptorCtx {
   dryRun?: boolean
   ownsPreset?: true
   ownedPreset?: {
+    id: string
     metadata: unknown
     promptVariables: Record<string, string | number>
+    promptVariableDefaults: Record<string, string | number>
   }
   chatId: string
   characterId: string
@@ -60,6 +62,7 @@ interface WorldInfoInterceptorEntry {
   keysecondary: string[]
   position: number
   outlet_name?: string | null
+  role: string | null
   depth: number
   priority: number
   probability: number
@@ -78,6 +81,8 @@ interface WorldInfoInterceptorEntry {
   exclude_greeting: boolean
   scan_depth: number | null
   order_value: number
+  placement?: WorldInfoPlacement
+  scan?: WorldInfoScanOptions
   outputOrder?: "selection" | "insertion"
   // Which attachment scope contributed the entry's book to this chat.
   // When a book is attached at multiple scopes the narrowest one wins.
@@ -107,6 +112,19 @@ Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the activ
 ## Return Value
 
 ```ts
+type WorldInfoPlacement =
+  | { type: "outlet_only", slotName?: string }
+  | { type: "chat_depth", role: "system" | "user" | "assistant", direction: "from_start" | "from_end", depth: number }
+  | { type: "preset_block", marker: string, side: "before" | "after", prepend?: boolean, last?: true, shared?: true }
+
+interface WorldInfoScanOptions {
+  excludeGreeting?: boolean
+  messageStart?: number
+  secondaryGroups?: string[][]
+  regexLiterals?: boolean
+  literalMode?: "risu"
+}
+
 interface WorldInfoInterceptorResult {
   disabled?: string[]
   enabled?: string[]
@@ -115,6 +133,8 @@ interface WorldInfoInterceptorResult {
     id: string
     content?: string
     selectionContent?: string
+    placement?: WorldInfoPlacement
+    scan?: WorldInfoScanOptions
     outputOrder?: "selection" | "insertion"
   }[]
   additionalEntries?: WorldInfoInterceptorEntry[]
@@ -133,12 +153,25 @@ Return `void` or omit all fields for a no-op pass-through. The fields are indepe
 | `forced` | Sets `constant: true` for this turn (activates regardless of key match). No effect if any handler voted to disable. Independent of `enabled`. To force a stored-disabled entry, vote both `enabled` and `forced`. |
 | `mutated.content` | Replaces the content inserted for this prompt. The stored entry is unchanged. |
 | `mutated.selectionContent` | Replaces content only for selection, duplicate checks, and token limits. |
+| `mutated.scan` | Overrides the search for this assembly when `spindle.contracts.worldInfoScanOptions === 1`. See [Scan options](#scan-options). |
 | `mutated.outputOrder` | `"insertion"` requests insertion order after selection. `"selection"` clears an earlier request. Omission leaves the current request unchanged. |
 | `mutated.placement` | On hosts with `spindle.host.capabilities['owned-preset-evaluation-v1'] >= 1`, `{ type: "outlet_only" }` suppresses direct insertion during prompt assembly. The entry still participates in activation and budgeting, can contribute to `outlet_name`, and remains visible to explicit World Info queries. |
 | `additionalEntries` | Adds candidates for this prompt only. They go through normal activation and are never saved. The host scopes their IDs to this extension and chat. A malformed or duplicate entry fails the prompt build, because silently dropping it would change the prompt with no sign of why. Needs `spindle.host.capabilities['world-info-additional-entries-v1']`. |
 | `activationOverrides.disableRecursion` | Disables recursive activation for this prompt. |
 
-Mutating an entry that another interceptor disabled is allowed but inert.
+A mutation has no effect if an interceptor disabled the entry.
+
+## Owner placements
+
+At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
+
+A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
+
+An owner can also place an entry before or after a preset block marker with `preset_block`. The host supplies `ctx.env.extra.worldInfoEntryId` when it requests the rendered entry for the block. Use `prepend` to place the entry at the front of its side, `last` to place it after ordinary entries on that side and `shared` to reuse its rendered message across repeated markers. Other extensions can use unnamed outlets or chat-depth placements.
+
+## Scan options
+
+Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
 
 ## Output Order
 
@@ -164,7 +197,7 @@ After one interceptor disables recursion, later interceptors receive `maxRecursi
 
 ## Timeout
 
-Each interceptor runs inside a 10-second wall-clock budget. On timeout or thrown error: the chain logs the failure and forwards the previous entry list to the next handler. World info activation itself never aborts.
+Each interceptor has 10 seconds to respond. A timeout or error in the active preset owner's interceptor fails the prompt or preview. For other interceptors, the host logs the failure and continues with the previous entries. Invalid additional candidates and invalid scan options fail the request.
 
 !!! warning "Users notice the wait"
     The interceptor fires before activation, which fires before prompt assembly, which fires before the LLM call. Slow handlers add visible latency before the first streamed token.
