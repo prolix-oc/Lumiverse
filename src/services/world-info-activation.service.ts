@@ -267,11 +267,15 @@ function computeMessageSignature(messages: readonly Message[]): string {
   return hasher.digest("hex");
 }
 
-function computeWiActivationCacheKey(input: ActivationInput): string {
+function computeWiActivationCacheKey(input: ActivationInput): string | null {
   const entries = input.entries;
   const messages = input.messages;
   const wiState = input.wiState;
   const settings = normalizeWorldInfoSettings(input.settings);
+  const conditional = conditionalEntriesForScan(entries, settings);
+  // An owner must roll again on generation even when a preview used the same scan.
+  if (conditional.some(e => e.runtimeScan?.sourceOrder !== undefined && e.key.length > 0 &&
+      e.use_probability && e.probability > 0 && e.probability < 100)) return null;
   const entrySig = entries
     .map((e) => JSON.stringify({
       id: e.id,
@@ -280,6 +284,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       key: e.key,
       keysecondary: e.keysecondary,
       content: e.content,
+      comment: e.runtimeScan?.sourceOrder !== undefined ? e.comment : undefined,
       position: e.position,
       depth: e.depth,
       role: e.role,
@@ -310,7 +315,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       vectorized: e.vectorized,
     }))
     .join("|");
-  const readsMessages = conditionalEntriesForScan(entries, settings).some((entry) => entry.key.length > 0);
+  const readsMessages = conditional.some((entry) => entry.key.length > 0);
   let msgSig = "";
   if (readsMessages) {
     msgSig = input.scanCache?.messageSignature ?? "";
