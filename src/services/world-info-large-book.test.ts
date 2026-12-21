@@ -696,6 +696,44 @@ describe("mergeActivatedWorldInfoEntries — vector and keyword competition", ()
 });
 
 describe("prompt-local world-info selection content", () => {
+  test("named owner outlets retain source that produces no standalone text without leaking it to native activation", () => {
+    const slot = makeEntry({ content: "{{initialize}}", key: ["trigger"], vectorized: false });
+    const options = { namedOutletIds: new Set([slot.id]) };
+    const input = {
+      entries: [slot], messages: [makeMessage("trigger")], chatTurn: 1, wiState: {},
+      settings: { maxTokenBudget: 1 }, selectionContentByEntryId: new Map([[slot.id, ""]]),
+    };
+    expect(activateWorldInfo(input).activatedEntries).toEqual([]);
+    const active = activateWorldInfo({ ...input, ...options });
+    expect(active.activatedEntries).toEqual([slot]);
+    const merged = mergeActivatedWorldInfoEntries(
+      active.activatedEntries, [], input.settings, undefined, undefined, undefined, input.selectionContentByEntryId, options,
+    );
+    expect(merged.activatedEntries).toEqual([slot]);
+    expect(merged.estimatedTokens).toBe(0);
+    expect(activateWorldInfo(input).activatedEntries).toEqual([]);
+    expect(activateWorldInfo({ ...input, ...options, messages: [] }).activatedEntries).toEqual([]);
+  });
+
+  test("named owner outlets survive content deduplication while keeping identity, group and budget limits", () => {
+    const first = makeEntry({ content: "copy", priority: 40 });
+    const second = makeEntry({ content: "{{copy}}", priority: 30 });
+    const native = makeEntry({ content: "copy", priority: 20 });
+    const duplicate = makeEntry({ content: "copy", priority: 10 });
+    const options = { namedOutletIds: new Set([first.id, second.id]) };
+    const select = (cap: number, sameGroup = false) => mergeActivatedWorldInfoEntries(
+      [first, second].map((entry) => sameGroup ? { ...entry, group_name: "one" } : entry).concat(native, duplicate),
+      [asVectorCandidate(first)], { maxTokenBudget: cap }, undefined, undefined, () => 0,
+      new Map([[second.id, "copy"]]), options,
+    );
+    const ample = select(3);
+    expect(ample.activatedEntries).toEqual([first, second, native]);
+    expect(ample.deduplicated).toBe(1);
+    expect(ample.estimatedTokens).toBe(3);
+    expect(select(1).activatedEntries).toEqual([first]);
+    expect(select(3, true).activatedEntries).toHaveLength(2);
+  });
+
   test("filters a raw constant whose selection view is empty without caching the empty result", () => {
     const entry = makeEntry({
       id: uuidv4(),

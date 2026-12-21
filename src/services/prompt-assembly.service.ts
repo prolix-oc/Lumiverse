@@ -2510,6 +2510,10 @@ export async function assemblePrompt(
       worldInfoSettings,
     );
   }
+  const namedOutletIds = new Set<string>();
+  for (const [id, target] of interception.placementByEntryId) {
+    if (target.type === "outlet_only" && target.slotName) namedOutletIds.add(id);
+  }
   const wiResult = profiler.measureSync(
     "world-info-keyword",
     () => activateWorldInfo({
@@ -2520,6 +2524,7 @@ export async function assemblePrompt(
       settings: worldInfoSettings,
       scanCache: activationScanCache,
       selectionContentByEntryId: interception.selectionContentByEntryId,
+      namedOutletIds,
     }),
   );
 
@@ -2637,7 +2642,7 @@ export async function assemblePrompt(
       wiSources.bookNameMap,
       undefined,
       interception.selectionContentByEntryId,
-      worldInfoMergeOptions,
+      { ...worldInfoMergeOptions, namedOutletIds },
     ),
   );
   const runtimeWorldInfoPlacements = buildRuntimeWorldInfoChatPlacements(
@@ -5260,6 +5265,7 @@ export interface WorldInfoMergeSelection {
 }
 
 export interface WorldInfoMergeOptions {
+  namedOutletIds?: ReadonlySet<string>;
   hybridWeightMode?: embeddingsSvc.EmbeddingConfig["hybrid_weight_mode"];
 }
 
@@ -5335,6 +5341,7 @@ export function selectMergedWorldInfoEntries(
     sources,
     bookSourceMap,
     vectorFirst ? compareVectorRetrieval : undefined,
+    options.namedOutletIds,
   );
   const mergedEntryById = new Map(mergedEntries.map((entry) => [entry.id, entry]));
   const dedupResult = {
@@ -5415,6 +5422,7 @@ export function selectMergedWorldInfoEntries(
       // Selection order already includes the retrieval mode and budget priorities.
       preserveOrder: true,
       selectionContentByEntryId,
+      namedOutletIds: options.namedOutletIds,
     },
   );
   const activatedIds = new Set(finalized.activatedEntries.map((entry) => entry.id));
