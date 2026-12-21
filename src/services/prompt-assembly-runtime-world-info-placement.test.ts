@@ -109,6 +109,14 @@ describe("runtime world-info chat placement", () => {
     ).toEqual(["earlier", "equal-b", "equal-a", "later"]);
   });
 
+  test("applies discovery ties to chat depth before the sequential splices", () => {
+    const rows = [entry("constant", 1), entry("triggered", 1), entry("later", 2)];
+    const placements = new Map(rows.map(row => [row.id, placement(row.id, 1, "from_start").placement]));
+    const order = new Map([["triggered", 0], ["constant", 1], ["later", 2]]);
+    expect(buildRuntimeWorldInfoChatPlacements(rows, placements, order).map(e => e.id))
+      .toEqual(["constant", "triggered", "later"]);
+  });
+
   test("matches sequential start and reverse splice behavior", () => {
     const messages = [history("h0"), history("h1"), history("h2")];
     insertRuntimeWorldInfoIntoTaggedHistory(messages, [

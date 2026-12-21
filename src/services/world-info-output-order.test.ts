@@ -63,6 +63,16 @@ describe("world info output ordering", () => {
     expect(result[1]).toBe(entries[1]);
   });
 
+  test("resolves source ties only within opted-in slots and preserves the budget order", () => {
+    const selected = [entry("constant", 10), entry("untouched", 10), entry("high", 10), entry("triggered", 10)];
+    selected[2]!.priority = 50;
+    const order = new Map([["triggered", 0], ["constant", 1], ["high", 2]]);
+    const groups = new Map(selected.map(row => [row.id, "owner"]));
+    expect(orderWorldInfoForOutput(selected, groups, none, order).map(row => row.id))
+      .toEqual(["constant", "triggered", "untouched", "high"]);
+    expect(selected.map(row => row.id)).toEqual(["constant", "untouched", "high", "triggered"]);
+  });
+
   test("does not copy or access text, including a million-token-sized body", () => {
     const body = "word ".repeat(1_000_000);
     const entries = [entry("B", 2), entry("A", 1)];

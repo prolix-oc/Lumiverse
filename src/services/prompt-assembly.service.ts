@@ -85,7 +85,7 @@ import {
   type FinalizedWorldInfoEntries,
   normalizeWorldInfoSettings,
 } from "./world-info-activation.service";
-import { orderWorldInfoForOutput } from "./world-info-output-order";
+import { orderWorldInfoForOutput, sortForInsertion } from "./world-info-output-order";
 import { resolveChatGenerationConnection } from "./generation/connection-resolution";
 import { getMessageRole } from "../utils/message-role";
 import {
@@ -465,23 +465,16 @@ export function buildRuntimeWorldInfoChatPlacements(
     string,
     WorldInfoRuntimePlacementDTO
   >,
+  activationOrderById?: ReadonlyMap<string, number>,
 ): RuntimeWorldInfoChatPlacementEntry[] {
-  const placed: RuntimeWorldInfoChatPlacementEntry[] = [];
-  for (const entry of entries) {
-    const placement = placementByEntryId.get(entry.id);
-    if (!placement || placement.type !== "chat_depth") continue;
-    placed.push({
-      id: entry.id,
-      content: entry.content,
-      entryLabel: getRuntimeWorldInfoEntryLabel(entry),
-      orderValue: entry.order_value,
-      placement,
-    });
-  }
-  // Selection is priority ordered. Restore semantic insertion order with the
-  // final reversal also applying to rows that share an order value.
-  placed.sort((a, b) => b.orderValue - a.orderValue).reverse();
-  return placed;
+  const selected = entries.filter(e => placementByEntryId.get(e.id)?.type === "chat_depth");
+  return sortForInsertion(selected, activationOrderById).map(entry => ({
+    id: entry.id,
+    content: entry.content,
+    entryLabel: getRuntimeWorldInfoEntryLabel(entry),
+    orderValue: entry.order_value,
+    placement: placementByEntryId.get(entry.id) as RuntimeWorldInfoChatPlacementEntry["placement"],
+  }));
 }
 
 function placeRuntimeWorldInfoIntoTaggedHistory(
@@ -2730,6 +2723,7 @@ export async function assemblePrompt(
   const runtimeWorldInfoPlacements = buildRuntimeWorldInfoChatPlacements(
     mergedWorldInfo.activatedEntries,
     interception.placementByEntryId,
+    wiResult.activationOrderById,
   );
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
@@ -2746,6 +2740,7 @@ export async function assemblePrompt(
     mergedWorldInfo.activatedEntries,
     interception.insertionOrderByEntryId,
     ctx.worldInfoQuery && !ctx.worldInfoQuery.ownedPresetSnapshot ? new Set<string>() : runtimePlacementIds,
+    wiResult.activationOrderById,
   );
   const ownedPresetWorldInfoEntries = presetOwner || ctx.worldInfoQuery?.ownedPresetSnapshot ? outputWorldInfo.map((entry) => ({
     id: entry.id,
