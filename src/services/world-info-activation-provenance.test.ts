@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { Message } from "../types/message";
 import type { WorldBookEntry } from "../types/world-book";
@@ -188,6 +188,41 @@ describe("world-info admission provenance", () => {
     expect(run([other, first, big], 0, 1)).toEqual(["first"]);
     expect(run([other, first, big, native], 0, 0)).toEqual(["native"]);
     expect(run([native, { ...big, runtimeScan: undefined }], 1)).toEqual(["big", "native"]);
+  });
+
+  test("consecutive previews see renamed source-ordered injection targets", () => {
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("rename", 1, "dragon")];
+    const run = (comment: string) => activateWorldInfo({
+      entries: [entry({ id: "target", uid: "target", constant: true, comment, runtimeScan: { sourceOrder: 0 } })],
+      messages, scanCache, wiState: {}, chatTurn: 1,
+    }).activatedEntries[0]?.comment;
+    expect(run("original")).toBe("original");
+    expect(run("renamed")).toBe("renamed");
+    expect(run("original")).toBe("original");
+  });
+
+  test("source-ordered probabilities roll again after preview while native results stay cached", () => {
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("chance", 1, "dragon")];
+    const run = (owned: boolean) => activateWorldInfo({
+      entries: [entry({ id: "chance", uid: "chance", key: ["dragon"], use_probability: true, probability: 20,
+        ...(owned ? { runtimeScan: { sourceOrder: 0 } } : {}) })],
+      messages, scanCache, wiState: {}, chatTurn: 1, settings: { maxRecursionPasses: 0 },
+    }).activatedEntries.length;
+    const roll = spyOn(Math, "random").mockReturnValue(0.1);
+    try {
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(1);
+      roll.mockReturnValue(0.9);
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(run(true)).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(4);
+    } finally {
+      roll.mockRestore();
+    }
   });
 
   test("reports successful activations before applying the budget and without extra probability rolls", () => {
