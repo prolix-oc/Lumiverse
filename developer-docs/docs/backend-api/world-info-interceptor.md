@@ -125,6 +125,7 @@ interface WorldInfoScanOptions {
   secondaryGroups?: string[][]
   regexLiterals?: boolean
   literalMode?: "risu"
+  sourceOrder?: number
 }
 
 interface WorldInfoInterceptorResult {
@@ -176,6 +177,8 @@ An owner can also place an entry before or after a preset block marker with `pre
 ## Scan options
 
 Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Set `primaryKeys` to replace the primary alternatives for this pass only. An empty list rules out keyword matches. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
+
+A preset owner can supply a nonnegative integer `sourceOrder` on each participating row. The owner snapshot includes `activationOrder` for selected matches. This projects discovery in source order, so an earlier row triggered by a later one waits until the next pass. An entry later in the same pass can see an earlier match immediately. These numbers affect only the owner's view. The host keeps its original recursion limit, admission, grouping and budget rules.
 
 ## Output Order
 

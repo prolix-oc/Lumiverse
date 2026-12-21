@@ -560,11 +560,11 @@ describe("owned preset evaluation contract", () => {
           expect(ctx.entries.find((e) => e.id === entryPtSlot.id)?.outlet_name).toBeNull();
           return {
             mutated: [
-              { id: entryA.id, placement: { type: "outlet_only", slotName: "first" } },
+              { id: entryA.id, scan: { sourceOrder: 2 }, placement: { type: "outlet_only", slotName: "first" } },
               { id: routed.id, placement: { type: "outlet_only", ownerData: { target: "EntryA" } } },
               { id: twin.id, placement: { type: "outlet_only", slotName: "second" } },
               { id: initializer.id, selectionContent: "", placement: { type: "outlet_only", slotName: "init" } },
-              { id: entryB.id, placement: { type: "outlet_only" } },
+              { id: entryB.id, scan: { sourceOrder: 1 }, placement: { type: "outlet_only" } },
             ],
           };
         },
@@ -610,6 +610,8 @@ describe("owned preset evaluation contract", () => {
       expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
       expect(snapA.book_source).toBe("character");
       expect(snapA.slotName).toBe("first");
+      expect(snapA.activationOrder).toBe(0);
+      expect(capturedEntries.find(e => e.comment === "EntryB")?.activationOrder).toBe(1);
       expect(capturedEntries.find((e) => e.comment === "Routed")).toMatchObject({
         position: 8, content: snapA.content, ownerData: { target: "EntryA" },
       });
