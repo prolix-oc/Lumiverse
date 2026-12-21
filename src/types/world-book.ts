@@ -16,6 +16,8 @@ export interface WorldInfoScanOptions {
   readonly sourceOrder?: number;
   /** Suppress propagation of this source row for this request only. */
   readonly preventRecursion?: true;
+  /** Ordered probability checks replacing the saved threshold for this request. */
+  readonly probabilities?: readonly number[];
   readonly excludeGreeting?: boolean;
   /** Array.slice start after greeting exclusion. Overrides the normal depth window. */
   readonly messageStart?: number;

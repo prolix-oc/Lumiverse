@@ -191,6 +191,11 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
   if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
   const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, excludedGroups, matchWholeWords, regexLiterals, literalMode } = scan;
   const sourceOrder = ownsPreset ? scan.sourceOrder : undefined;
+  const probabilities = sourceOrder !== undefined ? scan.probabilities : undefined;
+  if (probabilities !== undefined && (!Array.isArray(probabilities) || !probabilities.length ||
+      !probabilities.every(value => Number.isFinite(value) && value >= 0 && value <= 100))) {
+    throw new WorldInfoCandidateError("probabilities");
+  }
   if (sourceOrder !== undefined && (!Number.isSafeInteger(sourceOrder) || sourceOrder < 0)) {
     throw new WorldInfoCandidateError("sourceOrder");
   }
@@ -214,6 +219,7 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
   }
   return {
     ...(sourceOrder !== undefined ? { sourceOrder } : {}),
+    ...(probabilities ? { probabilities: probabilities.slice() } : {}),
     ...(sourceOrder !== undefined && scan.preventRecursion === true ? { preventRecursion: true } : {}),
     excludeGreeting, messageStart, literalMode, regexLiterals, matchWholeWords,
     excludedGroups: excludedGroups?.map(({ keys, all }) => ({ keys: [...keys], all })),
@@ -405,6 +411,7 @@ export class WorldInfoInterceptorChain {
           ...e,
           ...(scan ? {
             runtimeScan: scan,
+            ...(scan.probabilities ? { use_probability: true } : {}),
             ...(scan.preventRecursion ? { prevent_recursion: true } : {}),
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
             match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
