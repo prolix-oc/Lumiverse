@@ -91,6 +91,8 @@ describe("macrosRoutes owned preset preview routing", () => {
     });
     const chat = createChat(USER_ID, { character_id: character.id });
     const persona = personasSvc.createPersona(USER_ID, { name: "Harper", description: "Visitor" });
+    await connectionsSvc.createConnection(USER_ID, { name: "Default", provider: "openai", model: "default", is_default: true });
+    const selected = await connectionsSvc.createConnection(USER_ID, { name: "Selected", provider: "openai", model: "chosen" });
     const toggle = makeBlock({ marker: "category", variables: [
       { id: "v", type: "switch", name: "toggle_show", label: "Show", defaultValue: 0 },
     ] });
@@ -123,6 +125,7 @@ describe("macrosRoutes owned preset preview routing", () => {
       const response = await app.request("/macros/" + (batch ? "resolve-batch" : "resolve"), {
         method: "POST", headers: { "content-type": "application/json" },
         body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, persona_id: persona.id,
+          ...(off ? { connection_id: selected.id } : {}),
           ...(batch ? { templates: { a: "a" } } : { template: "a" }),
           ...(off ? { prompt_blocks: [toggle], prompt_variables: { [toggle.id]: { toggle_show: 0 } } } : {}),
         }),
@@ -137,7 +140,7 @@ describe("macrosRoutes owned preset preview routing", () => {
     expect(seen).toEqual([1, 0, 1].map(toggle_show => ({
       id: preset.id, metadata: { prompt_owner: true, defaultVariables: "mood=calm" },
       promptVariables: { toggle_show }, promptVariableDefaults: { toggle_show: 0 },
-      userName: "Harper", personaText: "Visitor", charName: "Guide",
+      userName: "Harper", personaText: "Visitor", charName: "Guide", model: toggle_show ? "default" : "chosen",
     })));
   });
 
