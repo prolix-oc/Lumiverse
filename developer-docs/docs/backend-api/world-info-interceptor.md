@@ -135,6 +135,8 @@ interface WorldInfoScanOptions {
   literalMode?: "risu"
   sourceOrder?: number
   preventRecursion?: true
+  excludeRecursion?: true
+  priority?: number
   probabilities?: number[]
 }
 
@@ -180,6 +182,8 @@ A mutation has no effect if an interceptor disabled the entry.
 ## Owner placements
 
 Use `scan.preventRecursion` with `sourceOrder` to keep an entry from triggering a new pass or sharing its text with later entries. This only affects the intercepted copy. A source entry cannot raise the host's recursion limit.
+
+When a preset owner supplies `sourceOrder`, `scan.excludeRecursion: true` restricts this entry's search to chat messages. It may still share its own text after activation. The owner can also supply `scan.priority` as a signed safe integer for request-local priority checks and budget selection. Zero is a valid override. Neither setting changes the saved book.
 
 An owner may set `scan.probabilities` alongside `sourceOrder` to replace the entry's single threshold with a nonempty list of percentages from 0 to 100. All checks must pass. For a list with a nontrivial threshold the host draws each roll in order even after a failure, then retries the full list if another entry requests a new pass. The saved entry stays unchanged.
 

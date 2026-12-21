@@ -196,6 +196,10 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
   const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, excludedGroups, matchWholeWords, regexLiterals, literalMode } = scan;
   const sourceOrder = ownsPreset ? scan.sourceOrder : undefined;
   const probabilities = sourceOrder !== undefined ? scan.probabilities : undefined;
+  const priority = sourceOrder !== undefined ? scan.priority : undefined;
+  const excludeRecursion = sourceOrder !== undefined ? scan.excludeRecursion : undefined;
+  if (priority !== undefined && !Number.isSafeInteger(priority)) throw new WorldInfoCandidateError("priority");
+  if (excludeRecursion !== undefined && excludeRecursion !== true) throw new WorldInfoCandidateError("excludeRecursion");
   if (probabilities !== undefined && (!Array.isArray(probabilities) || !probabilities.length ||
       !probabilities.every(value => Number.isFinite(value) && value >= 0 && value <= 100))) {
     throw new WorldInfoCandidateError("probabilities");
@@ -225,6 +229,8 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
     ...(sourceOrder !== undefined ? { sourceOrder } : {}),
     ...(probabilities ? { probabilities: probabilities.slice() } : {}),
     ...(sourceOrder !== undefined && scan.preventRecursion === true ? { preventRecursion: true } : {}),
+    ...(excludeRecursion ? { excludeRecursion } : {}),
+    ...(priority !== undefined ? { priority } : {}),
     excludeGreeting, messageStart, literalMode, regexLiterals, matchWholeWords,
     excludedGroups: excludedGroups?.map(({ keys, all }) => ({ keys: [...keys], all })),
     primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
@@ -418,6 +424,8 @@ export class WorldInfoInterceptorChain {
             ...(scan.probabilities ? { use_probability: true } : {}),
             ...(scan.sourceOrder !== undefined && scan.regexLiterals ? { use_regex: true } : {}),
             ...(scan.preventRecursion ? { prevent_recursion: true } : {}),
+            ...(scan.excludeRecursion ? { exclude_recursion: true } : {}),
+            priority: scan.priority ?? e.priority,
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
             match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
             ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
