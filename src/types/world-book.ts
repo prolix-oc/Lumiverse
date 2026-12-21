@@ -16,6 +16,10 @@ export interface WorldInfoScanOptions {
   readonly sourceOrder?: number;
   /** Suppress propagation of this source row for this request only. */
   readonly preventRecursion?: true;
+  /** Match only chat text, even when earlier rows propagate. */
+  readonly excludeRecursion?: true;
+  /** Request-local priority for source-ordered entries. */
+  readonly priority?: number;
   /** Ordered probability checks replacing the saved threshold for this request. */
   readonly probabilities?: readonly number[];
   readonly excludeGreeting?: boolean;

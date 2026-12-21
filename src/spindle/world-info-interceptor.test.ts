@@ -168,6 +168,32 @@ describe("prompt-local scan options", () => {
     expect(forced.use_probability).toBe(true);
   });
 
+  test("owner scans can restore chat-only matches and budget priority without editing the book", async () => {
+    const source = { ...makeEntry("source"), constant: true, prevent_recursion: false, content: "trigger" };
+    const target = makeEntry("trigger");
+    const rows = [source, target];
+    const scan = { sourceOrder: 1, excludeRecursion: true as const, priority: 0 };
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "id", extensionIdentifier: "owner", priority: 1, handler: async () => ({
+      mutated: [{ id: source.id, scan: { sourceOrder: 0 } }, { id: target.id, scan }],
+    }) });
+    const run = async (owner?: string) => (await chain.run(rows, context, null, undefined, owner)).entries;
+    expect((await run())[1]).toMatchObject({ exclude_recursion: false, priority: 10 });
+    const owned = await run("owner");
+    expect(owned[1]).toMatchObject({ exclude_recursion: true, priority: 0 });
+    expect(matches(owned[1]!, "trigger")).toBe(true);
+    expect(activateWorldInfo({ entries: owned, messages: [], chatTurn: 1, wiState: {} })
+      .activatedEntries.map(e => e.id)).toEqual([source.id]);
+    expect(target).toMatchObject({ exclude_recursion: false, priority: 10 });
+    scan.priority = -1000;
+    expect((await run("owner"))[1]!.priority).toBe(-1000);
+    scan.priority = 1.5;
+    await expect(run("owner")).rejects.toThrow(/priority/);
+    scan.priority = 10;
+    Object.assign(scan, { excludeRecursion: "true" });
+    await expect(run("owner")).rejects.toThrow(/excludeRecursion/);
+  });
+
   test("only the owner can request a source sequence for resolved entries", async () => {
     const row = makeEntry("one");
     const scan = { sourceOrder: 3 };
