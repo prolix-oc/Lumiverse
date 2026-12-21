@@ -2681,6 +2681,7 @@ export async function assemblePrompt(
   // Owner-rendered entries stay in the snapshot and budget, bypassing the native macro pass.
   const ownedSlots = new Map<string, { before: WorldBookEntry[]; after: WorldBookEntry[] }>();
   if (presetOwner) {
+    const lastInSlot = new Set<string>();
     for (const entry of outputWorldInfo) {
       const target = interception.placementByEntryId.get(entry.id);
       if (target?.type !== "preset_block") continue;
@@ -2688,7 +2689,15 @@ export async function assemblePrompt(
       if (target.prepend) slot[target.side].unshift(entry);
       else slot[target.side].push(entry);
       ownedSlots.set(target.marker, slot);
+      if (target.last) lastInSlot.add(entry.id);
       runtimePlacementIds.add(entry.id);
+    }
+    if (lastInSlot.size) {
+      for (const slot of ownedSlots.values()) {
+        for (const entries of [slot.before, slot.after]) {
+          entries.sort((a, b) => Number(lastInSlot.has(a.id)) - Number(lastInSlot.has(b.id)));
+        }
+      }
     }
   }
   const excludedFromCacheIds =
@@ -3335,10 +3344,12 @@ export async function assemblePrompt(
   // advances. The final block's after-entries are flushed after the loop.
   let pendingPinnedAfter: PinnedMarkerEntry[] | null = null;
   let pendingOwnedAfter: { block: PromptBlock; entries: WorldBookEntry[] } | undefined;
+  const sharedEntries = new Map<string, LlmMessage>();
   const emitOwnedEntries = async (block: PromptBlock, entries: WorldBookEntry[]) => {
     for (const entry of entries) {
       ctx.signal?.throwIfAborted();
-      const content = await evaluatePromptBlockContent(
+      const shared = sharedEntries.get(entry.id);
+      const content = shared && typeof shared.content === "string" ? shared.content : await evaluatePromptBlockContent(
         block.content || "",
         { ...macroEnv, extra: { ...macroEnv.extra, worldInfoEntryId: entry.id } },
         block, presetOwner, assemblyId,
@@ -3352,7 +3363,9 @@ export async function assemblePrompt(
           worldInfo: true, opaque: true,
         });
       } else {
-        const message = markAsWorldInfoEntry({ role, content });
+        const message = shared ?? markAsWorldInfoEntry({ role, content });
+        const target = interception.placementByEntryId.get(entry.id);
+        if (target?.type === "preset_block" && target.shared) sharedEntries.set(entry.id, message);
         markAsOpaqueMacroOutput(message);
         result.push(message);
         breakdown.push({ type: "world_info", name, role, content });
@@ -3414,7 +3427,8 @@ export async function assemblePrompt(
     }
 
     // Only the first description may carry a native marker. Its owned siblings have independent wrappers.
-    const slotMarker = block.marker ?? (ownerMetadata?.blockMeta?.[block.id]?.type === "description" ? "char_description" : null);
+    const ownerBlockType = ownerMetadata?.blockMeta?.[block.id]?.type;
+    const slotMarker = block.marker ?? (ownerBlockType === "description" ? "char_description" : ownerBlockType);
     const slot = slotMarker ? ownedSlots.get(slotMarker) : undefined;
     if (slot) {
       if (slot.before.length) await emitOwnedEntries(block, slot.before);
@@ -4619,6 +4633,7 @@ export async function assemblePrompt(
     character,
     persona,
     standaloneHistorySeparators,
+    sharedEntries.size ? new Set(sharedEntries.values()) : undefined,
   );
 
   // ---- Apply pending append blocks ----
@@ -7540,6 +7555,7 @@ function applyCompletionSettings(
   character: Character,
   persona: Persona | null,
   standaloneHistorySeparators: WeakSet<LlmMessage>,
+  sharedMessages?: ReadonlySet<LlmMessage>,
 ): void {
   const squash = settings.squashSystemMessages;
   const noSystem = settings.useSystemPrompt === false;
@@ -7582,7 +7598,9 @@ function applyCompletionSettings(
           "\n\n" +
           (typeof msg.content === "string" ? msg.content : "");
       }
-      result[write - 1] = { ...prev, content: newContent };
+      // A shared owner slot reuses one message across occurrences, including merged text.
+      if (sharedMessages?.has(prev)) prev.content = newContent;
+      else result[write - 1] = { ...prev, content: newContent };
       continue; // don't advance write pointer
     }
 
