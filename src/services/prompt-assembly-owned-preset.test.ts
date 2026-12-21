@@ -925,6 +925,36 @@ describe("owned preset evaluation contract", () => {
       expect((await run()).messages.map(m => m.content)).toEqual(["First\n\nSecond"]);
     });
 
+    test("repeats shared lore in its owner slot, with merged system text retained", async () => {
+      registerOwner(async ctx => ctx.env.extra.worldInfoEntryId ? "End" : ctx.template);
+      const book = createWorldBook(USER_ID, { name: "Ending" });
+      const row = createEntry(USER_ID, book.id, { constant: true, position: 4, depth: 0, content: "Native" })!;
+      const character = createCharacter(USER_ID, {
+        name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "You", content: "Question" }, USER_ID);
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+        handler: async () => ({ mutated: [{ id: row.id, placement: {
+          type: "preset_block", marker: "closing", side: "before", shared: true,
+        } }] }),
+      }));
+      const preset = createPreset(USER_ID, {
+        name: "Shared", provider: "openai",
+        metadata: { [OWNER_ID]: { prompt_owner: true, blockMeta: { one: { type: "closing" }, two: { type: "closing" } } } },
+        prompts: { completionSettings: { squashSystemMessages: true }, promptBehavior: { newChatPrompt: "", emptySendNudge: "" } },
+        prompt_order: [
+          block({ marker: "chat_history" }),
+          block({ id: "one", position: "post_history", content: "Final" }),
+          block({ role: "user", position: "post_history", content: "Tail" }),
+          block({ id: "two", position: "post_history", content: "Final" }),
+        ],
+      });
+      const { messages } = await assemblePrompt({ userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset });
+      expect(messages.map(m => m.content)).toEqual(["Question", "End\n\nFinal\n\nFinal", "Tail", "End\n\nFinal\n\nFinal"]);
+    });
+
     test("world info errors abort only the active owner's prompt", async () => {
       registerOwner(async ctx => ctx.template);
       const character = createCharacter(USER_ID, { name: "Guide" });

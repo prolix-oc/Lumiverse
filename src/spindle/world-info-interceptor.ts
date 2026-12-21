@@ -20,6 +20,8 @@ export type WorldInfoRuntimePlacementDTO =
       readonly marker: string;
       readonly side: "before" | "after";
       readonly prepend?: boolean;
+      readonly last?: true;
+      readonly shared?: true;
     };
 
 export interface WorldInfoInterceptorEntryDTO {
@@ -202,6 +204,8 @@ function normalizePlacement(
     return {
       type: "preset_block", marker: candidate.marker, side: candidate.side,
       ...(candidate.prepend === true ? { prepend: true } : {}),
+      ...(candidate.last === true ? { last: true } : {}),
+      ...(candidate.shared === true ? { shared: true } : {}),
     };
   }
   if (candidate.type === "outlet_only") {
