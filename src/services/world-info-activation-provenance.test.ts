@@ -76,7 +76,7 @@ function message(id: string, index: number, content: string): Message {
 }
 
 describe("world-info admission provenance", () => {
-  test("projects source-ordered discovery without changing selection, retention or cache isolation", () => {
+  test("keeps native batch discovery distinct from source-ordered admission and isolates cached results", () => {
     const first = entry({ id: "a", uid: "a", key: ["dragon"], content: "phoenix" });
     const recursive = entry({ id: "b", uid: "b", key: ["phoenix"], content: "nest" });
     const last = entry({ id: "c", uid: "c", key: ["dragon"], content: "other" });
@@ -88,16 +88,45 @@ describe("world-info admission provenance", () => {
     const baseline = run("");
     expect(baseline.activationOrderById).toBeUndefined();
     const forward = run("abc");
-    expect(forward.activatedEntries.map(e => e.id)).toEqual(baseline.activatedEntries.map(e => e.id));
-    expect(forward.activationProvenanceById).toEqual(baseline.activationProvenanceById);
+    expect(baseline.activatedEntries.map(e => e.id)).toEqual(["c", "a", "b"]);
+    expect(forward.activatedEntries.map(e => e.id)).toEqual(["a", "b", "c"]);
+    expect(baseline.activationProvenanceById.get("b")).toMatchObject({ origin: "keyword", activationPass: 1 });
+    const samePass = new Map(baseline.activationProvenanceById);
+    const match = samePass.get("b");
+    if (match?.origin !== "keyword") throw new Error("Missing recursive match");
+    samePass.set("b", { ...match, activationPass: 0 });
+    expect(forward.activationProvenanceById).toEqual(samePass);
     expect([...forward.activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
     forward.activationOrderById!.clear();
     expect([...run("abc").activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
     expect([...run("bac").activationOrderById!.keys()]).toEqual(["a", "c", "b"]);
     expect([...run("bac", 0).activationOrderById!.keys()]).toEqual(["a", "c"]);
     const capped = run("abc", 3, 1);
-    expect(capped.activatedEntries.map(e => e.id)).toEqual(["c"]);
-    expect([...capped.activationOrderById!.keys()]).toEqual(["c"]);
+    expect(run("", 3, 1).activatedEntries.map(e => e.id)).toEqual(["c"]);
+    expect(capped.activatedEntries.map(e => e.id)).toEqual(["a"]);
+    expect([...capped.activationOrderById!.keys()]).toEqual(["a"]);
+  });
+
+  test("forward chains see each source-ordered match immediately with or without an unrelated exclusion", () => {
+    const ids = ["dragon", "phoenix", "castle", "bridge", "island"];
+    const rows = ids.map((id, sourceOrder) => entry({
+      id, uid: id, key: [id], content: ids[sourceOrder + 1] ?? "storm", runtimeScan: { sourceOrder },
+    }));
+    const unused = entry({ id: "unused", uid: "unused", key: ["missing"],
+      runtimeScan: { sourceOrder: 5, excludedGroups: [{ keys: ["other"] }] } });
+    const run = (entries: WorldBookEntry[], maxRecursionPasses = 3) => activateWorldInfo({
+      entries, messages: [message("m", 1, "dragon")], chatTurn: 1, wiState: {}, settings: { maxRecursionPasses },
+    });
+    for (const entries of [rows, [...rows, unused]]) {
+      expect([...run(entries).activationOrderById!.keys()]).toEqual(ids);
+      expect([...run(entries, 0).activationOrderById!.keys()]).toEqual(["dragon"]);
+      expect([...run(entries, 1).activationOrderById!.keys()]).toEqual(ids);
+    }
+    const native = rows.map(row => entry({ id: row.id, uid: row.uid, key: row.key, content: row.content }));
+    expect(run(native).activatedEntries.map(e => e.id)).toEqual(ids.slice(0, 4));
+    expect(run(native, 0).activatedEntries.map(e => e.id)).toEqual(["dragon"]);
+    const reverse = rows.map((row, index) => ({ ...row, runtimeScan: { sourceOrder: ids.length - index } }));
+    expect([...run(reverse, 1).activationOrderById!.keys()]).toEqual(ids.slice(0, 2));
   });
 
   test("earlier owned results can exclude later matches without retroactively removing an activated row", () => {

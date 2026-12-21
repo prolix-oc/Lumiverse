@@ -847,29 +847,24 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     : scanBaseState(matcher, conditional, messages, settings);
   if (!cachedBaseState && scanKey !== null) scanCache?.baseStates.set(scanKey, cloneScanState(state));
 
-  // A later exclusion cannot revoke an earlier match. Only owners with negative queries need
-  // recursive results during admission, before the normal end-of-pass scan.
-  const sequential = maxPasses > 0 && conditional.some(e =>
-    e.runtimeScan?.sourceOrder !== undefined && e.runtimeScan.excludedGroups?.length);
-  const rows = sequential
+  // Source-ordered rows see earlier matches in the same pass. Native rows still consume a batch per pass.
+  const order = args.activationOrderById;
+  const rows = order
     ? [...conditional, ...constants.filter(e => e.runtimeScan?.sourceOrder !== undefined)].sort((a, b) =>
         (a.runtimeScan?.sourceOrder ?? Infinity) - (b.runtimeScan?.sourceOrder ?? Infinity))
     : conditional;
-  const pending = sequential ? new Set(conditional.filter(e =>
+  const pending = order && maxPasses > 0 ? new Set(conditional.filter(e =>
     e.runtimeScan?.sourceOrder !== undefined && !e.exclude_recursion && !e.vectorized).map(e => e.uid)) : undefined;
-  const batch = sequential ? new Set(conditional.filter(e => e.runtimeScan?.sourceOrder === undefined).map(e => e.uid)) : undefined;
+  const batch = pending ? new Set(conditional.filter(e => e.runtimeScan?.sourceOrder === undefined).map(e => e.uid)) : undefined;
   const discover = (entry: WorldBookEntry) => {
-    if (!pending || entry.runtimeScan?.sourceOrder === undefined) return;
-    const order = args.activationOrderById!;
+    if (!order || entry.runtimeScan?.sourceOrder === undefined) return;
     order.set(entry.id, order.size);
+    if (!pending) return;
     pending.delete(entry.uid);
     if (pending.size && entry.content && !entry.prevent_recursion && !entry.vectorized) {
       matcher.scanChunk(entry.content, state, pending, { kind: "recursive_entry", entryId: entry.id });
     }
   };
-  const orderState = !sequential && args.activationOrderById && maxPasses > 0 && conditional.length
-    ? cloneScanState(state, new Set(conditional.filter(e => e.runtimeScan?.sourceOrder !== undefined).map(e => e.uid)))
-    : undefined;
   let recursionPassesUsed = 0;
   let newContent = constants.filter(entry => entry.content && !entry.prevent_recursion && !entry.vectorized);
 
@@ -929,7 +924,7 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
       firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
       triggeredBooks.add(entry.world_book_id);
       activatedThisPass = true;
-      if (sequential) discover(entry);
+      if (order) discover(entry);
       // "Prevent Further Recursion" — activated entry's content is not fed
       // back into the scanner for subsequent recursion passes.
       if (entry.content && !entry.prevent_recursion && !entry.vectorized) {
@@ -941,42 +936,7 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     if (!activatedThisPass && (pass > 0 || newContent.length === 0 || pass >= maxPasses)) break;
   }
 
-  if (args.activationOrderById && !sequential) {
-    projectSourceOrder(args.activationOrderById, activated, activationProvenanceById, matcher, orderState, recursionPassesUsed);
-  }
   return recursionPassesUsed;
-}
-
-// Owners may scan source rows sequentially. Project that order over actual matches,
-// without another probability roll or state write. Discovery breaks budget ties for these rows.
-function projectSourceOrder(
-  order: Map<string, number>,
-  activated: WorldBookEntry[],
-  provenance: ReadonlyMap<string, ActivationProvenance>,
-  matcher: WorldInfoMatcher,
-  state: ScanState | undefined,
-  passes: number,
-): void {
-  const rows = activated.filter(e => e.runtimeScan?.sourceOrder !== undefined)
-    .sort((a, b) => a.runtimeScan!.sourceOrder! - b.runtimeScan!.sourceOrder!);
-  const pending = new Set<string>();
-  for (const entry of rows) {
-    const match = provenance.get(entry.id);
-    if (match?.origin === "keyword" && match.activationPass > 0) pending.add(entry.uid);
-  }
-  for (let pass = 0; pass <= passes && order.size < rows.length; pass++) {
-    for (const entry of rows) {
-      if (order.has(entry.id)) continue;
-      const match = provenance.get(entry.id);
-      if (match?.origin === "keyword" && match.activationPass > pass &&
-          (!state || entry.delay_until_recursion || !matcher.shouldActivate(entry, state))) continue;
-      order.set(entry.id, order.size);
-      pending.delete(entry.uid);
-      if (pending.size && state && entry.content && !entry.prevent_recursion && !entry.vectorized) {
-        matcher.scanChunk(entry.content, state, pending);
-      }
-    }
-  }
 }
 
 function getOrInitState(wiState: WiState, entry: WorldBookEntry): WiEntryState {
