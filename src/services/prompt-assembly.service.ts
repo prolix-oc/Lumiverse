@@ -2594,7 +2594,7 @@ export async function assemblePrompt(
   }
   const namedOutletIds = new Set<string>();
   for (const [id, target] of interception.placementByEntryId) {
-    if (target.type === "outlet_only" && target.slotName) namedOutletIds.add(id);
+    if (target.type === "outlet_only" && (target.slotName || target.ownerData)) namedOutletIds.add(id);
   }
   const wiResult = profiler.measureSync(
     "world-info-keyword",
@@ -2734,10 +2734,13 @@ export async function assemblePrompt(
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
-  const outletOnlySlots = new Map<string, string | undefined>();
+  const outletOnlySlots = new Map<string, Omit<Extract<WorldInfoRuntimePlacementDTO, { type: "outlet_only" }>, "type">>();
   for (const entry of mergedWorldInfo.activatedEntries) {
     const target = interception.placementByEntryId.get(entry.id);
-    if (target?.type === "outlet_only") outletOnlySlots.set(entry.id, target.slotName);
+    if (target?.type === "outlet_only") {
+      const { type: _, ...routing } = target;
+      outletOnlySlots.set(entry.id, routing);
+    }
   }
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
@@ -2752,7 +2755,7 @@ export async function assemblePrompt(
     comment: entry.comment,
     content: entry.content,
     position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
-    ...(outletOnlySlots.get(entry.id) ? { slotName: outletOnlySlots.get(entry.id) } : {}),
+    ...outletOnlySlots.get(entry.id),
     depth: entry.depth,
     role: entry.role,
     priority: entry.priority,

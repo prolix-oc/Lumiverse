@@ -432,6 +432,20 @@ describe("world info interceptor runtime placement", () => {
     expect(result.entries[0]?.position).toBe(0);
   });
 
+  test("only the preset owner can attach string metadata to an activated outlet", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    const ownerData = { target: "Entry" };
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 5, handler: async () => ({
+      mutated: [{ id: "one", placement: { type: "outlet_only", ownerData } }],
+    }) });
+    const run = () => chain.run([makeEntry("one")], context, null, undefined, "owner");
+    const result = await run();
+    ownerData.target = "changed";
+    expect(result.placementByEntryId.get("one")).toEqual({ type: "outlet_only", ownerData: { target: "Entry" } });
+    Object.assign(ownerData, { target: 1 });
+    await expect(run()).rejects.toThrow(/ownerData/);
+  });
+
   test("exposes outlet_name on DTOs and supports outlet_only runtime placement", async () => {
     const chain = new WorldInfoInterceptorChain();
     let seenOutletName: string | null | undefined;
@@ -479,7 +493,7 @@ describe("world info interceptor runtime placement", () => {
             cooldown: 0,
             delay: 0,
           }],
-          mutated: [{ id: "a", placement: { type: "outlet_only", slotName: "unowned" } }],
+          mutated: [{ id: "a", placement: { type: "outlet_only", slotName: "unowned", ownerData: { target: "unowned" } } }],
         };
       },
     });
