@@ -544,13 +544,14 @@ describe("owned preset evaluation contract", () => {
 
       const unregisterWi = worldInfoInterceptorChain.register({
         extensionId: OWNER_ID,
+        extensionIdentifier: OWNER_ID,
         userId: USER_ID,
         priority: 100,
         handler: async (ctx) => {
           expect(ctx.entries.find((e) => e.id === entryPtSlot.id)?.outlet_name).toBeNull();
           return {
             mutated: [
-              { id: entryA.id, placement: { type: "outlet_only" } },
+              { id: entryA.id, placement: { type: "outlet_only", slotName: "first" } },
               { id: entryB.id, placement: { type: "outlet_only" } },
             ],
           };
@@ -597,6 +598,8 @@ describe("owned preset evaluation contract", () => {
       expect(snapA.position).toBe(8); // outlet_only effective position
       expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
       expect(snapA.book_source).toBe("character");
+      expect(snapA.slotName).toBe("first");
+      expect(snapA.outlet_name).toBe("slot-a");
 
       const snapPt = capturedEntries.find((e) => e.comment === "EntryPtSlot")!;
       expect(snapPt.position).toBe(8);

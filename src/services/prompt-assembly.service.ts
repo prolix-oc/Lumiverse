@@ -2647,11 +2647,10 @@ export async function assemblePrompt(
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
-  const outletOnlyPlacementIds = new Set<string>();
+  const outletOnlySlots = new Map<string, string | undefined>();
   for (const entry of mergedWorldInfo.activatedEntries) {
-    if (interception.placementByEntryId.get(entry.id)?.type === "outlet_only") {
-      outletOnlyPlacementIds.add(entry.id);
-    }
+    const target = interception.placementByEntryId.get(entry.id);
+    if (target?.type === "outlet_only") outletOnlySlots.set(entry.id, target.slotName);
   }
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
@@ -2665,7 +2664,8 @@ export async function assemblePrompt(
     book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
     comment: entry.comment,
     content: entry.content,
-    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
+    position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
+    ...(outletOnlySlots.get(entry.id) ? { slotName: outletOnlySlots.get(entry.id) } : {}),
     depth: entry.depth,
     role: entry.role,
     priority: entry.priority,
@@ -2701,9 +2701,9 @@ export async function assemblePrompt(
     }
   }
   const excludedFromCacheIds =
-    runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
+    runtimePlacementIds.size === 0 && outletOnlySlots.size === 0
       ? null
-      : new Set<string>([...runtimePlacementIds, ...outletOnlyPlacementIds]);
+      : new Set<string>([...runtimePlacementIds, ...outletOnlySlots.keys()]);
   const wiCache =
     excludedFromCacheIds === null && outputWorldInfo === mergedWorldInfo.activatedEntries
       ? mergedWorldInfo.cache
