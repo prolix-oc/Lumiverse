@@ -183,16 +183,22 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
 
 function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
   if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
-  const { excludeGreeting, messageStart, secondaryGroups, regexLiterals, literalMode } = scan;
+  const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, regexLiterals, literalMode } = scan;
   if (literalMode !== undefined && literalMode !== "risu") throw new WorldInfoCandidateError("literalMode");
   if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
   if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
   if (regexLiterals !== undefined && typeof regexLiterals !== "boolean") throw new WorldInfoCandidateError("regexLiterals");
+  if (primaryKeys !== undefined && (!Array.isArray(primaryKeys) || primaryKeys.some(key => typeof key !== "string" || !key))) {
+    throw new WorldInfoCandidateError("primaryKeys");
+  }
   if (secondaryGroups !== undefined && (!Array.isArray(secondaryGroups) ||
     secondaryGroups.some(group => !Array.isArray(group) || !group.length || group.some(key => typeof key !== "string" || !key)))) {
     throw new WorldInfoCandidateError("secondaryGroups");
   }
-  return { excludeGreeting, messageStart, literalMode, secondaryGroups: secondaryGroups?.map(group => [...group]), regexLiterals };
+  return {
+    excludeGreeting, messageStart, literalMode, regexLiterals,
+    primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
+  };
 }
 
 function normalizePlacement(
@@ -367,6 +373,7 @@ export class WorldInfoInterceptorChain {
           ...(scan ? {
             runtimeScan: scan,
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
+            ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
             ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: true } : {}),
           } : {}),
           ...(isDisabled ? { disabled: true } : {}),

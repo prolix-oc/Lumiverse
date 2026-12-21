@@ -15,6 +15,8 @@ export interface WorldInfoScanOptions {
   readonly excludeGreeting?: boolean;
   /** Array.slice start after greeting exclusion. Overrides the normal depth window. */
   readonly messageStart?: number;
+  /** Replaces the primary alternatives. An empty list cannot match a keyword. */
+  readonly primaryKeys?: readonly string[];
   /** Replaces the secondary keys. Every group must match one or more alternatives. */
   readonly secondaryGroups?: readonly (readonly string[])[];
   /** Parse /pattern/flags on regex entries instead of applying the default flags. */
