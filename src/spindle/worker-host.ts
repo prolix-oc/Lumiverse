@@ -3255,6 +3255,11 @@ export class WorkerHost {
         ...(readChats ? { messages: env.extra.messages, authorsNote: env.extra.authorsNote, chatCreatedAt: env.extra.chatCreatedAt } : {}),
         ...(readCharacters ? { characterId: env.extra.characterId, characterTags: env.extra.characterTags } : {}),
         ...(readPersonas ? { personaAddonOutlets: env.extra.personaAddonOutlets } : {}),
+        ...(readPresets && readGeneration ? {
+          presetId: env.extra.presetId,
+          promptVariables: env.extra.promptVariables,
+          promptVariableDefaults: env.extra.promptVariableDefaults,
+        } : {}),
         ...(readPresets && Object.hasOwn(env.extra.presetMetadata ?? {}, this.manifest.identifier)
           ? { presetMetadata: { [this.manifest.identifier]: env.extra.presetMetadata[this.manifest.identifier] } } : {}),
         ...(this.hasInstallationPermission("world_books") ? { activatedWorldInfoEntries: env.extra.activatedWorldInfoEntries } : {}),
