@@ -173,7 +173,7 @@ A mutation has no effect if an interceptor disabled the entry.
 
 ## Owner placements
 
-Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. Native constants retain their usual exemption.
+Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. Native constants retain their usual exemption. Each source-ordered row keeps its identity during content deduplication. The owner can still edit an empty target after selection. Activation groups and token limits still apply.
 
 At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
 

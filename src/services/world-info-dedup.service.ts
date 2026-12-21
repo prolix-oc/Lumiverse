@@ -71,8 +71,8 @@ export function deduplicateWorldInfoEntries(
   const byPosition = new Map<number, WorldBookEntry[]>();
   const survivorIds = new Set<string>();
   for (const e of entries) {
-    // Each activated outlet contributes its own source, even when the rendered values match.
-    if (namedOutletIds?.has(e.id)) {
+    // The owner can still target one source by name or index after selection.
+    if (e.runtimeScan?.sourceOrder !== undefined || namedOutletIds?.has(e.id)) {
       survivorIds.add(e.id);
       continue;
     }

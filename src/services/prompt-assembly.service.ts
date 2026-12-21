@@ -5523,6 +5523,7 @@ export function mergeActivatedWorldInfoEntries(
         bookName: bookNameMap?.get(entry.world_book_id),
         estimatedTokens: estimateWorldInfoEntryTokens(
           selectionContentByEntryId?.get(entry.id) ?? entry.content,
+          entry.runtimeScan?.sourceOrder !== undefined,
         ),
       };
     });
