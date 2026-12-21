@@ -140,6 +140,25 @@ describe("world-info admission provenance", () => {
     expect(run([owned, seed]).activationProvenanceById.has("owned")).toBe(false);
   });
 
+  test("reports successful activations before applying the budget and without extra probability rolls", () => {
+    const winner = entry({ id: "hit", uid: "hit", key: ["dragon"], content: "oversized".repeat(30) });
+    const skipped = entry({ id: "skip", uid: "skip", key: ["dragon"], use_probability: true, probability: 10 });
+    const miss = entry({ id: "miss", uid: "miss", key: ["absent"] });
+    const base = { entries: [winner, skipped, miss], messages: [message("m", 1, "dragon")], chatTurn: 1,
+      settings: { maxTokenBudget: 4, maxRecursionPasses: 0 } };
+    let rolls = 0;
+    const matchedIds = new Set<string>();
+    const result = activateWorldInfo({ ...base, wiState: {}, matchedIds, random: () => { rolls++; return 0.9; } });
+    expect(result.activatedEntries).toEqual([]);
+    expect([...matchedIds]).toEqual(["hit"]);
+    expect(rolls).toBe(1);
+    const request = { ...base, entries: [winner] };
+    activateWorldInfo({ ...request, wiState: {} });
+    const again = new Set<string>();
+    activateWorldInfo({ ...request, wiState: {}, matchedIds: again });
+    expect([...again]).toEqual(["hit"]);
+  });
+
   test("captures constants and exact keyword message locators without content", () => {
     const constant = entry({ id: "constant", uid: "constant", constant: true, content: "always" });
     const keyword = entry({ id: "keyword", uid: "keyword", key: ["dragon"], content: "secret lore" });

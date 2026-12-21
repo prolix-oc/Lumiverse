@@ -102,6 +102,8 @@ export interface ActivationInput {
   messages: Message[];
   chatTurn: number;           // current turn number (messages.length)
   wiState: WiState;           // mutable — updated in place
+  /** Optional output for a committing owner. Includes successful matches before grouping and budget limits. */
+  matchedIds?: Set<string>;
   settings?: Partial<WorldInfoSettings>;
   scanCache?: WorldInfoActivationScanCache;
   random?: () => number;
@@ -377,7 +379,8 @@ function setCachedActivationResult(cacheKey: string, result: ActivationResult): 
  */
 export function activateWorldInfo(input: ActivationInput): ActivationResult {
   if (input.scanCache) bindWorldInfoActivationScanCache(input.scanCache, input.messages);
-  const cacheKey = input.random ? null : computeWiActivationCacheKey(input);
+  // A cached result only contains entries that survived the budget.
+  const cacheKey = input.random || input.matchedIds ? null : computeWiActivationCacheKey(input);
   const cached = cacheKey ? getCachedActivationResult(cacheKey) : null;
   if (cached) return cached;
 
@@ -480,6 +483,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     }
   }
 
+  if (input.matchedIds) for (const entry of activated) input.matchedIds.add(entry.id);
   const finalized = finalizeActivatedWorldInfoEntries(activated, settings, {
     random: input.random,
     selectionContentByEntryId: input.selectionContentByEntryId,

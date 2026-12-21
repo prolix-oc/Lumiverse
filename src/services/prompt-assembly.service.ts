@@ -2589,6 +2589,7 @@ export async function assemblePrompt(
   for (const [id, target] of interception.placementByEntryId) {
     if (target.type === "outlet_only" && (target.slotName || target.ownerData)) namedOutletIds.add(id);
   }
+  const matchedIds = interception.notifyMatches ? new Set<string>() : undefined;
   const wiResult = profiler.measureSync(
     "world-info-keyword",
     () => activateWorldInfo({
@@ -2598,10 +2599,13 @@ export async function assemblePrompt(
       wiState,
       settings: worldInfoSettings,
       scanCache: activationScanCache,
+      matchedIds,
       selectionContentByEntryId: interception.selectionContentByEntryId,
       namedOutletIds,
     }),
   );
+
+  if (matchedIds) await interception.notifyMatches!(matchedIds);
 
   // Yield after world-info activation — the keyword scanning loop above is
   // synchronous and can block for 50-200ms on large setups (hundreds of

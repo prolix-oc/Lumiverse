@@ -95,6 +95,7 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
   readonly entries: readonly WorldInfoInterceptorEntryDTO[];
   readonly messages: readonly WorldInfoInterceptorMessageDTO[];
   readonly ownsPreset?: true;
+  readonly matchedTags?: readonly string[];
   readonly ownedPreset?: {
     readonly id: string;
     readonly metadata: unknown;
@@ -128,6 +129,7 @@ export interface WorldInfoInterceptorResultDTO {
   readonly forced?: readonly string[];
   readonly mutated?: readonly WorldInfoInterceptorMutationDTO[];
   readonly captured?: readonly string[];
+  readonly notifyOnMatch?: readonly { readonly id: string; readonly tag: string }[];
   readonly activationOverrides?: WorldInfoActivationOverridesDTO;
 }
 
@@ -136,6 +138,7 @@ export interface WorldInfoInterceptorChainResult {
   readonly additionalBookSources?: ReadonlyMap<string, BookSource>;
   readonly entries: WorldBookEntry[];
   readonly captureRequests: Map<string, Set<string>>;
+  readonly notifyMatches?: (matchedIds: ReadonlySet<string>) => Promise<void>;
   readonly activationOverrides: WorldInfoActivationOverridesDTO;
   readonly selectionContentByEntryId: ReadonlyMap<string, string>;
   readonly placementByEntryId: ReadonlyMap<
@@ -296,7 +299,7 @@ export class WorldInfoInterceptorChain {
 
   async run(
     entries: readonly WorldBookEntry[],
-    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset">,
+    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset" | "matchedTags">,
     userId?: string | null,
     bookSourceMap?: ReadonlyMap<string, BookSource>,
     presetOwnerIdentifier?: string,
@@ -377,6 +380,7 @@ export class WorldInfoInterceptorChain {
     const candidateIds = new Set(entries.map((entry) => entry.id));
     const selectionContentByEntryId = new Map<string, string>();
     let disableRecursion = false;
+    let notifyMatches: WorldInfoInterceptorChainResult["notifyMatches"];
 
     let working: WorldBookEntry[] = [...entries];
 
@@ -439,6 +443,27 @@ export class WorldInfoInterceptorChain {
         const enabledList = (result?.enabled ?? []).map(resolveId);
         const forcedList = (result?.forced ?? []).map(resolveId);
         const mutatedList = (result?.mutated ?? []).map(mutation => ({ ...mutation, id: resolveId(mutation.id) }));
+        if (ownsPreset && ctx.purpose === "prompt" && !ctx.dryRun && result?.notifyOnMatch !== undefined) {
+          if (!Array.isArray(result.notifyOnMatch)) throw new WorldInfoCandidateError("notifyOnMatch");
+          const requested = result.notifyOnMatch.map(item => {
+            if (typeof item?.id !== "string" || typeof item.tag !== "string") {
+              throw new WorldInfoCandidateError("notifyOnMatch");
+            }
+            return { id: resolveId(item.id), tag: item.tag };
+          }).filter(item => candidateIds.has(item.id));
+          if (requested.length) {
+            notifyMatches = async ids => {
+              const matchedTags = requested.filter(item => ids.has(item.id)).map(item => item.tag);
+              if (!matchedTags.length) return;
+              try {
+                await handler.handler({ ...ctx, ownsPreset: true, matchedTags, messages: [], entries: [], chatMetadata: {} });
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                throw new OwnedMacroResultError(presetOwnerIdentifier!, `World info matches: ${detail}`);
+              }
+            };
+          }
+        }
         const capturedList = result?.captured?.map(resolveId);
         if (capturedList !== undefined) {
           const requested = captureRequests.get(handler.extensionId) ?? new Set<string>();
@@ -513,6 +538,7 @@ export class WorldInfoInterceptorChain {
       additionalEntries: sourceEntries.slice(entries.length),
       entries: working,
       captureRequests,
+      ...(notifyMatches ? { notifyMatches } : {}),
       activationOverrides: {
         ...(disableRecursion ? { disableRecursion: true as const } : {}),
       },
