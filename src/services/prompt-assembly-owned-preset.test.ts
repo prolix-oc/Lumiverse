@@ -824,6 +824,44 @@ describe("owned preset evaluation contract", () => {
       ]);
     });
 
+    test("repeats owner placements but consumes native world info and marker pins once", async () => {
+      const book = createWorldBook(USER_ID, { name: "Repeated lore" });
+      const routed = createEntry(USER_ID, book.id, { constant: true, position: 0, content: "Shared" })!;
+      createEntry(USER_ID, book.id, { constant: true, position: 0, content: "Native" });
+      for (const side of ["before", "after"] as const) {
+        createEntry(USER_ID, book.id, {
+          constant: true, position: 7, wi_marker: "world_info_before", wi_marker_side: side, content: "Pinned " + side,
+        });
+      }
+      let calls = 0;
+      registerOwner(async ctx => ctx.env.extra.worldInfoEntryId === routed.id ? "Shared " + ++calls : ctx.template);
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 20,
+        handler: async () => ({ mutated: [
+          { id: routed.id, placement: { type: "preset_block", marker: "world_info_before", side: "before", shared: true } },
+        ] }),
+      }));
+      const character = createCharacter(USER_ID, {
+        name: "Aria", extensions: setCharacterWorldBookIds({}, [book.id]),
+      });
+      const chat = createChat(USER_ID, { character_id: character.id });
+      createMessage(chat.id, { is_user: true, name: "Kai", content: "Hi" }, USER_ID);
+      const preset = createPreset(USER_ID, {
+        name: "Repeated lore", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+        prompts: { promptBehavior: { emptySendNudge: "" }, completionSettings: { squashSystemMessages: false } },
+        prompt_order: [
+          block({ id: "first", marker: "world_info_before" }),
+          block({ id: "hist", marker: "chat_history" }),
+          block({ id: "second", marker: "world_info_before", position: "post_history" }),
+        ],
+      });
+      const { messages } = await assemblePrompt({
+        userId: USER_ID, chatId: chat.id, generationType: "normal", presetOverride: preset, macroCommit: false,
+      });
+      expect(messages.map(m => m.content)).toEqual(["Pinned before", "Shared 1", "Native", "Pinned after", "Hi", "Shared 1"]);
+      expect(calls).toBe(1);
+    });
+
     test("ordered description slots break insertion ties by priority and discovery across constants", async () => {
       const book = createWorldBook(USER_ID, { name: "Description order" });
       const rows = ["A", "B", "C"].map((content, index) => createEntry(USER_ID, book.id, {

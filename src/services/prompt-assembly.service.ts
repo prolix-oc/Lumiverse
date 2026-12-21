@@ -3443,16 +3443,10 @@ export async function assemblePrompt(
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, focusedCharacter.tags)) {
       continue;
     }
-    // Structural world-info slots are unique. Presets can acquire duplicate
-    // markers during import/merge, while their independent display names can
-    // hide the collision (for example, a second marker named "Databank").
-    // Skip duplicates before marker-pinned entries are handled as those would
-    // otherwise be repeated too.
-    if (block.marker === "world_info_before" && hasWiBefore) continue;
-    if (block.marker === "world_info_after" && hasWiAfter) continue;
-    // Marker-pinned WI: emit this block's "before" entries ahead of its own
-    // output, and queue its "after" entries for the next-iteration flush.
-    const pin = block.marker ? pinnedByMarker.get(block.marker) : undefined;
+    // Native markers and their pins run once. Owned placements follow every authored block.
+    const repeatedWorldInfo = (block.marker === "world_info_before" && hasWiBefore)
+      || (block.marker === "world_info_after" && hasWiAfter);
+    const pin = block.marker && !repeatedWorldInfo ? pinnedByMarker.get(block.marker) : undefined;
     if (pin) {
       pushPinnedMarkerEntries(result, breakdown, pin.before);
       if (pin.after.length > 0) {
@@ -3468,6 +3462,8 @@ export async function assemblePrompt(
       if (slot.before.length) await emitOwnedEntries(block, slot.before);
       if (slot.after.length) pendingOwnedAfter = { block, entries: slot.after };
     }
+
+    if (repeatedWorldInfo) continue;
 
     // ---- Handle by marker type ----
 
