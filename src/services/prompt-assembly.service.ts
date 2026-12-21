@@ -2756,6 +2756,7 @@ export async function assemblePrompt(
     content: entry.content,
     position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
     ...outletOnlySlots.get(entry.id),
+    ...(wiResult.activationOrderById?.has(entry.id) ? { activationOrder: wiResult.activationOrderById.get(entry.id) } : {}),
     depth: entry.depth,
     role: entry.role,
     priority: entry.priority,

@@ -88,6 +88,21 @@ describe("prompt-local scan options", () => {
     return activateWorldInfo({ entries: [row], messages, chatTurn: 1, wiState: {} }).activatedEntries.length > 0;
   };
 
+  test("only the owner can request a source sequence for resolved entries", async () => {
+    const row = makeEntry("one");
+    const scan = { sourceOrder: 3 };
+    expect((await project(row, scan)).runtimeScan?.sourceOrder).toBeUndefined();
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 10, handler: async () => ({
+      mutated: [{ id: row.id, scan }],
+    }) });
+    const run = () => chain.run([row], context, null, undefined, "owner");
+    expect((await run()).entries[0]!.runtimeScan?.sourceOrder).toBe(3);
+    expect(row.runtimeScan).toBeUndefined();
+    scan.sourceOrder = -1;
+    await expect(run()).rejects.toThrow(/sourceOrder/);
+  });
+
   test("requires at least one hit per secondary group across messages and keeps the base view intact", async () => {
     const base = makeEntry("dragon");
     const row = await project(base, { secondaryGroups: [["castle", "forest"], ["moon"]] });

@@ -76,6 +76,30 @@ function message(id: string, index: number, content: string): Message {
 }
 
 describe("world-info admission provenance", () => {
+  test("projects source-ordered discovery without changing selection, retention or cache isolation", () => {
+    const first = entry({ id: "a", uid: "a", key: ["dragon"], content: "phoenix" });
+    const recursive = entry({ id: "b", uid: "b", key: ["phoenix"], content: "nest" });
+    const last = entry({ id: "c", uid: "c", key: ["dragon"], content: "other" });
+    const run = (order: string, maxRecursionPasses = 3, maxActivatedEntries = 0) => activateWorldInfo({
+      entries: [last, recursive, first].map(row => order
+        ? { ...row, runtimeScan: { sourceOrder: order.indexOf(row.id) } } : row),
+      messages: [message("m", 1, "dragon")], chatTurn: 1, wiState: {}, settings: { maxRecursionPasses, maxActivatedEntries },
+    });
+    const baseline = run("");
+    expect(baseline.activationOrderById).toBeUndefined();
+    const forward = run("abc");
+    expect(forward.activatedEntries.map(e => e.id)).toEqual(baseline.activatedEntries.map(e => e.id));
+    expect(forward.activationProvenanceById).toEqual(baseline.activationProvenanceById);
+    expect([...forward.activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+    forward.activationOrderById!.clear();
+    expect([...run("abc").activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+    expect([...run("bac").activationOrderById!.keys()]).toEqual(["a", "c", "b"]);
+    expect([...run("bac", 0).activationOrderById!.keys()]).toEqual(["a", "c"]);
+    const capped = run("abc", 3, 1);
+    expect(capped.activatedEntries.map(e => e.id)).toEqual(["c"]);
+    expect([...capped.activationOrderById!.keys()]).toEqual(["c"]);
+  });
+
   test("captures constants and exact keyword message locators without content", () => {
     const constant = entry({ id: "constant", uid: "constant", constant: true, content: "always" });
     const keyword = entry({ id: "keyword", uid: "keyword", key: ["dragon"], content: "secret lore" });

@@ -182,9 +182,13 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
   };
 }
 
-function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
+function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldInfoScanOptions {
   if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
   const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, regexLiterals, literalMode } = scan;
+  const sourceOrder = ownsPreset ? scan.sourceOrder : undefined;
+  if (sourceOrder !== undefined && (!Number.isSafeInteger(sourceOrder) || sourceOrder < 0)) {
+    throw new WorldInfoCandidateError("sourceOrder");
+  }
   if (literalMode !== undefined && literalMode !== "risu") throw new WorldInfoCandidateError("literalMode");
   if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
   if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
@@ -197,6 +201,7 @@ function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
     throw new WorldInfoCandidateError("secondaryGroups");
   }
   return {
+    ...(sourceOrder !== undefined ? { sourceOrder } : {}),
     excludeGreeting, messageStart, literalMode, regexLiterals,
     primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
   };
@@ -455,7 +460,7 @@ export class WorldInfoInterceptorChain {
           if (m.selectionContent !== undefined) {
             selectionContentByEntryId.set(m.id, m.selectionContent);
           }
-          if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan));
+          if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan, ownsPreset));
           const placement = normalizePlacement(m.placement, ownsPreset);
           if (placement && (placement.type !== "preset_block" || ownsPreset)) {
             placementByEntryId.set(m.id, ownsPreset && placement.type === "chat_depth"

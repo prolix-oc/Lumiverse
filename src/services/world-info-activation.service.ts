@@ -175,6 +175,7 @@ export interface ActivationResult {
   wiState: WiState;
   stats: ActivationStats;
   activationProvenanceById: Map<string, ActivationProvenance>;
+  activationOrderById?: Map<string, number>;
   firstTriggeredForBookById: Map<string, boolean>;
 }
 
@@ -347,6 +348,7 @@ function getCachedActivationResult(cacheKey: string): ActivationResult | null {
     ...cached.result,
     wiState: deepCloneWiState(cached.result.wiState),
     activationProvenanceById: cloneActivationProvenanceMap(cached.result.activationProvenanceById),
+    ...(cached.result.activationOrderById && { activationOrderById: new Map(cached.result.activationOrderById) }),
     firstTriggeredForBookById: new Map(cached.result.firstTriggeredForBookById),
   };
 }
@@ -358,6 +360,7 @@ function setCachedActivationResult(cacheKey: string, result: ActivationResult): 
       ...result,
       wiState: deepCloneWiState(result.wiState),
       activationProvenanceById: cloneActivationProvenanceMap(result.activationProvenanceById),
+      ...(result.activationOrderById && { activationOrderById: new Map(result.activationOrderById) }),
       firstTriggeredForBookById: new Map(result.firstTriggeredForBookById),
     },
     cachedAt: Date.now(),
@@ -440,7 +443,10 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   }
 
   const maxPasses = settings.maxRecursionPasses;
+  const activationOrderById = candidates.some(e => e.runtimeScan?.sourceOrder !== undefined)
+    ? new Map<string, number>() : undefined;
   const recursionPassesUsed = runAhoCorasickPasses({
+    activationOrderById,
     conditional, constants, messages, settings, wiState,
     activated, activatedUids, blockedByCooldown, matchedThisTurn, delayIncremented,
     maxPasses, activationProvenanceById, firstTriggeredForBookById, triggeredBooks,
@@ -497,7 +503,10 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
 
   const survivingIds = new Set(finalized.activatedEntries.map((entry) => entry.id));
   for (const id of [...activationProvenanceById.keys()]) {
-    if (!survivingIds.has(id)) activationProvenanceById.delete(id);
+    if (!survivingIds.has(id)) {
+      activationProvenanceById.delete(id);
+      activationOrderById?.delete(id);
+    }
   }
   const finalFirstTriggeredForBookById = new Map<string, boolean>();
   const survivingBooks = new Set<string>();
@@ -514,6 +523,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     wiState,
     stats,
     activationProvenanceById,
+    ...(activationOrderById && { activationOrderById }),
     firstTriggeredForBookById: finalFirstTriggeredForBookById,
   };
   if (cacheKey) setCachedActivationResult(cacheKey, result);
@@ -659,6 +669,7 @@ interface AhoCorasickPassArgs {
   delayIncremented: Set<string>;
   maxPasses: number;
   activationProvenanceById: Map<string, ActivationProvenance>;
+  activationOrderById?: Map<string, number>;
   firstTriggeredForBookById: Map<string, boolean>;
   triggeredBooks: Set<string>;
   scanCache?: WorldInfoActivationScanCache;
@@ -813,6 +824,9 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     : scanBaseState(matcher, conditional, messages, settings);
   if (!cachedBaseState && scanKey !== null) scanCache?.baseStates.set(scanKey, cloneScanState(state));
 
+  const orderState = args.activationOrderById && maxPasses > 0 && conditional.length
+    ? cloneScanState(state, new Set(conditional.filter(e => e.runtimeScan?.sourceOrder !== undefined).map(e => e.uid)))
+    : undefined;
   let recursionPassesUsed = 0;
   let newContent = constants
     .filter((entry) => entry.content && !entry.prevent_recursion && !entry.vectorized)
@@ -879,7 +893,42 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     if (!activatedThisPass && (pass > 0 || newContent.length === 0 || pass >= maxPasses)) break;
   }
 
+  if (args.activationOrderById) {
+    projectSourceOrder(args.activationOrderById, activated, activationProvenanceById, matcher, orderState, recursionPassesUsed);
+  }
   return recursionPassesUsed;
+}
+
+// Owners may scan source rows sequentially. Project that order over actual matches,
+// without another probability roll, state write, or change to group and budget competition.
+function projectSourceOrder(
+  order: Map<string, number>,
+  activated: WorldBookEntry[],
+  provenance: ReadonlyMap<string, ActivationProvenance>,
+  matcher: WorldInfoMatcher,
+  state: ScanState | undefined,
+  passes: number,
+): void {
+  const rows = activated.filter(e => e.runtimeScan?.sourceOrder !== undefined)
+    .sort((a, b) => a.runtimeScan!.sourceOrder! - b.runtimeScan!.sourceOrder!);
+  const pending = new Set<string>();
+  for (const entry of rows) {
+    const match = provenance.get(entry.id);
+    if (match?.origin === "keyword" && match.activationPass > 0) pending.add(entry.uid);
+  }
+  for (let pass = 0; pass <= passes && order.size < rows.length; pass++) {
+    for (const entry of rows) {
+      if (order.has(entry.id)) continue;
+      const match = provenance.get(entry.id);
+      if (match?.origin === "keyword" && match.activationPass > pass &&
+          (!state || entry.delay_until_recursion || !matcher.shouldActivate(entry, state))) continue;
+      order.set(entry.id, order.size);
+      pending.delete(entry.uid);
+      if (pending.size && state && entry.content && !entry.prevent_recursion && !entry.vectorized) {
+        matcher.scanChunk(entry.content, state, pending);
+      }
+    }
+  }
 }
 
 function getOrInitState(wiState: WiState, entry: WorldBookEntry): WiEntryState {
