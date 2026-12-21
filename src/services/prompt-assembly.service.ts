@@ -3476,7 +3476,7 @@ export async function assemblePrompt(
         const selected = effectiveHistoryMessages.filter(msg =>
           msg.extra?.hidden !== true && !cortexHistoryPlan?.replacedMessageIds.has(msg.id)
           && !cortexHistoryPlan?.replacements.has(msg.id)
-          && (historyMode === "all" || /\{\{|<(?:user|bot|char|Thoughts)>/i.test(msg.content)));
+          && (historyMode === "all" || /\{[{#]|<(?:user|bot|char|Thoughts)>/i.test(msg.content)));
         const examples = effectiveCharacter.mes_example ?? "";
         // A full-history template may add a name to the otherwise empty opening of a solo card.
         const emptyOpening = historyMode === "all" && !effectiveCharacter.first_mes && chat.metadata?.group !== true
