@@ -35,6 +35,28 @@ function fixture(required: boolean, identifier = extensionId) {
   return { host, internal, posted };
 }
 
+test('registered macros get current preset variables and defaults when both scopes are granted', () => {
+  const { host } = fixture(false);
+  const worker = host as unknown as {
+    hasInstallationPermission(name: string): boolean;
+    projectMacroEnvironment(env: unknown): { extra: Record<string, unknown> };
+  };
+  const scopes = new Set(['presets', 'generation']);
+  worker.hasInstallationPermission = name => scopes.has(name);
+  const extra = {
+    presetId: 'current', promptVariables: { toggle_a: 1 }, promptVariableDefaults: { toggle_a: 0 },
+  };
+  const project = () => worker.projectMacroEnvironment({
+    character: {}, names: {}, variables: { local: new Map() }, dynamicMacros: {}, extra,
+  }).extra;
+  expect(project()).toMatchObject(extra);
+  for (const missing of ['presets', 'generation']) {
+    scopes.delete(missing);
+    for (const key of Object.keys(extra)) expect(project()).not.toHaveProperty(key);
+    scopes.add(missing);
+  }
+});
+
 test('only owned lore selection rejects worker errors, timeouts and interrupted requests', async () => {
   const { host, internal, posted } = fixture(false);
   internal.handleMessage({ type: 'register_world_info_interceptor' });
