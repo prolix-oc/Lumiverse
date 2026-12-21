@@ -88,6 +88,19 @@ describe("prompt-local scan options", () => {
     return activateWorldInfo({ entries: [row], messages, chatTurn: 1, wiState: {} }).activatedEntries.length > 0;
   };
 
+  test("only the owner can limit its source rows and zero is distinct from an omitted budget", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    let cap = 0;
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 5, handler: async () => ({
+      activationOverrides: { sourceTokenBudget: cap },
+    }) });
+    const run = (owner?: string) => chain.run([makeEntry("one")], context, null, undefined, owner);
+    expect((await run()).activationOverrides).toEqual({});
+    expect((await run("owner")).activationOverrides).toEqual({ sourceTokenBudget: 0 });
+    cap = -1;
+    await expect(run("owner")).rejects.toThrow(/sourceTokenBudget/);
+  });
+
   test("notifies only the committing owner for real matches using prompt-local IDs", async () => {
     const chain = new WorldInfoInterceptorChain();
     const row = makeEntry("dragon");
@@ -545,6 +558,29 @@ describe("world info interceptor runtime placement", () => {
     expect(result.placementByEntryId.get("one")).toEqual({ type: "outlet_only", ownerData: { target: "Entry" } });
     Object.assign(ownerData, { target: 1 });
     await expect(run()).rejects.toThrow(/ownerData/);
+  });
+
+  test("the owner can also annotate a block or depth entry without losing the placement", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    const ownerData = { target: "Rule" };
+    const block = { type: "preset_block", marker: "description", side: "after" } as const;
+    const depth = { type: "chat_depth", depth: 2, role: "user", direction: "from_end" } as const;
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 5, handler: async () => ({
+      mutated: [
+        { id: "a", placement: { ...block, ownerData } },
+        { id: "b", placement: { ...depth, ownerData } },
+      ],
+    }) });
+    const run = (owner?: string) => chain.run([makeEntry("a"), makeEntry("b")], context, null, undefined, owner);
+    const result = await run("owner");
+    ownerData.target = "changed";
+    expect(result.placementByEntryId.get("a")).toEqual({ ...block, ownerData: { target: "Rule" } });
+    expect(result.placementByEntryId.get("b")).toEqual({ ...depth, owned: true, ownerData: { target: "Rule" } });
+    const native = await run();
+    expect(native.placementByEntryId.has("a")).toBe(false);
+    expect(native.placementByEntryId.get("b")).toEqual(depth);
+    Object.assign(ownerData, { target: 1 });
+    await expect(run("owner")).rejects.toThrow(/ownerData/);
   });
 
   test("exposes outlet_name on DTOs and supports outlet_only runtime placement", async () => {

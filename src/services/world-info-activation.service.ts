@@ -109,6 +109,7 @@ export interface ActivationInput {
   random?: () => number;
   selectionContentByEntryId?: ReadonlyMap<string, string>;
   namedOutletIds?: ReadonlySet<string>;
+  sourceTokenBudget?: number;
 }
 
 export interface WorldInfoActivationScanCache {
@@ -191,6 +192,7 @@ export interface FinalizedWorldInfoEntries {
 }
 
 export interface FinalizeWorldInfoOptions {
+  activationOrderById?: ReadonlyMap<string, number>;
   skipGroupLogic?: boolean;
   preserveOrder?: boolean;
   random?: () => number;
@@ -199,6 +201,7 @@ export interface FinalizeWorldInfoOptions {
   /** Prompt-local content used only for selection and token accounting. */
   selectionContentByEntryId?: ReadonlyMap<string, string>;
   namedOutletIds?: ReadonlySet<string>;
+  sourceTokenBudget?: number;
 }
 
 // ─── Activation cache (short-TTL for rapid dry-run optimization) ───
@@ -317,7 +320,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
     }
   }
   const stateSig = JSON.stringify(wiState);
-  const settingsSig = JSON.stringify(settings);
+  const settingsSig = JSON.stringify([settings, input.sourceTokenBudget]);
   const selectionSig = JSON.stringify([...input.selectionContentByEntryId ?? []]);
   return `${entrySig}::${msgSig}::${stateSig}::${settingsSig}::${selectionSig}`;
 }
@@ -488,6 +491,8 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     random: input.random,
     selectionContentByEntryId: input.selectionContentByEntryId,
     namedOutletIds: input.namedOutletIds,
+    sourceTokenBudget: input.sourceTokenBudget,
+    activationOrderById,
   });
 
   const stats: ActivationStats = {
@@ -555,12 +560,18 @@ export function finalizeActivatedWorldInfoEntries(
       const aPriority = options.budgetPriorityById?.get(a.id) ?? a.priority;
       const bPriority = options.budgetPriorityById?.get(b.id) ?? b.priority;
       if (bPriority !== aPriority) return bPriority - aPriority;
+      if (options.activationOrderById && (settings.maxTokenBudget > 0 || options.sourceTokenBudget !== undefined)) {
+        const left = options.activationOrderById.get(a.id);
+        const right = options.activationOrderById.get(b.id);
+        if (left !== undefined && right !== undefined) return left - right;
+        if (left !== undefined || right !== undefined) return left === undefined ? -1 : 1;
+      }
       return a.order_value - b.order_value;
     });
   }
 
   const activatedBeforeBudget = insertableEntries.length;
-  const activatedEntries = enforceBudget(insertableEntries, settings, options.selectionContentByEntryId);
+  const activatedEntries = enforceBudget(insertableEntries, settings, options.selectionContentByEntryId, options.sourceTokenBudget);
   const evictedByBudget = activatedBeforeBudget - activatedEntries.length;
 
   return {
@@ -604,12 +615,13 @@ function estimateTokens(
 /**
  * Enforce global budget limits on activated entries.
  * Entries are already sorted by priority desc, order_value asc.
- * Constants are never evicted — they take priority over conditional entries.
+ * Native constants stay protected. Source-ordered rows compete for tokens even when always active.
  */
 function enforceBudget(
   entries: WorldBookEntry[],
   settings: WorldInfoSettings,
   selectionContentByEntryId?: ReadonlyMap<string, string>,
+  sourceTokenBudget?: number,
 ): WorldBookEntry[] {
   let result = entries;
 
@@ -627,25 +639,29 @@ function enforceBudget(
   }
 
   // Token budget cap
-  if (settings.maxTokenBudget > 0) {
+  if (settings.maxTokenBudget > 0 || sourceTokenBudget !== undefined) {
+    const hostLimit = settings.maxTokenBudget || Infinity;
     let totalTokens = 0;
+    let sourceTokens = 0;
     const kept: WorldBookEntry[] = [];
 
-    // Constants first (never evicted)
+    const protectedConstant = (entry: WorldBookEntry) => entry.constant && entry.runtimeScan?.sourceOrder === undefined;
     for (const e of result) {
-      if (e.constant) {
+      if (protectedConstant(e)) {
         const content = selectionContentFor(e, selectionContentByEntryId);
         totalTokens += content ? estimateWorldInfoEntryTokens(content) : 0;
         kept.push(e);
       }
     }
 
-    // Non-constants in priority order until budget exhausted
     for (const e of result) {
-      if (e.constant) continue;
+      if (protectedConstant(e)) continue;
       const content = selectionContentFor(e, selectionContentByEntryId);
-      const tokens = content ? estimateWorldInfoEntryTokens(content) : 0;
-      if (totalTokens + tokens > settings.maxTokenBudget) continue;
+      const ordered = e.runtimeScan?.sourceOrder !== undefined;
+      const tokens = Math.max(ordered ? 1 : 0, estimateWorldInfoEntryTokens(content));
+      if (ordered && sourceTokenBudget !== undefined && sourceTokens + tokens > sourceTokenBudget) continue;
+      if (totalTokens + tokens > hostLimit) continue;
+      if (ordered) sourceTokens += tokens;
       totalTokens += tokens;
       kept.push(e);
     }
@@ -930,7 +946,7 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
 }
 
 // Owners may scan source rows sequentially. Project that order over actual matches,
-// without another probability roll, state write, or change to group and budget competition.
+// without another probability roll or state write. Discovery breaks budget ties for these rows.
 function projectSourceOrder(
   order: Map<string, number>,
   activated: WorldBookEntry[],

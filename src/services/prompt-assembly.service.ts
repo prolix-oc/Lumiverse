@@ -2587,7 +2587,7 @@ export async function assemblePrompt(
   }
   const namedOutletIds = new Set<string>();
   for (const [id, target] of interception.placementByEntryId) {
-    if (target.type === "outlet_only" && (target.slotName || target.ownerData)) namedOutletIds.add(id);
+    if (target.ownerData || (target.type === "outlet_only" && target.slotName)) namedOutletIds.add(id);
   }
   const matchedIds = interception.notifyMatches ? new Set<string>() : undefined;
   const wiResult = profiler.measureSync(
@@ -2600,6 +2600,7 @@ export async function assemblePrompt(
       settings: worldInfoSettings,
       scanCache: activationScanCache,
       matchedIds,
+      sourceTokenBudget: interception.activationOverrides.sourceTokenBudget,
       selectionContentByEntryId: interception.selectionContentByEntryId,
       namedOutletIds,
     }),
@@ -2721,7 +2722,7 @@ export async function assemblePrompt(
       wiSources.bookNameMap,
       undefined,
       interception.selectionContentByEntryId,
-      { ...worldInfoMergeOptions, namedOutletIds },
+      { ...worldInfoMergeOptions, namedOutletIds, sourceTokenBudget: interception.activationOverrides.sourceTokenBudget },
     ),
   );
   const runtimeWorldInfoPlacements = buildRuntimeWorldInfoChatPlacements(
@@ -2732,12 +2733,16 @@ export async function assemblePrompt(
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
-  const outletOnlySlots = new Map<string, Omit<Extract<WorldInfoRuntimePlacementDTO, { type: "outlet_only" }>, "type">>();
+  const outletOnlySlots = new Set<string>();
+  const ownerRouting = new Map<string, Omit<Extract<WorldInfoRuntimePlacementDTO, { type: "outlet_only" }>, "type">>();
   for (const entry of mergedWorldInfo.activatedEntries) {
     const target = interception.placementByEntryId.get(entry.id);
     if (target?.type === "outlet_only") {
+      outletOnlySlots.add(entry.id);
       const { type: _, ...routing } = target;
-      outletOnlySlots.set(entry.id, routing);
+      ownerRouting.set(entry.id, routing);
+    } else if (target?.ownerData) {
+      ownerRouting.set(entry.id, { ownerData: target.ownerData });
     }
   }
   const outputWorldInfo = orderWorldInfoForOutput(
@@ -2754,7 +2759,7 @@ export async function assemblePrompt(
     comment: entry.comment,
     content: entry.content,
     position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
-    ...outletOnlySlots.get(entry.id),
+    ...ownerRouting.get(entry.id),
     ...(wiResult.activationOrderById?.has(entry.id) ? { activationOrder: wiResult.activationOrderById.get(entry.id) } : {}),
     depth: entry.depth,
     role: entry.role,
@@ -2793,7 +2798,7 @@ export async function assemblePrompt(
   const excludedFromCacheIds =
     runtimePlacementIds.size === 0 && outletOnlySlots.size === 0
       ? null
-      : new Set<string>([...runtimePlacementIds, ...outletOnlySlots.keys()]);
+      : new Set<string>([...runtimePlacementIds, ...outletOnlySlots]);
   const wiCache =
     excludedFromCacheIds === null && outputWorldInfo === mergedWorldInfo.activatedEntries
       ? mergedWorldInfo.cache
@@ -5288,6 +5293,7 @@ export interface WorldInfoMergeSelection {
 }
 
 export interface WorldInfoMergeOptions {
+  sourceTokenBudget?: number;
   namedOutletIds?: ReadonlySet<string>;
   hybridWeightMode?: embeddingsSvc.EmbeddingConfig["hybrid_weight_mode"];
 }
@@ -5446,6 +5452,7 @@ export function selectMergedWorldInfoEntries(
       preserveOrder: true,
       selectionContentByEntryId,
       namedOutletIds: options.namedOutletIds,
+      sourceTokenBudget: options.sourceTokenBudget,
     },
   );
   const activatedIds = new Set(finalized.activatedEntries.map((entry) => entry.id));

@@ -14,7 +14,7 @@ export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
   readonly ownerData?: Readonly<Record<string, string>>;
 }
 
-export type WorldInfoRuntimePlacementDTO =
+export type WorldInfoRuntimePlacementDTO = (
   | (WorldInfoInterceptorPlacementDTO & { readonly owned?: true })
   | WorldInfoInterceptorOutletOnlyPlacementDTO
   | {
@@ -24,7 +24,8 @@ export type WorldInfoRuntimePlacementDTO =
       readonly prepend?: boolean;
       readonly last?: true;
       readonly shared?: true;
-    };
+    }
+) & { readonly ownerData?: Readonly<Record<string, string>> };
 
 export interface WorldInfoInterceptorEntryDTO {
   readonly id: string;
@@ -86,6 +87,7 @@ export interface WorldInfoActivationSettingsDTO {
 
 export interface WorldInfoActivationOverridesDTO {
   readonly disableRecursion?: true;
+  readonly sourceTokenBudget?: number;
 }
 
 export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInterceptorCtxDTO, "purpose"> {
@@ -224,28 +226,30 @@ function normalizePlacement(
 ): WorldInfoRuntimePlacementDTO | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
+  // Routing data belongs to the selected entry even when it also has a normal insertion point.
+  const data = ownsPreset ? candidate.ownerData : undefined;
+  if (data !== undefined && (!data || typeof data !== "object" ||
+      Array.isArray(data) || Object.values(data).some(value => typeof value !== "string"))) {
+    throw new WorldInfoCandidateError("ownerData");
+  }
+  const routing = data ? { ownerData: { ...data } as Record<string, string> } : {};
   if (candidate.type === "preset_block" &&
     typeof candidate.marker === "string" && /^[a-z0-9_]{1,64}$/i.test(candidate.marker) &&
     (candidate.side === "before" || candidate.side === "after")) {
     return {
       type: "preset_block", marker: candidate.marker, side: candidate.side,
+      ...routing,
       ...(candidate.prepend === true ? { prepend: true } : {}),
       ...(candidate.last === true ? { last: true } : {}),
       ...(candidate.shared === true ? { shared: true } : {}),
     };
   }
   if (candidate.type === "outlet_only") {
-    // Keep routing metadata out of the recursive search and token budget.
-    if (!ownsPreset) return { type: "outlet_only" };
-    const { slotName, ownerData } = candidate;
-    if (ownerData !== undefined && (!ownerData || typeof ownerData !== "object" ||
-        Array.isArray(ownerData) || Object.values(ownerData).some(value => typeof value !== "string"))) {
-      throw new WorldInfoCandidateError("ownerData");
-    }
+    const slotName = ownsPreset ? candidate.slotName : undefined;
     return {
       type: "outlet_only",
       ...(typeof slotName === "string" && slotName ? { slotName } : {}),
-      ...(ownerData ? { ownerData: { ...ownerData } as Record<string, string> } : {}),
+      ...routing,
     };
   }
   if (
@@ -264,6 +268,7 @@ function normalizePlacement(
   }
   return {
     type: "chat_depth",
+    ...routing,
     role: candidate.role,
     depth: candidate.depth,
     direction: candidate.direction,
@@ -380,6 +385,7 @@ export class WorldInfoInterceptorChain {
     const candidateIds = new Set(entries.map((entry) => entry.id));
     const selectionContentByEntryId = new Map<string, string>();
     let disableRecursion = false;
+    let sourceTokenBudget: number | undefined;
     let notifyMatches: WorldInfoInterceptorChainResult["notifyMatches"];
 
     let working: WorldBookEntry[] = [...entries];
@@ -474,6 +480,11 @@ export class WorldInfoInterceptorChain {
         }
         const activationOverrides = result?.activationOverrides;
         const disablesRecursion = activationOverrides?.disableRecursion === true;
+        if (ownsPreset && activationOverrides?.sourceTokenBudget !== undefined) {
+          const limit = activationOverrides.sourceTokenBudget;
+          if (!Number.isSafeInteger(limit) || limit < 0) throw new WorldInfoCandidateError("sourceTokenBudget");
+          sourceTokenBudget = limit;
+        }
         if (
           disabledList.length === 0 &&
           enabledList.length === 0 &&
@@ -541,6 +552,7 @@ export class WorldInfoInterceptorChain {
       ...(notifyMatches ? { notifyMatches } : {}),
       activationOverrides: {
         ...(disableRecursion ? { disableRecursion: true as const } : {}),
+        ...(sourceTokenBudget !== undefined ? { sourceTokenBudget } : {}),
       },
       selectionContentByEntryId,
       placementByEntryId,
