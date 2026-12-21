@@ -181,6 +181,8 @@ For operations that depend on the final selection, the owner can attach `ownerDa
 
 A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
 
+When the preset opts into `includeNewChatPromptInHistory`, an owned `chat_depth` placement keeps its history index even if the evaluated text is empty. This lets the owner's prompt interceptor slice the history before omitting blank entries. The host filters any remaining empty messages after interception.
+
 An owner can also place an entry before or after a preset block marker with `preset_block`. The host supplies `ctx.env.extra.worldInfoEntryId` when it requests the rendered entry for the block. Use `prepend` to place the entry at the front of its side, `last` to place it after ordinary entries on that side and `shared` to reuse its rendered message across repeated markers. When a world info marker appears more than once, each occurrence receives its owner placements. The native entries and marker pins appear only once. Other extensions can use unnamed outlets or chat-depth placements.
 
 ## Owner notification after activation
