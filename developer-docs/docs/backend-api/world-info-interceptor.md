@@ -32,6 +32,7 @@ interface WorldInfoInterceptorCtx {
   purpose?: 'prompt' | 'query'
   dryRun?: boolean
   ownsPreset?: true
+  matchedTags?: string[]
   ownedPreset?: {
     id: string
     metadata: unknown
@@ -143,6 +144,7 @@ interface WorldInfoInterceptorResult {
     outputOrder?: "selection" | "insertion"
   }[]
   additionalEntries?: WorldInfoInterceptorEntry[]
+  notifyOnMatch?: { id: string, tag: string }[]
   activationOverrides?: {
     disableRecursion?: true
   }
@@ -175,6 +177,12 @@ For operations that depend on the final selection, the owner can attach `ownerDa
 A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
 
 An owner can also place an entry before or after a preset block marker with `preset_block`. The host supplies `ctx.env.extra.worldInfoEntryId` when it requests the rendered entry for the block. Use `prepend` to place the entry at the front of its side, `last` to place it after ordinary entries on that side and `shared` to reuse its rendered message across repeated markers. Other extensions can use unnamed outlets or chat-depth placements.
+
+## Owner notification after activation
+
+For an owned preset, return `notifyOnMatch` with candidate IDs and opaque string tags. The host resolves prompt-local IDs and calls the same interceptor once more if any requested entries activated. This happens after keyword, recursion and probability checks, before group and budget filtering affects the list. Use this for effects such as remembering the first successful match, including an entry that later exceeds the token budget.
+
+In the second call, `ctx.matchedTags` contains the tags for successful matches. The chat and user IDs identify the original request. The entries, messages and metadata are empty. Handle this call before scanning entries. Its return value is ignored. An exception fails the assembly. Queries, dry runs and other extensions receive no match notification.
 
 ## Scan options
 

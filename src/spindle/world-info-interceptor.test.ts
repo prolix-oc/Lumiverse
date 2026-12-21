@@ -88,6 +88,50 @@ describe("prompt-local scan options", () => {
     return activateWorldInfo({ entries: [row], messages, chatTurn: 1, wiState: {} }).activatedEntries.length > 0;
   };
 
+  test("notifies only the committing owner for real matches using prompt-local IDs", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    const row = makeEntry("dragon");
+    const extra = makeEntry("local");
+    const receipts: Array<readonly string[]> = [];
+    chain.register({ extensionId: "id", extensionIdentifier: "owner", priority: 1, handler: async ctx => {
+      if (ctx.matchedTags) {
+        receipts.push(ctx.matchedTags);
+        expect(ctx.chatId).toBe("chat");
+        expect(ctx.entries).toEqual([]);
+        expect(ctx.messages).toEqual([]);
+        return;
+      }
+      return { additionalEntries: [extra], notifyOnMatch: [
+        { id: row.id, tag: "saved" }, { id: extra.id, tag: "added" }, { id: "other", tag: "unknown" },
+      ] };
+    } });
+    const prompt = { ...context, purpose: "prompt" as const };
+    const run = () => chain.run([row], prompt, null, undefined, "owner");
+    expect((await chain.run([row], prompt)).notifyMatches).toBeUndefined();
+    for (const view of [{ ...prompt, dryRun: true }, { ...prompt, purpose: "query" as const }]) {
+      expect((await chain.run([row], view, null, undefined, "owner")).notifyMatches).toBeUndefined();
+    }
+    const first = await run();
+    const second = await run();
+    expect(first.notifyMatches).toBeFunction();
+    await second.notifyMatches!(new Set([row.id, "other"]));
+    await first.notifyMatches!(new Set([first.additionalEntries![0]!.id]));
+    await (await run()).notifyMatches!(new Set());
+    expect(receipts).toEqual([["saved"], ["added"]]);
+  });
+
+  test("propagates errors from an owner match callback", async () => {
+    const chain = new WorldInfoInterceptorChain();
+    const entry = makeEntry("one");
+    chain.register({ extensionId: "id", extensionIdentifier: "owner", priority: 1, handler: async ctx => {
+      if (ctx.matchedTags) throw new Error("Could not persist match");
+      return { notifyOnMatch: [{ id: entry.id, tag: "remember" }] };
+    } });
+    const result = await chain.run([entry], { ...context, purpose: "prompt" }, null, undefined, "owner");
+    expect(result.notifyMatches).toBeFunction();
+    await expect(result.notifyMatches!(new Set(["one"]))).rejects.toThrow(/Could not persist match/);
+  });
+
   test("only the owner can request a source sequence for resolved entries", async () => {
     const row = makeEntry("one");
     const scan = { sourceOrder: 3 };
