@@ -10,6 +10,7 @@ export type { WorldInfoInterceptorPlacementDTO } from "lumiverse-spindle-types";
 
 export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
   readonly type: "outlet_only";
+  readonly slotName?: string;
 }
 
 export type WorldInfoRuntimePlacementDTO =
@@ -195,6 +196,7 @@ function normalizeScan(scan: WorldInfoScanOptions): WorldInfoScanOptions {
 
 function normalizePlacement(
   value: unknown,
+  ownsPreset: boolean,
 ): WorldInfoRuntimePlacementDTO | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
@@ -209,7 +211,10 @@ function normalizePlacement(
     };
   }
   if (candidate.type === "outlet_only") {
-    return { type: "outlet_only" };
+    // Keep routing metadata out of the recursive search and token budget.
+    return ownsPreset && typeof candidate.slotName === "string" && candidate.slotName
+      ? { type: "outlet_only", slotName: candidate.slotName }
+      : { type: "outlet_only" };
   }
   if (
     candidate.type !== "chat_depth" ||
@@ -434,7 +439,7 @@ export class WorldInfoInterceptorChain {
             selectionContentByEntryId.set(m.id, m.selectionContent);
           }
           if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan));
-          const placement = normalizePlacement(m.placement);
+          const placement = normalizePlacement(m.placement, ownsPreset);
           if (placement && (placement.type !== "preset_block" || ownsPreset)) {
             placementByEntryId.set(m.id, ownsPreset && placement.type === "chat_depth"
               ? { ...placement, owned: true }

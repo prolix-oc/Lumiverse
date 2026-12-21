@@ -464,7 +464,7 @@ describe("world info interceptor runtime placement", () => {
             cooldown: 0,
             delay: 0,
           }],
-          mutated: [{ id: "a", placement: { type: "outlet_only" } }],
+          mutated: [{ id: "a", placement: { type: "outlet_only", slotName: "unowned" } }],
         };
       },
     });
