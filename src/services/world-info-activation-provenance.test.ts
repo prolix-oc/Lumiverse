@@ -275,6 +275,40 @@ describe("world-info admission provenance", () => {
     }
   });
 
+  test("ordered probability checks all run on each eligible pass, including the final gate", () => {
+    const card = entry({ id: "card", uid: "card", key: ["dragon"], use_probability: true, probability: 100,
+      runtimeScan: { sourceOrder: 0, probabilities: [20, 100] } });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, runtimeScan: { sourceOrder: 1 } });
+    const run = (row: WorldBookEntry, rolls: number[], retry = false) => {
+      let count = 0;
+      const result = activateWorldInfo({
+        entries: retry ? [row, seed] : [row], messages: [message("chat", 1, "dragon")], chatTurn: 1, wiState: {},
+        random: () => rolls[count++] ?? 0.9,
+      });
+      return { admitted: result.activationOrderById!.has(row.id), count };
+    };
+    for (const constant of [false, true]) {
+      const row = { ...card, constant };
+      expect(run(row, [0.8, 0.1])).toEqual({ admitted: false, count: 2 });
+      expect(run(row, [0.8, 0.1, 0.1, 0.8], true)).toEqual({ admitted: true, count: 4 });
+      const both = { ...row, probability: 40, runtimeScan: { sourceOrder: 0, probabilities: [20, 40] } };
+      expect(run(both, [0.1, 0.8])).toEqual({ admitted: false, count: 2 });
+      expect(run(both, [0.2, 0.4])).toEqual({ admitted: true, count: 2 });
+      expect(run({ ...both, use_probability: false }, [0.9, 0.9])).toEqual({ admitted: true, count: 0 });
+    }
+    const roll = spyOn(Math, "random").mockReturnValue(0.8);
+    const preview = () => activateWorldInfo({ entries: [card], messages: [message("chat", 1, "dragon")],
+      chatTurn: 1, wiState: {} }).activatedEntries.length;
+    try {
+      expect(preview()).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(preview()).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(4);
+    } finally {
+      roll.mockRestore();
+    }
+  });
+
   test("reports successful activations before applying the budget and without extra probability rolls", () => {
     const winner = entry({ id: "hit", uid: "hit", key: ["dragon"], content: "oversized".repeat(30) });
     const skipped = entry({ id: "skip", uid: "skip", key: ["dragon"], use_probability: true, probability: 10 });

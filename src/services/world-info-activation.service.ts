@@ -268,7 +268,8 @@ function computeMessageSignature(messages: readonly Message[]): string {
 }
 
 function hasSourceProbability(entry: WorldBookEntry): boolean {
-  return entry.runtimeScan?.sourceOrder !== undefined && entry.use_probability && entry.probability < 100;
+  return entry.runtimeScan?.sourceOrder !== undefined && entry.use_probability &&
+    (entry.runtimeScan.probabilities?.some(value => value < 100) ?? entry.probability < 100);
 }
 
 function computeWiActivationCacheKey(input: ActivationInput): string | null {
@@ -277,7 +278,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string | null {
   const wiState = input.wiState;
   const settings = normalizeWorldInfoSettings(input.settings);
   // An owner must roll again on generation even when a preview used the same scan.
-  if (entries.some(e => !e.disabled && hasSourceProbability(e) && e.probability > 0 &&
+  if (entries.some(e => !e.disabled && hasSourceProbability(e) &&
       (e.constant || e.key.length > 0))) return null;
   const entrySig = entries
     .map((e) => JSON.stringify({
@@ -878,11 +879,15 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
   const propagates = (entry: WorldBookEntry) => !entry.prevent_recursion && !entry.vectorized &&
     (entry.content.length > 0 || entry.runtimeScan?.sourceOrder !== undefined);
   const passesProbability = (entry: WorldBookEntry) => {
-    if (!entry.use_probability || entry.probability >= 100) return true;
-    const roll = random() * 100;
-    return entry.runtimeScan?.sourceOrder !== undefined
-      ? entry.probability > 0 && roll <= entry.probability
-      : roll < entry.probability;
+    if (!entry.use_probability) return true;
+    if (entry.runtimeScan?.sourceOrder === undefined) return entry.probability >= 100 || random() * 100 < entry.probability;
+    if (!hasSourceProbability(entry)) return true;
+    // Consume all rolls in source order even when an earlier gate failed.
+    let passed = true;
+    for (const chance of entry.runtimeScan.probabilities ?? [entry.probability]) {
+      if (random() * 100 > chance || chance <= 0) passed = false;
+    }
+    return passed;
   };
   let newContent = activated.filter(propagates);
   const admit = (entry: WorldBookEntry, pass: number) => {

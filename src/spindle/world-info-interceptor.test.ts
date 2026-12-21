@@ -183,6 +183,25 @@ describe("prompt-local scan options", () => {
     await expect(run()).rejects.toThrow(/sourceOrder/);
   });
 
+  test("only the owner may project an ordered list of probability checks", async () => {
+    const row = { ...makeEntry("one"), use_probability: false };
+    const scan = { sourceOrder: 0, probabilities: [20, 100] };
+    expect((await project(row, scan)).runtimeScan?.probabilities).toBeUndefined();
+    const chain = new WorldInfoInterceptorChain();
+    chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 10, handler: async () => ({
+      mutated: [{ id: row.id, scan }],
+    }) });
+    const run = () => chain.run([row], context, null, undefined, "owner");
+    const current = (await run()).entries[0]!;
+    scan.probabilities[0] = NaN;
+    expect(current.runtimeScan?.probabilities).toEqual([20, 100]);
+    expect(current.use_probability).toBe(true);
+    expect(row.use_probability).toBe(false);
+    await expect(run()).rejects.toThrow(/probabilities/);
+    scan.probabilities = [];
+    await expect(run()).rejects.toThrow(/probabilities/);
+  });
+
   test("requires at least one hit per secondary group across messages and keeps the base view intact", async () => {
     const base = makeEntry("dragon");
     const row = await project(base, { secondaryGroups: [["castle", "forest"], ["moon"]] });

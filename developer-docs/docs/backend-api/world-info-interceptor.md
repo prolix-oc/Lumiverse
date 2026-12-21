@@ -131,6 +131,7 @@ interface WorldInfoScanOptions {
   literalMode?: "risu"
   sourceOrder?: number
   preventRecursion?: true
+  probabilities?: number[]
 }
 
 interface WorldInfoInterceptorResult {
@@ -175,6 +176,8 @@ A mutation has no effect if an interceptor disabled the entry.
 ## Owner placements
 
 Use `scan.preventRecursion` with `sourceOrder` to keep an entry from triggering a new pass or sharing its text with later entries. This only affects the intercepted copy. A source entry cannot raise the host's recursion limit.
+
+An owner may set `scan.probabilities` alongside `sourceOrder` to replace the entry's single threshold with a nonempty list of percentages from 0 to 100. All checks must pass. For a list with a nontrivial threshold the host draws each roll in order even after a failure, then retries the full list if another entry requests a new pass. The saved entry stays unchanged.
 
 A source-ordered entry with probability enabled rolls on each eligible pass until admitted, including constants. A positive threshold accepts an equal roll. A forced activation bypasses the roll. A row with `exclude_recursion` can retry a failed probability check on its original chat match without consuming recursive text. The host recomputes random decisions between preview and generation. An empty source match can request a new source pass without retrying native rows.
 
