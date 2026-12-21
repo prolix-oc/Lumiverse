@@ -583,6 +583,7 @@ type RuntimeWorkerToHost =
       type: "world_info_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | {
       type: "frontend_process_spawn";
@@ -2274,6 +2275,7 @@ export class WorkerHost {
         this.handleRegisterMacroInterceptor(msg.priority, (msg as { handlesOwnedSources?: boolean }).handlesOwnedSources);
         break;
       case "macro_interceptor_result":
+      case "world_info_interceptor_result":
         if ("error" in msg && typeof msg.error === "string") {
           this.rejectRequest(msg.requestId, new Error(msg.error));
         } else {
@@ -2282,9 +2284,6 @@ export class WorkerHost {
         break;
       case "register_world_info_interceptor":
         this.handleRegisterWorldInfoInterceptor(msg.priority);
-        break;
-      case "world_info_interceptor_result":
-        this.resolveRequest(msg.requestId, msg.result);
         break;
       case "tool_invocation_result":
         if (msg.error) {
@@ -5212,14 +5211,17 @@ export class WorkerHost {
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: WorldInfoInterceptorCtxDTO) => {
-        if (this.worldInfoInterceptorUnregister !== unregister || !this.hasInstallationPermission("generation")) return;
+        if (this.worldInfoInterceptorUnregister !== unregister || !this.hasInstallationPermission("generation")) {
+          if (ctx.ownsPreset) throw new Error("World-info interceptor unavailable");
+          return;
+        }
         const requestId = uuidv4();
         return new Promise<WorldInfoInterceptorResultDTO | void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
-            console.warn(
-              `[Spindle] World-info interceptor from ${this.manifest.identifier} timed out after 10s; skipping`
-            );
+            const message = `World-info interceptor from ${this.manifest.identifier} timed out after 10s`;
+            if (ctx.ownsPreset) return reject(new Error(message));
+            console.warn(`[Spindle] ${message}, skipping`);
             resolve(undefined);
           }, 10_000);
 
@@ -5233,7 +5235,11 @@ export class WorkerHost {
               clearTimeout(timeout);
               reject(err);
             },
-            onRevoke: { permission: "generation", settle: finish },
+            onRevoke: { permission: "generation", settle: () => {
+              clearTimeout(timeout);
+              if (ctx.ownsPreset) reject(new Error("World-info interceptor permission revoked"));
+              else resolve(undefined);
+            } },
           });
           this.postToWorker({ type: "world_info_interceptor_request", requestId, ctx }, ctx.userId);
         });

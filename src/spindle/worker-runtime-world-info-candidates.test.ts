@@ -8,7 +8,9 @@ import { WorldInfoInterceptorChain } from './world-info-interceptor';
 for (const mode of ['worker', 'process'] as const) test(`local candidates and same-callback votes survive ${mode} transport`, async () => {
   const directory = await mkdtemp(join(tmpdir(), 'spindle-local-lore-'));
   const entry = join(directory, 'backend.mjs');
-  await Bun.write(entry, `spindle.registerWorldInfoInterceptor(ctx => ({
+  await Bun.write(entry, `spindle.registerWorldInfoInterceptor(ctx => {
+    if (ctx.ownsPreset) throw new Error('owner selection failed');
+    return ({
     additionalEntries: [{ id:'local', world_book_id:'ignored', comment:'Local', content:'raw', key:[], keysecondary:[],
       disabled:false, constant:true, extensions:{}, position:0, depth:0, role:'assistant', priority:100,
       probability:100, use_probability:false, automation_id:null, selective:false, selective_logic:0,
@@ -16,14 +18,18 @@ for (const mode of ['worker', 'process'] as const) test(`local candidates and sa
       prevent_recursion:false,exclude_recursion:false,delay_until_recursion:false,exclude_greeting:true,
       scan_depth:null,order_value:100,sticky:0,cooldown:0,delay:0 }],
     mutated:[{id:'local',content:'resolved',outputOrder:'insertion'}], captured:['local']
-  }),100);`);
+  }); },100);`);
   const registered = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<any>();
+  const failed = Promise.withResolvers<any>();
   let send!: (message: unknown) => void;
   const receive = (message: any) => {
     if (message.type === 'permissions_get_granted') send({ type: 'response', requestId: message.requestId, result: ['generation'] });
     else if (message.type === 'register_world_info_interceptor') registered.resolve();
-    else if (message.type === 'world_info_interceptor_result') reply.resolve(message.result);
+    else if (message.type === 'world_info_interceptor_result') {
+      if (message.requestId === 'owner') failed.resolve(message);
+      else reply.resolve(message.result);
+    }
     else if (message.type === 'log' && message.level === 'error') { registered.reject(new Error(message.message)); reply.reject(new Error(message.message)); }
   };
   const runtime = join(import.meta.dir, 'worker-runtime.ts');
@@ -45,6 +51,8 @@ for (const mode of ['worker', 'process'] as const) test(`local candidates and sa
     expect(result.entries).toMatchObject([{ id, content: 'resolved', role: 'assistant' }]);
     expect([...result.captureRequests.get('installation')!]).toEqual([id]);
     expect(result.insertionOrderByEntryId.get(id)).toBe('installation');
+    send({ type: 'world_info_interceptor_request', requestId: 'owner', ctx: { ownsPreset: true } });
+    expect((await failed.promise).error).toBe('owner selection failed');
   } finally {
     clearTimeout(timer); worker?.terminate();
     if (child) { child.kill(); await child.exited; }

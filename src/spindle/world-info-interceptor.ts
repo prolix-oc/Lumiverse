@@ -1,3 +1,4 @@
+import { OwnedMacroResultError } from "./macro-interceptor";
 import type { WorldBookEntry, WorldInfoScanOptions } from "../types/world-book";
 import type { BookSource } from "../services/world-info-sources.service";
 import type {
@@ -365,8 +366,8 @@ export class WorldInfoInterceptorChain {
 
     for (const handler of this.handlers) {
       if (handler.userId && handler.userId !== userId) continue;
+      const ownsPreset = !!presetOwnerIdentifier && handler.extensionIdentifier === presetOwnerIdentifier;
       try {
-        const ownsPreset = !!presetOwnerIdentifier && handler.extensionIdentifier === presetOwnerIdentifier;
         const result = await handler.handler({
           ...ctx,
           ...(ownsPreset ? { ownsPreset: true } : {}),
@@ -451,6 +452,10 @@ export class WorldInfoInterceptorChain {
           working = rebuildWorking();
         }
       } catch (err) {
+        if (ownsPreset) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new OwnedMacroResultError(presetOwnerIdentifier, `World info: ${detail}`);
+        }
         if (err instanceof WorldInfoCandidateError) throw err;
         console.error(
           `[Spindle] World-info interceptor error from ${handler.extensionId}: ${err instanceof Error ? err.message : String(err)}`
