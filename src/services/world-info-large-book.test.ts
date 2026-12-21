@@ -696,6 +696,38 @@ describe("mergeActivatedWorldInfoEntries — vector and keyword competition", ()
 });
 
 describe("prompt-local world-info selection content", () => {
+  test("source-ordered targets remain distinct until the owner renders them, even with identical selection text", () => {
+    const first = makeEntry({ content: "Base", priority: 20, runtimeScan: { sourceOrder: 0 } });
+    const second = makeEntry({ content: "{{name}}", priority: 10, runtimeScan: { sourceOrder: 1 } });
+    const native = makeEntry({ content: "Base", priority: 8 });
+    const duplicate = makeEntry({ content: "Base", priority: 2 });
+    const select = (cap: number) => mergeActivatedWorldInfoEntries(
+      [first, second, native, duplicate], [], { maxTokenBudget: cap }, undefined, undefined, undefined,
+      new Map([[second.id, "Base"]]),
+    );
+    expect(select(3).activatedEntries).toEqual([first, second, native]);
+    expect(select(3).deduplicated).toBe(1);
+    expect(select(1).activatedEntries).toEqual([first]);
+  });
+
+  test("selection preserves a gated source for a later edit without admitting the same native row", () => {
+    const row = makeEntry({ content: "{{condition}}", key: ["dragon"], vectorized: false });
+    const owned = { ...row, runtimeScan: { sourceOrder: 0 } };
+    const view = new Map([[row.id, ""]]);
+    const request = { messages: [makeMessage("dragon")], chatTurn: 1, settings: { maxTokenBudget: 1 },
+      selectionContentByEntryId: view };
+    const run = (entry: WorldBookEntry) => activateWorldInfo({ ...request, wiState: {}, entries: [entry] });
+    expect(run(row).activatedEntries).toEqual([]);
+    const result = run(owned);
+    expect(result.activatedEntries).toEqual([owned]);
+    expect(result.stats.estimatedTokens).toBe(1);
+    const merged = mergeActivatedWorldInfoEntries(result.activatedEntries, [], request.settings, undefined, undefined, undefined, view);
+    expect(merged.activatedEntries).toEqual([owned]);
+    expect(merged.estimatedTokens).toBe(1);
+    expect(merged.activatedWorldInfo[0]?.estimatedTokens).toBe(1);
+    expect(run(row).activatedEntries).toEqual([]);
+  });
+
   test("named owner outlets retain source that produces no standalone text without leaking it to native activation", () => {
     const slot = makeEntry({ content: "{{initialize}}", key: ["trigger"], vectorized: false });
     const options = { namedOutletIds: new Set([slot.id]) };

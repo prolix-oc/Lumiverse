@@ -549,11 +549,13 @@ export function finalizeActivatedWorldInfoEntries(
   const afterGroups = options.skipGroupLogic
     ? [...entries]
     : applyWorldInfoGroupLogic([...entries], options.random);
-  // A named outlet may initialize variables in its enclosing block while rendering no standalone text.
-  const insertableEntries = afterGroups.filter((entry) =>
-    options.namedOutletIds?.has(entry.id)
-      ? hasMeaningfulWorldInfoContent(entry)
-      : hasMeaningfulWorldInfoContent({ content: selectionContentFor(entry, options.selectionContentByEntryId) }));
+  const insertableEntries = afterGroups.filter((entry) => {
+    // The preset owner can still edit an empty target or resolve it inside another block.
+    if (entry.runtimeScan?.sourceOrder !== undefined) return true;
+    const content = options.namedOutletIds?.has(entry.id)
+      ? entry.content : selectionContentFor(entry, options.selectionContentByEntryId);
+    return hasMeaningfulWorldInfoContent({ content });
+  });
 
   if (!options.preserveOrder) {
     insertableEntries.sort((a, b) => {
@@ -589,8 +591,8 @@ export function finalizeActivatedWorldInfoEntries(
 // ---------------------------------------------------------------------------
 
 /** Rough token estimate: chars / 4 is a reasonable heuristic for English text. */
-export function estimateWorldInfoEntryTokens(content: string): number {
-  return Math.ceil(content.length / 4);
+export function estimateWorldInfoEntryTokens(content: string, sourceOrdered = false): number {
+  return Math.max(sourceOrdered ? 1 : 0, Math.ceil(content.length / 4));
 }
 
 function selectionContentFor(
@@ -607,7 +609,7 @@ function estimateTokens(
   let total = 0;
   for (const e of entries) {
     const content = selectionContentFor(e, selectionContentByEntryId);
-    if (content) total += estimateWorldInfoEntryTokens(content);
+    total += estimateWorldInfoEntryTokens(content, e.runtimeScan?.sourceOrder !== undefined);
   }
   return total;
 }
@@ -658,7 +660,7 @@ function enforceBudget(
       if (protectedConstant(e)) continue;
       const content = selectionContentFor(e, selectionContentByEntryId);
       const ordered = e.runtimeScan?.sourceOrder !== undefined;
-      const tokens = Math.max(ordered ? 1 : 0, estimateWorldInfoEntryTokens(content));
+      const tokens = estimateWorldInfoEntryTokens(content, ordered);
       if (ordered && sourceTokenBudget !== undefined && sourceTokens + tokens > sourceTokenBudget) continue;
       if (totalTokens + tokens > hostLimit) continue;
       if (ordered) sourceTokens += tokens;
