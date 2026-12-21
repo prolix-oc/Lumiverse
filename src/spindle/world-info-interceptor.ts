@@ -416,11 +416,12 @@ export class WorldInfoInterceptorChain {
           ...(scan ? {
             runtimeScan: scan,
             ...(scan.probabilities ? { use_probability: true } : {}),
+            ...(scan.sourceOrder !== undefined && scan.regexLiterals ? { use_regex: true } : {}),
             ...(scan.preventRecursion ? { prevent_recursion: true } : {}),
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
             match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
             ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
-            ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: true } : {}),
+            ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: scan.secondaryGroups.length > 0 } : {}),
           } : {}),
           ...(isDisabled ? { disabled: true } : {}),
           ...(wantsEnable ? { disabled: false } : {}),

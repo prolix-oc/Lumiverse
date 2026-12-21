@@ -205,7 +205,7 @@ In the second call, `ctx.matchedTags` contains the tags for successful matches. 
 
 ## Scan options
 
-Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Set `primaryKeys` to replace the primary alternatives for this pass only. An empty list rules out keyword matches. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
+Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Set `primaryKeys` to replace the primary alternatives for this pass only. An empty list rules out keyword matches. Each group in `secondaryGroups` needs at least one matching key. An empty array clears the saved secondary requirement for this request. Set `regexLiterals` to preserve flags in regular expression keys. When the preset owner also supplies `sourceOrder`, this enables regex matching for the current scan even if the stored entry lacks that flag. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
 
 Use `matchWholeWords` to override the entry's literal word boundaries for this request. A match in any `excludedGroups` query prevents keyword activation. These queries share the positive keys' scan window, word boundaries, and regex rules. With `all: true`, every literal key must occur in every scanned message or recursive entry. Regex queries always use alternatives. One malformed literal regex invalidates its group. Constants skip keyword queries.
 
