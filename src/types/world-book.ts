@@ -12,8 +12,10 @@ export type WorldBookVectorIndexStatus = "not_enabled" | "pending" | "indexed" |
 
 /** Spindle overrides for one activation pass. Stored entries keep their own settings. */
 export interface WorldInfoScanOptions {
-  /** Owner's source position for projecting discovery order without changing admission. */
+  /** Owner's source position for discovery and token selection. */
   readonly sourceOrder?: number;
+  /** Suppress propagation of this source row for this request only. */
+  readonly preventRecursion?: true;
   readonly excludeGreeting?: boolean;
   /** Array.slice start after greeting exclusion. Overrides the normal depth window. */
   readonly messageStart?: number;

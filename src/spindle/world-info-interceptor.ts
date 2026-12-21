@@ -214,6 +214,7 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
   }
   return {
     ...(sourceOrder !== undefined ? { sourceOrder } : {}),
+    ...(sourceOrder !== undefined && scan.preventRecursion === true ? { preventRecursion: true } : {}),
     excludeGreeting, messageStart, literalMode, regexLiterals, matchWholeWords,
     excludedGroups: excludedGroups?.map(({ keys, all }) => ({ keys: [...keys], all })),
     primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
@@ -404,6 +405,7 @@ export class WorldInfoInterceptorChain {
           ...e,
           ...(scan ? {
             runtimeScan: scan,
+            ...(scan.preventRecursion ? { prevent_recursion: true } : {}),
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
             match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
             ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
@@ -411,7 +413,7 @@ export class WorldInfoInterceptorChain {
           } : {}),
           ...(isDisabled ? { disabled: true } : {}),
           ...(wantsEnable ? { disabled: false } : {}),
-          ...(wantsForce ? { constant: true } : {}),
+          ...(wantsForce ? { constant: true, ...(scan?.sourceOrder !== undefined ? { use_probability: false } : {}) } : {}),
           ...(newContent !== undefined ? { content: newContent } : {}),
         };
       });
