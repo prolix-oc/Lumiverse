@@ -1,4 +1,4 @@
-import type { WorldBookEntry } from "../types/world-book";
+import type { WorldBookEntry, WorldInfoScanOptions } from "../types/world-book";
 
 interface Node {
   next: Map<number, number>;
@@ -168,12 +168,13 @@ function* runAutomaton(ac: Automaton, text: string): Generator<{ id: number; end
 export interface ScanState {
   primaryHits: Map<string, Set<number>>;    // uid -> primary key indices that matched
   secondaryHits: Map<string, Set<number>>;  // uid -> secondary key indices that matched
+  excluded: Map<string, Set<number>>;
   regexCache: Map<string, RegExp | null>;
   exactMatches: Map<string, WorldInfoExactMatch[]>;
 }
 
 export function makeScanState(): ScanState {
-  return { primaryHits: new Map(), secondaryHits: new Map(), regexCache: new Map(), exactMatches: new Map() };
+  return { primaryHits: new Map(), secondaryHits: new Map(), excluded: new Map(), regexCache: new Map(), exactMatches: new Map() };
 }
 
 /**
@@ -188,7 +189,8 @@ export class WorldInfoMatcher {
   private risuWords: Automaton;
   private regexEntries: WorldBookEntry[];
   private readonly literals = new Map<string, RegExp>();
-  private entriesByUid: Map<string, WorldBookEntry>;
+  private readonly exclusions = new Map<string, NonNullable<WorldInfoScanOptions["excludedGroups"]>>();
+  private readonly exclusionMatcher?: WorldInfoMatcher;
 
   private forceCaseSensitive: boolean;
   private forceMatchWholeWords: boolean;
@@ -201,12 +203,24 @@ export class WorldInfoMatcher {
     const partial: typeof cased = [];
     const words: typeof cased = [];
     const regexEntries: WorldBookEntry[] = [];
-    this.entriesByUid = new Map();
+    const negative: WorldBookEntry[] = [];
 
     for (const e of entries) {
-      this.entriesByUid.set(e.uid, e);
+      const excluded = e.runtimeScan?.excludedGroups;
+      if (excluded?.length) {
+        // A malformed regex invalidates only its query. Risu tests regex alternatives even for exclude_keys_all.
+        const groups = e.use_regex
+          ? excluded.filter(g => !e.runtimeScan?.regexLiterals || this.compileLiterals(g.keys)).map(g => ({ keys: g.keys }))
+          : excluded;
+        if (groups.length) {
+          this.exclusions.set(e.uid, groups);
+          negative.push({ ...e, key: groups.flatMap(g => g.keys), keysecondary: [], selective: false,
+            runtimeScan: { ...e.runtimeScan, excludedGroups: undefined } });
+        }
+      }
       if (e.use_regex) {
-        if (e.runtimeScan?.regexLiterals && !this.compileLiterals(e)) continue;
+        if (e.runtimeScan?.regexLiterals && (!this.compileLiterals(e.key) ||
+          (e.selective && !this.compileLiterals(e.keysecondary)))) continue;
         if (e.key.length || e.keysecondary.length) regexEntries.push(e);
         continue;
       }
@@ -241,6 +255,7 @@ export class WorldInfoMatcher {
     this.risuPartial = buildAutomaton(partial);
     this.risuWords = buildAutomaton(words);
     this.regexEntries = regexEntries;
+    if (negative.length) this.exclusionMatcher = new WorldInfoMatcher(negative, options);
   }
 
   /** Scan a text chunk and merge hits into `state`. If `scope` is provided,
@@ -252,6 +267,28 @@ export class WorldInfoMatcher {
     scope?: Set<string>,
     source?: WorldInfoMatchSource,
   ): void {
+    if (this.exclusionMatcher) {
+      // Exclusions use the same normalization and window without contributing positive match evidence.
+      const chunkState = makeScanState();
+      this.exclusionMatcher.scanChunk(chunk, chunkState, scope);
+      for (const [uid, groups] of this.exclusions) {
+        if (scope && !scope.has(uid)) continue;
+        const hits = chunkState.primaryHits.get(uid);
+        const previous = state.excluded.get(uid);
+        const vetoes = previous ?? new Set<number>();
+        let offset = 0;
+        for (const [index, group] of groups.entries()) {
+          if (group.all) {
+            if (!group.keys.every((_, i) => hits?.has(offset + i))) vetoes.delete(index);
+            else if (!previous) vetoes.add(index);
+          } else if (group.keys.some((_, i) => hits?.has(offset + i))) {
+            vetoes.add(index);
+          }
+          offset += group.keys.length;
+        }
+        state.excluded.set(uid, vetoes);
+      }
+    }
     if (!chunk) return;
 
     const runAC = (ac: Automaton, text: string, offsets?: FoldedText) => {
@@ -359,8 +396,8 @@ export class WorldInfoMatcher {
     }
   }
 
-  private compileLiterals(entry: WorldBookEntry): boolean {
-    for (const key of entry.selective ? [...entry.key, ...entry.keysecondary] : entry.key) {
+  private compileLiterals(keys: readonly string[]): boolean {
+    for (const key of keys) {
       if (this.literals.has(key)) continue;
       const end = key.lastIndexOf("/");
       if (!key.startsWith("/") || end <= 0) return false;
@@ -418,7 +455,7 @@ export class WorldInfoMatcher {
 
   shouldActivate(entry: WorldBookEntry, state: ScanState): boolean {
     const primary = state.primaryHits.get(entry.uid);
-    if (!primary || primary.size === 0) return false;
+    if (!primary || primary.size === 0 || state.excluded.get(entry.uid)?.size) return false;
 
     if (!entry.selective || entry.keysecondary.length === 0) return true;
 

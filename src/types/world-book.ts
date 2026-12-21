@@ -21,6 +21,9 @@ export interface WorldInfoScanOptions {
   readonly primaryKeys?: readonly string[];
   /** Replaces the secondary keys. Every group must match one or more alternatives. */
   readonly secondaryGroups?: readonly (readonly string[])[];
+  /** Any matching group vetoes a keyword match. Literal all-groups require every key in every chunk. */
+  readonly excludedGroups?: readonly { readonly keys: readonly string[]; readonly all?: boolean }[];
+  readonly matchWholeWords?: boolean;
   /** Parse /pattern/flags on regex entries instead of applying the default flags. */
   readonly regexLiterals?: boolean;
   /** Risu literal keys ignore inline comments and use ASCII spaces for word boundaries. */

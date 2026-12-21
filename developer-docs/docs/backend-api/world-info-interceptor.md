@@ -123,6 +123,8 @@ interface WorldInfoScanOptions {
   messageStart?: number
   primaryKeys?: string[]
   secondaryGroups?: string[][]
+  excludedGroups?: { keys: string[], all?: boolean }[]
+  matchWholeWords?: boolean
   regexLiterals?: boolean
   literalMode?: "risu"
   sourceOrder?: number
@@ -178,7 +180,9 @@ An owner can also place an entry before or after a preset block marker with `pre
 
 Use `excludeGreeting` to remove the greeting before applying a scan window. With `messageStart`, the window starts at the specified JavaScript slice offset. Set `primaryKeys` to replace the primary alternatives for this pass only. An empty list rules out keyword matches. Each group in `secondaryGroups` needs at least one matching key. Set `regexLiterals` to preserve flags in regular expression keys. The `"risu"` literal mode handles inline comments and space-delimited word boundaries.
 
-A preset owner can supply a nonnegative integer `sourceOrder` on each participating row. The owner snapshot includes `activationOrder` for selected matches. This projects discovery in source order, so an earlier row triggered by a later one waits until the next pass. An entry later in the same pass can see an earlier match immediately. The host uses the same order for insertion and chat-depth ties on participating entries. The host keeps its original recursion limit, admission, grouping and budget rules.
+Use `matchWholeWords` to override the entry's literal word boundaries for this request. A match in any `excludedGroups` query prevents keyword activation. These queries share the positive keys' scan window, word boundaries, and regex rules. With `all: true`, every literal key must occur in every scanned message or recursive entry. Regex queries always use alternatives. One malformed literal regex invalidates its group. Constants skip keyword queries.
+
+A preset owner can supply a nonnegative integer `sourceOrder` on each participating row. The owner snapshot includes `activationOrder` for selected matches. This projects discovery in source order, so an earlier row triggered by a later one waits until the next pass. An entry later in the same pass can see an earlier match immediately. The host uses the same order for insertion and chat-depth ties on participating entries. When a participating row uses exclusion queries, source order also determines which recursive entries are already visible to those queries. Later entries cannot revoke earlier matches. The host keeps its recursion limit, grouping and budget rules.
 
 ## Output Order
 

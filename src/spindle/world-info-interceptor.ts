@@ -184,11 +184,12 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
 
 function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldInfoScanOptions {
   if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
-  const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, regexLiterals, literalMode } = scan;
+  const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, excludedGroups, matchWholeWords, regexLiterals, literalMode } = scan;
   const sourceOrder = ownsPreset ? scan.sourceOrder : undefined;
   if (sourceOrder !== undefined && (!Number.isSafeInteger(sourceOrder) || sourceOrder < 0)) {
     throw new WorldInfoCandidateError("sourceOrder");
   }
+  if (matchWholeWords !== undefined && typeof matchWholeWords !== "boolean") throw new WorldInfoCandidateError("matchWholeWords");
   if (literalMode !== undefined && literalMode !== "risu") throw new WorldInfoCandidateError("literalMode");
   if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
   if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
@@ -200,9 +201,16 @@ function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldIn
     secondaryGroups.some(group => !Array.isArray(group) || !group.length || group.some(key => typeof key !== "string" || !key)))) {
     throw new WorldInfoCandidateError("secondaryGroups");
   }
+  if (excludedGroups !== undefined && (!Array.isArray(excludedGroups) ||
+    excludedGroups.some(group => !group || !Array.isArray(group.keys) ||
+      group.keys.some((key: unknown) => typeof key !== "string" || !key) ||
+      (group.all !== undefined && typeof group.all !== "boolean")))) {
+    throw new WorldInfoCandidateError("excludedGroups");
+  }
   return {
     ...(sourceOrder !== undefined ? { sourceOrder } : {}),
-    excludeGreeting, messageStart, literalMode, regexLiterals,
+    excludeGreeting, messageStart, literalMode, regexLiterals, matchWholeWords,
+    excludedGroups: excludedGroups?.map(({ keys, all }) => ({ keys: [...keys], all })),
     primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
   };
 }
@@ -387,6 +395,7 @@ export class WorldInfoInterceptorChain {
           ...(scan ? {
             runtimeScan: scan,
             exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
+            match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
             ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
             ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: true } : {}),
           } : {}),

@@ -150,6 +150,48 @@ describe("prompt-local scan options", () => {
     await expect(project(native, { literalMode: "other" } as unknown as WorldInfoScanOptions)).rejects.toThrow(/literalMode/);
   });
 
+  test("uses the same word and comment rules for required and excluded keys only in the requested view", async () => {
+    const base = makeEntry("dragon");
+    const keys = ["moon"];
+    const scan = { literalMode: "risu" as const, matchWholeWords: true, excludedGroups: [{ keys }] };
+    const row = await project(base, scan);
+    keys[0] = "sun";
+    expect(matches(row, "dragons")).toBe(false);
+    expect(matches(row, "dragon moon")).toBe(false);
+    expect(matches(row, "dragon moonlight")).toBe(true);
+    expect(matches(row, "dragon {{//moon}}")).toBe(true);
+    expect(matches(row, "dragon sun")).toBe(true);
+    expect(matches(await project(row, { ...scan, matchWholeWords: false }), "dragons su n")).toBe(false);
+    expect(matches(base, "dragons moon")).toBe(true);
+    expect(base.match_whole_words).toBe(false);
+    await expect(project(base, { excludedGroups: [{ keys: [""] }] })).rejects.toThrow(/excludedGroups/);
+    await expect(project(base, { excludedGroups: [{ keys, all: 1 } as any] })).rejects.toThrow(/excludedGroups/);
+    await expect(project(base, { matchWholeWords: 1 as any })).rejects.toThrow(/matchWholeWords/);
+  });
+
+  test("evaluates regex exclusions independently and keeps invalid alternatives local to one group", async () => {
+    const base = { ...makeEntry("rule"), key: ["/dragon/i"], use_regex: true };
+    const row = await project(base, { regexLiterals: true, excludedGroups: [
+      { keys: ["/light/", "/[/"] }, { keys: ["/sun/", "/moon/gi"], all: true },
+    ] });
+    expect(matches(row, "dragon MOON")).toBe(false);
+    expect(matches(row, "dragon", "moon")).toBe(false);
+    expect(matches(row, "dragon SUN light")).toBe(true);
+    expect(matches(row, "DRAGON sun")).toBe(false);
+  });
+
+  test("requires every literal in every selected chunk for an all-key exclusion", async () => {
+    const row = await project(makeEntry("dragon"), { literalMode: "risu", excludeGreeting: true,
+      excludedGroups: [{ keys: ["moon", "sun"], all: true }, { keys: ["castle"] }],
+    });
+    expect(matches(row, "castle", "dragon moon sun", "sun moon")).toBe(false);
+    expect(matches(row, "hello", "dragon moon", "sun")).toBe(true);
+    expect(matches(row, "hello", "dragon moon sun", "sun")).toBe(true);
+    expect(matches(row, "hello", "dragon", "moon sun")).toBe(true);
+    expect(matches(row, "hello", "dragon", "cas tle")).toBe(false);
+    expect(matches(row, "hello", "dragon moon sun", "")).toBe(true);
+  });
+
   test("Risu recursive literal hits keep their original offsets", async () => {
     const seed = { ...makeEntry("seed"), constant: true, prevent_recursion: false, content: "a {{//noise}} New York." };
     const target = await project(makeEntry("newyork"), { literalMode: "risu" });
