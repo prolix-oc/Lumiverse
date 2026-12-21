@@ -106,6 +106,7 @@ export interface ActivationInput {
   scanCache?: WorldInfoActivationScanCache;
   random?: () => number;
   selectionContentByEntryId?: ReadonlyMap<string, string>;
+  namedOutletIds?: ReadonlySet<string>;
 }
 
 export interface WorldInfoActivationScanCache {
@@ -194,6 +195,7 @@ export interface FinalizeWorldInfoOptions {
   budgetPriorityById?: ReadonlyMap<string, number>;
   /** Prompt-local content used only for selection and token accounting. */
   selectionContentByEntryId?: ReadonlyMap<string, string>;
+  namedOutletIds?: ReadonlySet<string>;
 }
 
 // ─── Activation cache (short-TTL for rapid dry-run optimization) ───
@@ -286,6 +288,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       scan_depth: e.scan_depth,
       exclude_greeting: e.exclude_greeting,
       scan: e.runtimeScan,
+      namedOutlet: input.namedOutletIds?.has(e.id) || undefined,
       case_sensitive: e.case_sensitive,
       match_whole_words: e.match_whole_words,
       use_regex: e.use_regex,
@@ -474,6 +477,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   const finalized = finalizeActivatedWorldInfoEntries(activated, settings, {
     random: input.random,
     selectionContentByEntryId: input.selectionContentByEntryId,
+    namedOutletIds: input.namedOutletIds,
   });
 
   const stats: ActivationStats = {
@@ -526,8 +530,11 @@ export function finalizeActivatedWorldInfoEntries(
   const afterGroups = options.skipGroupLogic
     ? [...entries]
     : applyWorldInfoGroupLogic([...entries], options.random);
+  // A named outlet may initialize variables in its enclosing block while rendering no standalone text.
   const insertableEntries = afterGroups.filter((entry) =>
-    hasMeaningfulWorldInfoContent({ content: selectionContentFor(entry, options.selectionContentByEntryId) }));
+    options.namedOutletIds?.has(entry.id)
+      ? hasMeaningfulWorldInfoContent(entry)
+      : hasMeaningfulWorldInfoContent({ content: selectionContentFor(entry, options.selectionContentByEntryId) }));
 
   if (!options.preserveOrder) {
     insertableEntries.sort((a, b) => {

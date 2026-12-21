@@ -510,6 +510,12 @@ describe("owned preset evaluation contract", () => {
         priority: 300,
         order_value: 300,
       })!;
+      const twin = createEntry(USER_ID, book.id, {
+        comment: "Twin", key: ["dragon"], content: entryA.content, position: 0,
+      })!;
+      const initializer = createEntry(USER_ID, book.id, {
+        comment: "Init", key: ["dragon"], content: "{{initialize}}", position: 0,
+      })!;
       const entryB = createEntry(USER_ID, book.id, {
         comment: "EntryB",
         key: ["phoenix"],
@@ -552,6 +558,8 @@ describe("owned preset evaluation contract", () => {
           return {
             mutated: [
               { id: entryA.id, placement: { type: "outlet_only", slotName: "first" } },
+              { id: twin.id, placement: { type: "outlet_only", slotName: "second" } },
+              { id: initializer.id, selectionContent: "", placement: { type: "outlet_only", slotName: "init" } },
               { id: entryB.id, placement: { type: "outlet_only" } },
             ],
           };
@@ -587,7 +595,6 @@ describe("owned preset evaluation contract", () => {
         skipPromptRegex: true,
       });
 
-      // Entries A, B (recursive), and PtSlot activated; Evicted dropped by budget.
       const comments = capturedEntries.map((e) => e.comment);
       expect(comments).toContain("EntryA");
       expect(comments).toContain("EntryB");
@@ -599,6 +606,8 @@ describe("owned preset evaluation contract", () => {
       expect(snapA.content).toBe("Triggers phoenix {{user}}"); // unmutated by native WI macro pass
       expect(snapA.book_source).toBe("character");
       expect(snapA.slotName).toBe("first");
+      expect(capturedEntries.find((e) => e.slotName === "second")?.content).toBe(snapA.content);
+      expect(capturedEntries.find((e) => e.slotName === "init")?.content).toBe("{{initialize}}");
       expect(snapA.outlet_name).toBe("slot-a");
 
       const snapPt = capturedEntries.find((e) => e.comment === "EntryPtSlot")!;
