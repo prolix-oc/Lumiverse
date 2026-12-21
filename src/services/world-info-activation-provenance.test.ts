@@ -176,9 +176,9 @@ describe("world-info admission provenance", () => {
     const first = owned("first", 1, false, "ABCD", 50);
     const other = owned("other", 2, true, "EFGH", 2);
     const native = entry({ id: "native", uid: "native", constant: true, content: "1" });
-    const run = (rows: WorldBookEntry[], maxTokenBudget: number, sourceTokenBudget?: number) =>
+    const run = (rows: WorldBookEntry[], maxTokenBudget: number, sourceTokenBudget?: number, maxActivatedEntries = 0) =>
       activateWorldInfo({ entries: rows, messages: [message("m", 1, "dragon")], chatTurn: 1,
-        wiState: {}, settings: { maxTokenBudget }, sourceTokenBudget,
+        wiState: {}, settings: { maxTokenBudget, maxActivatedEntries }, sourceTokenBudget,
       }).activatedEntries.map(e => e.id);
     expect(run([other, first, big], 1)).toEqual(["first"]);
     expect(run([other, first, big, native], 2)).toEqual(["native", "first"]);
@@ -188,6 +188,14 @@ describe("world-info admission provenance", () => {
     expect(run([other, first, big], 0, 1)).toEqual(["first"]);
     expect(run([other, first, big, native], 0, 0)).toEqual(["native"]);
     expect(run([native, { ...big, runtimeScan: undefined }], 1)).toEqual(["big", "native"]);
+    const high = { ...first, priority: 30 };
+    const middle = { ...other, priority: 20 };
+    const low = owned("low", 3, false, "LAST", 100, 10);
+    expect(run([low, middle, high], 0, 1, 2)).toEqual(["first"]);
+    expect(run([low, middle, high], 1, undefined, 2)).toEqual(["first"]);
+    expect(run([low, middle, high, native], 2, 1, 3)).toEqual(["native", "first"]);
+    expect(run([low, middle, high], 0, 1, 1)).toEqual(["other"]);
+    expect(run([other, first, { ...low, priority: 1 }], 0, 1, 2)).toEqual(["first"]);
   });
 
   test("consecutive previews see renamed source-ordered injection targets", () => {

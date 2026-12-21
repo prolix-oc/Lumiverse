@@ -41,6 +41,7 @@ interface WorldInfoInterceptorCtx {
     userName: string
     charName: string
     personaText: string
+    model: string
     frameVariables?: Record<string, string>
   }
   chatId: string
@@ -110,7 +111,7 @@ interface WorldInfoInterceptorMessage {
 
 `chatMetadata` is the chat-level metadata blob. Persist cross-turn state here via `spindle.chats.update`; the snapshot is read-only.
 
-Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The names and persona text come from the same resolved request as the prompt blocks, including persona add-ons. The flattened variables include defaults, saved overrides and the current request's profile or editor values. When the owner prepares a [message frame](macros.md#extension-owned-preset-evaluation), `messages` excludes hidden drafts and reflects the processed turns and `frameVariables` carries any request-local values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
+Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The names, persona text and model come from the same resolved request as the prompt blocks, including persona add-ons and the selected connection. The flattened variables include defaults, saved overrides and the current request's profile or editor values. When the owner prepares a [message frame](macros.md#extension-owned-preset-evaluation), `messages` excludes hidden drafts and reflects the processed turns and `frameVariables` carries any request-local values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
 
 `activationSettings` contains the host scan depth and recursion limit for this prompt. A null scan depth uses all available messages. A recursion limit of `0` disables recursion.
 
@@ -184,7 +185,7 @@ An owner may set `scan.probabilities` alongside `sourceOrder` to replace the ent
 
 A source-ordered entry with probability enabled rolls on each eligible pass until admitted, including constants. A positive threshold accepts an equal roll. A forced activation bypasses the roll. A row with `exclude_recursion` can retry a failed probability check on its original chat match without consuming recursive text. The host recomputes random decisions between preview and generation. An empty source match can request a new source pass without retrying native rows.
 
-Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. Native constants retain their usual exemption. Each source-ordered row keeps its identity during content deduplication. The owner can still edit an empty target after selection. Activation groups and token limits still apply.
+Setting `scan.sourceOrder` opts the row into priority-based token selection, including constant and forced rows. Discovery order breaks ties in the keyword pass. The host estimates at least one token per ordered entry, using `selectionContent` if provided. The entry count limit still reserves a slot for each constant. Source-ordered constants compete with the surviving matches in their original budget order. Native constants retain their usual exemption. Each source-ordered row keeps its identity during content deduplication. The owner can still edit an empty target after selection. Activation groups and token limits still apply.
 
 At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
 

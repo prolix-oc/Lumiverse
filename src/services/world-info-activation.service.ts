@@ -635,18 +635,23 @@ function enforceBudget(
   sourceTokenBudget?: number,
 ): WorldBookEntry[] {
   let result = entries;
+  const protectedConstant = (entry: WorldBookEntry) => entry.constant && entry.runtimeScan?.sourceOrder === undefined;
 
   // Max activated entries cap
   if (settings.maxActivatedEntries > 0 && result.length > settings.maxActivatedEntries) {
-    const constants: WorldBookEntry[] = [];
-    const nonConstants: WorldBookEntry[] = [];
-    for (const e of result) {
-      if (e.constant) constants.push(e);
-      else nonConstants.push(e);
+    // Reserve every constant's slot without promoting source constants above higher-ranked matches.
+    const constants = result.filter(entry => entry.constant);
+    let remaining = settings.maxActivatedEntries - constants.length;
+    const kept = constants.filter(protectedConstant);
+    for (const entry of result) {
+      if (protectedConstant(entry)) continue;
+      if (!entry.constant) {
+        if (remaining <= 0) continue;
+        remaining--;
+      }
+      kept.push(entry);
     }
-    // Allow all constants through, cap the remaining slots for conditional entries
-    const remaining = Math.max(0, settings.maxActivatedEntries - constants.length);
-    result = [...constants, ...nonConstants.slice(0, remaining)];
+    result = kept;
   }
 
   // Token budget cap
@@ -656,7 +661,6 @@ function enforceBudget(
     let sourceTokens = 0;
     const kept: WorldBookEntry[] = [];
 
-    const protectedConstant = (entry: WorldBookEntry) => entry.constant && entry.runtimeScan?.sourceOrder === undefined;
     for (const e of result) {
       if (protectedConstant(e)) {
         const content = selectionContentFor(e, selectionContentByEntryId);

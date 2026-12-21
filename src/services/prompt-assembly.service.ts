@@ -2561,6 +2561,7 @@ export async function assemblePrompt(
       userName: macroEnv.names.user,
       charName: macroEnv.names.char,
       personaText: macroEnv.character.persona,
+      model: macroEnv.system.model,
       promptVariables: { ...promptVariables.promptVariables },
       promptVariableDefaults: { ...promptVariables.promptVariableDefaults },
       ...(macroEnv.ownedPresetFrame ? { frameVariables: macroEnv.ownedPresetFrame.variables } : {}),

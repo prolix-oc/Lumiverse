@@ -106,6 +106,7 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
     readonly userName: string;
     readonly charName: string;
     readonly personaText: string;
+    readonly model: string;
     readonly frameVariables?: Readonly<Record<string, string>>;
   };
   readonly dryRun?: boolean;
