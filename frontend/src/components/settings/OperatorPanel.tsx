@@ -22,6 +22,7 @@ import { Toggle } from '@/components/shared/Toggle'
 import NumericInput from '@/components/shared/NumericInput'
 import { spinClass } from '@/components/shared/Spinner'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
+import ImageStorageCleanupSection from './ImageStorageCleanupSection'
 import { useStore } from '@/store'
 import {
   type DiskWarningSettings,
@@ -589,6 +590,7 @@ export default function OperatorPanel() {
       'refreshing database stats': t('operator.busyRefreshingDbStats'),
       'database maintenance': t('operator.busyDbMaintenance'),
       'database vacuum': t('operator.busyDbVacuum'),
+      'image-cleanup': t('operator.busyImageCleanup'),
       'rebuilding frontend': t('operator.busyRebuildingFrontend'),
     }
     return labels[op] ?? `${op}...`
@@ -2889,6 +2891,21 @@ export default function OperatorPanel() {
           </div>
         </div>
       </div>
+
+      {/* Image Storage Cleanup */}
+      <ImageStorageCleanupSection
+        disabled={!!effectiveBusy}
+        onBusyChange={setBusy}
+        onRequestConfirm={(config) => {
+          setConfirm({
+            ...config,
+            onConfirm: () => {
+              setConfirm(null)
+              config.onConfirm()
+            },
+          })
+        }}
+      />
 
       {/* DNS Resolution */}
       <div className={styles.section}>

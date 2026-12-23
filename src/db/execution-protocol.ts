@@ -32,6 +32,8 @@ export type DatabaseOperation =
   | { kind: "preset-mutation"; mutation: import("./preset-operations").PresetMutation }
   | { kind: "regex-delete"; userId: string; ids: string[]; context?: import("./regex-operations").RegexDeletionContext }
   | { kind: "image-references"; userId: string; ids: string[] }
+  | { kind: "image-cleanup-scan"; options: import("./image-cleanup-operations").ImageCleanupDbScanOptions }
+  | { kind: "image-cleanup-delete"; ids: string[] }
   | { kind: "global-addon-mutation"; mutation: import("./global-addon-operations").GlobalAddonMutation }
   | { kind: "persona-mutation"; mutation: import("./persona-operations").PersonaMutation }
   | { kind: "pagination"; dataSql: string; countSql: string; bindings: SQLQueryBindings[]; limit: number; offset: number }
