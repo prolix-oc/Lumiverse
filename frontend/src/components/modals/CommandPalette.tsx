@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { motion, AnimatePresence } from 'motion/react'
-import { Search, X } from 'lucide-react'
+import { Gift, Search, X } from 'lucide-react'
 import { useNavigate, useLocation } from 'react-router'
 import clsx from 'clsx'
 import { useStore } from '@/store'
@@ -12,6 +12,11 @@ import { extensionTabsToCommands, extensionCommandsToCommands, sanitizeHiddenDra
 import { useSpindleComponentOverride } from '@/lib/spindle/use-spindle-component-override'
 import styles from './CommandPalette.module.css'
 import { filterEnabledFrontendContributions, filterEnabledCommandContributions } from '@/lib/spindle/frontend-extension-availability'
+import {
+  HOLIDAY_CARD_MODAL_ID,
+  isHolidayCardSeason,
+  matchesHolidayCommandQuery,
+} from '@/lib/holidayCard'
 
 // ── Match highlight ────────────────────────────────────────────────────────────
 
@@ -119,6 +124,24 @@ function CommandPaletteNative() {
       }
       return true
     })
+
+    if (isHolidayCardSeason() && matchesHolidayCommandQuery(query)) {
+      filtered = [
+        ...filtered,
+        {
+          id: 'action-holiday-card',
+          label: 'Unwrap Holiday Card',
+          description: 'Open a seasonal thank-you card from Prolix & Lumiverse',
+          icon: Gift,
+          keywords: ['holiday', 'christmas', 'xmas', 'merry', 'prolix', 'loommas'],
+          group: 'actions',
+          scope: 'global',
+          run: () => {
+            useStore.getState().openModal(HOLIDAY_CARD_MODAL_ID)
+          },
+        },
+      ]
+    }
 
     const map = new Map<Command['group'], Command[]>()
     for (const cmd of filtered) {

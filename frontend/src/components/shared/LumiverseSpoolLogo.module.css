@@ -1,0 +1,161 @@
+.trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+  overflow: visible;
+  border-radius: inherit;
+}
+
+.trigger:active,
+.triggerPulling {
+  cursor: grabbing;
+}
+
+.trigger:focus-visible {
+  box-shadow: 0 0 0 2px rgba(242, 206, 126, 0.85), 0 0 14px rgba(242, 206, 126, 0.35);
+}
+
+/* Extend pointer hit area slightly downward so grabbing the dangling star works naturally. */
+.trigger::after {
+  content: '';
+  position: absolute;
+  inset: -4px -6px -18px -6px;
+}
+
+.spoolSvg {
+  display: block;
+  overflow: visible;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+
+.triggerPulling .spoolSvg {
+  transition: none;
+}
+
+.trigger:hover .spoolSvg {
+  transform: scale(1.04);
+}
+
+.wiggle1 .spoolSvg {
+  animation: spoolWiggleSoft 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.wiggle2 .spoolSvg {
+  animation: spoolWiggleStrong 400ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes spoolWiggleSoft {
+  0% { transform: rotate(0deg) scale(1); }
+  28% { transform: rotate(-11deg) scale(1.06); }
+  62% { transform: rotate(8deg) scale(1.04); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+@keyframes spoolWiggleStrong {
+  0% { transform: rotate(0deg) scale(1); }
+  22% { transform: rotate(-18deg) scale(1.1); }
+  52% { transform: rotate(14deg) scale(1.08); }
+  78% { transform: rotate(-7deg) scale(1.04); }
+  100% { transform: rotate(0deg) scale(1); }
+}
+
+/* Live dangling loose-thread overlay that stretches beyond the icon frame */
+.threadOverlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 35;
+}
+
+.threadStar {
+  transform-origin: 0px 0px;
+  filter: drop-shadow(0 0 4px rgba(245, 208, 120, 0.75));
+}
+
+
+.threadStarPulse {
+  animation: starTwinkle 3.4s ease-in-out infinite;
+}
+
+.threadStarReady {
+  filter: drop-shadow(0 0 7px rgba(255, 224, 145, 0.98)) drop-shadow(0 0 14px rgba(186, 135, 255, 0.65));
+}
+
+@keyframes starTwinkle {
+  0%, 100% {
+    opacity: 0.78;
+    transform: scale(0.92) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.18) rotate(12deg);
+  }
+}
+
+/* Subtle ephemeral frost/gold spark burst on tap or trigger */
+.sparkLayer {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  z-index: 36;
+}
+
+.spark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  margin-left: -3px;
+  margin-top: -3px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff8e1 0%, #f1c86f 55%, transparent 100%);
+  animation: sparkFly 580ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.sparkLavender {
+  background: radial-gradient(circle, #ffffff 0%, #c69cff 55%, transparent 100%);
+}
+
+@keyframes sparkFly {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--spark-x, 0px), var(--spark-y, -24px), 0) scale(0.15);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .threadStarPulse,
+  .wiggle1 .spoolSvg,
+  .wiggle2 .spoolSvg,
+  .spark {
+    animation: none;
+  }
+
+  .spoolSvg {
+    transition: none;
+  }
+}

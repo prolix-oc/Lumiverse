@@ -1,0 +1,984 @@
+/* ── Backdrop & atmospheric snowfall stage ─────────────────────────── */
+
+.backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: var(--app-scaled-viewport-width, calc(100vw / var(--lumiverse-ui-scale, 1)));
+  height: var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1)));
+  z-index: 10020;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding:
+    calc(20px + env(safe-area-inset-top, 0px))
+    calc(16px + env(safe-area-inset-right, 0px))
+    calc(20px + env(safe-area-inset-bottom, 0px))
+    calc(16px + env(safe-area-inset-left, 0px));
+  box-sizing: border-box;
+  overflow: hidden;
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 42%, rgba(74, 46, 108, 0.44) 0%, rgba(16, 11, 28, 0.9) 62%, rgba(8, 6, 16, 0.95) 100%);
+  backdrop-filter: blur(10px) saturate(1.15);
+  color: #f8f2e8;
+}
+
+.snowCanvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+/* Warm hearth ambient glow behind card */
+.hearthGlow {
+  position: absolute;
+  width: min(680px, 95vw);
+  height: min(460px, 70vh);
+  border-radius: 50%;
+  background: radial-gradient(
+    ellipse at center,
+    rgba(240, 186, 105, 0.16) 0%,
+    rgba(155, 106, 224, 0.14) 45%,
+    transparent 74%
+  );
+  filter: blur(36px);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.closeTopBtn {
+  position: absolute;
+  top: calc(16px + env(safe-area-inset-top, 0px));
+  right: calc(16px + env(safe-area-inset-right, 0px));
+  z-index: 5;
+  width: 40px;
+  height: 40px;
+  border-radius: 999px;
+  border: 1px solid rgba(236, 202, 134, 0.28);
+  background: rgba(24, 18, 38, 0.72);
+  color: rgba(249, 240, 224, 0.85);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease;
+}
+
+.closeTopBtn:hover,
+.closeTopBtn:focus-visible {
+  background: rgba(42, 31, 64, 0.92);
+  border-color: rgba(242, 206, 126, 0.65);
+  color: #fff8eb;
+  transform: scale(1.06);
+  outline: none;
+}
+
+.stage {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  max-width: 100%;
+}
+
+/* ── Act 1: Wax-sealed velvet linen envelope ───────────────────────── */
+
+.envelopeScene {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+  width: 100%;
+}
+
+.envelopeBtn {
+  position: relative;
+  width: min(440px, 88vw);
+  aspect-ratio: 1.5 / 1;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  perspective: 1200px;
+  outline: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.envelopeBtn:focus-visible .envelopeShell {
+  box-shadow:
+    0 28px 70px rgba(0, 0, 0, 0.65),
+    0 0 0 2px rgba(242, 206, 126, 0.85),
+    0 0 42px rgba(242, 206, 126, 0.3);
+}
+
+.envelopeShell {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  background:
+    repeating-linear-gradient(
+      135deg,
+      rgba(255, 255, 255, 0.018) 0px,
+      rgba(255, 255, 255, 0.018) 2px,
+      transparent 2px,
+      transparent 6px
+    ),
+    linear-gradient(155deg, #3a244f 0%, #271739 54%, #1c102b 100%);
+  border: 1.5px solid rgba(235, 198, 122, 0.42);
+  box-shadow:
+    0 30px 72px rgba(0, 0, 0, 0.65),
+    0 0 46px rgba(154, 108, 224, 0.22),
+    inset 0 1px 0 rgba(255, 236, 196, 0.22);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease;
+}
+
+.envelopeBtn:hover:not(:disabled) .envelopeShell {
+  transform: translateY(-4px) scale(1.012);
+  box-shadow:
+    0 36px 84px rgba(0, 0, 0, 0.72),
+    0 0 60px rgba(235, 194, 114, 0.26),
+    inset 0 1px 0 rgba(255, 240, 204, 0.3);
+}
+
+/* Inner gilded hairline frame */
+.envelopeFrame {
+  position: absolute;
+  inset: 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(236, 200, 126, 0.22);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Rising keepsake letter preview when unsealing */
+.envelopeLetterPeek {
+  position: absolute;
+  left: 7%;
+  right: 7%;
+  top: 10%;
+  bottom: 12%;
+  border-radius: 8px;
+  background: linear-gradient(160deg, #fbf4e6 0%, #efe1c8 100%);
+  border: 1.5px solid rgba(212, 168, 92, 0.72);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 16px;
+  box-sizing: border-box;
+  z-index: 2;
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
+}
+
+.envelopeOpening .envelopeLetterPeek {
+  opacity: 1;
+  transform: translateY(-44%) scale(1.01);
+}
+
+.envelopePeekKicker {
+  font-size: 10px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #8c5a32;
+  font-weight: 700;
+}
+
+.envelopePeekTitle {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 19px;
+  font-style: italic;
+  color: #3a2348;
+}
+
+/* Lower pocket triangle layers above the rising letter */
+.envelopePocket {
+  position: absolute;
+  inset: 0;
+  border-radius: 13px;
+  overflow: hidden;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.envelopePocket::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(178deg, transparent 42%, rgba(21, 12, 34, 0.45) 45%, #241436 100%);
+  clip-path: polygon(0 18%, 50% 60%, 100% 18%, 100% 100%, 0 100%);
+}
+
+.envelopePocket::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(64, 41, 88, 0.78) 0%, #221333 100%);
+  clip-path: polygon(0 100%, 50% 48%, 100% 100%);
+  border-top: 1px solid rgba(235, 198, 122, 0.16);
+}
+
+/* Horizontal woven ribbon band */
+.envelopeRibbon {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 52%;
+  height: 16px;
+  transform: translateY(-50%);
+  background: linear-gradient(
+    180deg,
+    rgba(241, 205, 130, 0.65) 0%,
+    rgba(167, 45, 67, 0.75) 14%,
+    rgba(128, 26, 46, 0.85) 50%,
+    rgba(167, 45, 67, 0.75) 86%,
+    rgba(241, 205, 130, 0.65) 100%
+  );
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  z-index: 3;
+  pointer-events: none;
+  transition: opacity 260ms ease;
+}
+
+.envelopeOpening .envelopeRibbon {
+  opacity: 0.25;
+}
+
+/* Vellum address tag tucked on the envelope */
+.envelopeTag {
+  position: absolute;
+  left: 18px;
+  bottom: 16px;
+  z-index: 4;
+  padding: 5px 10px;
+  border-radius: 6px;
+  background: rgba(251, 244, 230, 0.92);
+  border: 1px solid rgba(212, 173, 98, 0.65);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  text-align: left;
+  pointer-events: none;
+}
+
+.envelopeTagLine {
+  display: block;
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+  font-style: italic;
+  font-size: 11.5px;
+  color: #3b2449;
+  line-height: 1.25;
+}
+
+.envelopeTagMeta {
+  display: block;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8a5b32;
+  margin-top: 2px;
+}
+
+/* Top triangular flap with 3D open animation */
+.envelopeFlap {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 60%;
+  transform-origin: top center;
+  transform: rotateX(0deg);
+  transition: transform 440ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 4;
+  pointer-events: none;
+}
+
+.envelopeOpening .envelopeFlap {
+  transform: rotateX(-168deg);
+  z-index: 1;
+}
+
+.envelopeFlapSvg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  filter: drop-shadow(0 8px 12px rgba(0, 0, 0, 0.42));
+}
+
+/* Crimson & gold stamped wax seal */
+.waxSeal {
+  position: absolute;
+  left: 50%;
+  top: 52%;
+  width: 74px;
+  height: 74px;
+  transform: translate(-50%, -50%);
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease;
+  filter: drop-shadow(0 8px 16px rgba(0, 0, 0, 0.55));
+}
+
+.envelopeBtn:hover:not(:disabled) .waxSeal {
+  transform: translate(-50%, -50%) scale(1.08) rotate(-4deg);
+}
+
+.envelopeOpening .waxSeal {
+  transform: translate(-50%, -50%) scale(1.28) rotate(14deg);
+  opacity: 0;
+}
+
+.envelopePrompt {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(30, 21, 46, 0.72);
+  border: 1px solid rgba(235, 198, 122, 0.28);
+  color: rgba(249, 236, 210, 0.92);
+  font-size: 13px;
+  letter-spacing: 0.02em;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.envelopePromptStar {
+  color: #f2ca72;
+}
+
+/* ── Act 2: 3D Front/Back Flip Keepsake Card ───────────────────────── */
+
+.cardScene {
+  grid-area: 1 / 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  width: 100%;
+  max-width: 100%;
+}
+
+
+.tiltViewport {
+  perspective: 1600px;
+  width: min(740px, 92vw, calc((var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 138px) * 1.4));
+  aspect-ratio: 1.4 / 1;
+  max-width: 760px;
+  position: relative;
+}
+
+.tiltLayer {
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+  --foil-x: 50%;
+  --foil-y: 35%;
+}
+
+.tiltLayerActive {
+  transition: transform 80ms linear;
+}
+
+.flipCard {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  cursor: pointer;
+}
+
+.cardFace {
+  position: absolute;
+  inset: 0;
+  border-radius: 18px;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  overflow: clip;
+  box-sizing: border-box;
+}
+
+.faceHidden {
+  pointer-events: none;
+}
+
+/* ── Front Face: Gilded Plum Keepsake Cover ────────────────────────── */
+
+.frontFace {
+  transform: translateZ(1px);
+  background: linear-gradient(155deg, #2d1d42 0%, #1d122d 55%, #160d24 100%);
+  border: 1.5px solid rgba(239, 203, 128, 0.56);
+  box-shadow:
+    0 32px 84px rgba(0, 0, 0, 0.7),
+    0 0 56px rgba(147, 112, 219, 0.24),
+    inset 0 1px 0 rgba(255, 240, 205, 0.32);
+  display: flex;
+  flex-direction: column;
+  padding: 13px 13px 10px;
+  gap: 9px;
+}
+
+.frontFoilSheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background:
+    radial-gradient(
+      circle 360px at var(--foil-x, 50%) var(--foil-y, 35%),
+      rgba(255, 234, 178, 0.16) 0%,
+      rgba(196, 152, 255, 0.06) 38%,
+      transparent 70%
+    );
+}
+
+.artFrame {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  border-radius: 10px;
+  padding: 5px;
+  background: linear-gradient(145deg, #f8efe0 0%, #e7d4b3 55%, #f5e9d5 100%);
+  box-shadow:
+    0 8px 24px rgba(0, 0, 0, 0.48),
+    inset 0 0 0 1px rgba(154, 112, 54, 0.4);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.artImage {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 6px;
+  display: block;
+  background: #231635;
+  transform: translateZ(0);
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.cornerFiligree {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  color: rgba(242, 206, 128, 0.72);
+  pointer-events: none;
+  z-index: 5;
+}
+
+.cornerTL { top: 5px; left: 5px; }
+.cornerTR { top: 5px; right: 5px; }
+.cornerBR { bottom: 5px; right: 5px; }
+.cornerBL { bottom: 5px; left: 5px; }
+
+.frontPlaque {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 6px 0;
+  position: relative;
+  z-index: 3;
+}
+
+.frontTitleGroup {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+
+.frontHeading {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: linear-gradient(180deg, #fff5dc 0%, #e8be6c 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  margin: 0;
+  white-space: nowrap;
+}
+
+.frontSub {
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(238, 219, 186, 0.72);
+  white-space: nowrap;
+}
+
+.frontFlipCue {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: rgba(244, 211, 140, 0.88);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mobileDivider,
+.mobileGreetingSub {
+  display: none;
+}
+
+/* ── Back Face: Warm Cotton-Ivory Postcard Letter ──────────────────── */
+
+.backFace {
+  transform: rotateY(180deg) translateZ(1px);
+  background:
+    radial-gradient(ellipse 90% 80% at 18% 12%, rgba(255, 252, 245, 0.95) 0%, rgba(246, 236, 218, 0.98) 58%, rgba(234, 218, 192, 1) 100%);
+  border: 1.5px solid rgba(210, 169, 96, 0.78);
+  box-shadow:
+    0 32px 84px rgba(0, 0, 0, 0.7),
+    0 0 44px rgba(235, 194, 114, 0.18),
+    inset 0 0 0 5px rgba(246, 236, 218, 0.92),
+    inset 0 0 0 6.5px rgba(188, 145, 76, 0.38);
+  color: #2f203b;
+  display: flex;
+  flex-direction: column;
+  padding: 26px 34px 22px;
+}
+
+.backPaperSheen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background:
+    radial-gradient(
+      circle 340px at var(--foil-x, 50%) var(--foil-y, 35%),
+      rgba(255, 250, 235, 0.4) 0%,
+      transparent 68%
+    );
+}
+
+.backHeader {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(154, 112, 62, 0.24);
+  flex-shrink: 0;
+}
+
+.backEyebrow {
+  font-size: 10.5px;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: #9b3447;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+
+.backTitle {
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 24px;
+  font-weight: 700;
+  line-height: 1.15;
+  color: #2c193d;
+  margin: 0;
+}
+
+/* Whimsical Loom Post circular cancellation + mini spool stamp */
+.postmarkGroup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.postmarkCircle {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 1.5px dashed rgba(155, 52, 71, 0.55);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  transform: rotate(-11deg);
+  color: rgba(155, 52, 71, 0.78);
+  text-align: center;
+  line-height: 1.05;
+}
+
+.postmarkTop {
+  font-size: 7.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.postmarkYear {
+  font-family: Georgia, serif;
+  font-size: 11px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+
+.postageStamp {
+  width: 44px;
+  height: 52px;
+  border-radius: 4px;
+  background: linear-gradient(155deg, #392356 0%, #241439 100%);
+  border: 2px dotted rgba(246, 236, 218, 0.95);
+  box-shadow: 0 2px 8px rgba(44, 25, 61, 0.25);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 4px;
+  box-sizing: border-box;
+}
+
+.postageLabel {
+  font-size: 6.5px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: rgba(244, 212, 146, 0.9);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.letterBody {
+  position: relative;
+  z-index: 2;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 2px 8px;
+  font-family: Georgia, "Iowan Old Style", "Palatino Linotype", "Book Antiqua", serif;
+  font-size: 14.5px;
+  line-height: 1.62;
+  color: #362544;
+  cursor: text;
+}
+
+.letterBody p {
+  margin: 0 0 11px;
+}
+
+.letterBody p:last-child {
+  margin-bottom: 0;
+}
+
+.letterOpener {
+  font-style: italic;
+  color: #5b3a6c;
+}
+
+.letterClosing {
+  font-weight: 600;
+  color: #2c193d;
+}
+
+.backFooter {
+  position: relative;
+  z-index: 2;
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(154, 112, 62, 0.2);
+}
+
+.backFootnote {
+  font-size: 11px;
+  color: rgba(84, 58, 96, 0.72);
+  font-style: italic;
+}
+
+.signatureWrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.signatureSvg {
+  width: 126px;
+  height: 36px;
+  display: block;
+}
+
+.signatureCaption {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(94, 62, 112, 0.7);
+}
+
+/* ── Floating Control Pill Dock ────────────────────────────────────── */
+
+.controlsDock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 999px;
+  background: rgba(24, 17, 38, 0.82);
+  border: 1px solid rgba(236, 200, 126, 0.3);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+  backdrop-filter: blur(12px);
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.dockBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: rgba(247, 238, 222, 0.88);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-color 160ms ease, transform 140ms ease;
+  white-space: nowrap;
+}
+
+.dockBtn:hover,
+.dockBtn:focus-visible {
+  background: rgba(255, 255, 255, 0.09);
+  color: #fff9ee;
+  outline: none;
+}
+
+.dockBtn:active {
+  transform: scale(0.97);
+}
+
+.dockBtnPrimary {
+  background: linear-gradient(135deg, rgba(234, 193, 111, 0.24) 0%, rgba(154, 108, 224, 0.28) 100%);
+  border-color: rgba(240, 202, 124, 0.48);
+  color: #fff4da;
+  font-weight: 600;
+}
+
+.dockBtnPrimary:hover,
+.dockBtnPrimary:focus-visible {
+  background: linear-gradient(135deg, rgba(238, 200, 120, 0.34) 0%, rgba(164, 118, 235, 0.36) 100%);
+  border-color: rgba(245, 212, 140, 0.72);
+}
+
+.dockDivider {
+  width: 1px;
+  height: 18px;
+  background: rgba(236, 200, 126, 0.2);
+}
+
+/* ── Mobile Portrait Adaptation (< 640px) ──────────────────────────── */
+
+@media (max-width: 639px) {
+  .backdrop {
+    padding:
+      calc(14px + env(safe-area-inset-top, 0px))
+      calc(12px + env(safe-area-inset-right, 0px))
+      calc(14px + env(safe-area-inset-bottom, 0px))
+      calc(12px + env(safe-area-inset-left, 0px));
+  }
+
+  .closeTopBtn {
+    width: 38px;
+    height: 38px;
+    top: calc(10px + env(safe-area-inset-top, 0px));
+    right: calc(10px + env(safe-area-inset-right, 0px));
+  }
+
+  .tiltViewport {
+    width: min(92vw, 420px);
+    aspect-ratio: auto;
+    height: min(632px, calc(var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 114px));
+    min-height: 420px;
+  }
+
+  .frontFace {
+    padding: 12px 12px 16px;
+    gap: 0;
+    justify-content: space-between;
+  }
+
+  .artFrame {
+    flex: 0 0 auto;
+    width: 100%;
+    aspect-ratio: 3 / 2;
+  }
+
+  .mobileDivider {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin: 14px 12px 6px;
+    color: rgba(242, 206, 126, 0.78);
+  }
+
+  .mobileDividerLine {
+    flex: 1 1 0;
+    height: 1px;
+    background: linear-gradient(90deg, transparent, rgba(242, 206, 126, 0.45), transparent);
+  }
+
+  .frontPlaque {
+    flex: 1 1 auto;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 8px;
+    padding: 4px 10px 0;
+  }
+
+  .frontTitleGroup {
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .frontHeading {
+    font-size: 25px;
+  }
+
+  .frontSub {
+    font-size: 10.5px;
+    letter-spacing: 0.18em;
+  }
+
+  .mobileGreetingSub {
+    display: block;
+    margin-top: 8px;
+    font-family: Georgia, "Iowan Old Style", "Palatino Linotype", serif;
+    font-style: italic;
+    font-size: 13px;
+    color: rgba(244, 232, 214, 0.76);
+  }
+
+  .frontFlipCue {
+    margin-top: 12px;
+    padding: 5px 12px;
+    border-radius: 999px;
+    background: rgba(242, 206, 126, 0.12);
+    border: 1px solid rgba(242, 206, 126, 0.3);
+    font-size: 12px;
+  }
+
+  .backFace {
+    padding: 16px 19px 14px;
+  }
+
+  .backHeader {
+    padding-bottom: 9px;
+  }
+
+  .backTitle {
+    font-size: 18.5px;
+  }
+
+  .postmarkCircle {
+    width: 42px;
+    height: 42px;
+  }
+
+  .postageStamp {
+    width: 40px;
+    height: 46px;
+  }
+
+  .letterBody {
+    font-size: 13.5px;
+    line-height: 1.52;
+    padding: 10px 2px 4px;
+  }
+
+  .letterBody p {
+    margin-bottom: 8px;
+  }
+
+  .signatureSvg {
+    width: 104px;
+    height: 30px;
+  }
+
+  .controlsDock {
+    padding: 5px;
+    gap: 4px;
+  }
+
+  .dockBtn {
+    min-height: 38px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .dockBtnLabelOptional {
+    display: none;
+  }
+}
+
+/* Short landscape phones / compact windows */
+@media (max-height: 540px) {
+  .stage {
+    gap: 10px;
+  }
+
+  .tiltViewport {
+    height: calc(var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 96px);
+    min-height: 260px;
+    aspect-ratio: 1.45 / 1;
+    width: min(92vw, calc((var(--app-scaled-viewport-height, calc(100dvh / var(--lumiverse-ui-scale, 1))) - 96px) * 1.45));
+  }
+
+  .backFace {
+    padding: 14px 20px 12px;
+  }
+
+  .backTitle {
+    font-size: 18px;
+  }
+
+  .letterBody {
+    font-size: 13px;
+    line-height: 1.48;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .envelopeShell,
+  .envelopeFlap,
+  .envelopeLetterPeek,
+  .waxSeal,
+  .tiltLayer {
+    transition: none;
+  }
+}

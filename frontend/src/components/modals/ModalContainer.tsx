@@ -4,6 +4,7 @@ import { useStore } from '@/store'
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import { ModalShell } from '@/components/shared/ModalShell'
 import PermissionRequestModal from './PermissionRequestModal'
+import { HOLIDAY_CARD_MODAL_ID } from '@/lib/holidayCard'
 
 // Each dialog owns its loading boundary so opening one never hides an
 // already mounted settings editor or permission/confirmation dialog.
@@ -43,6 +44,7 @@ const QwenCustomVoiceModal = deferredModal(() => import('./QwenCustomVoiceModal'
 const HiddenFromHomeModal = deferredModal(() => import('./HiddenFromHomeModal'))
 const WeaverStudio = deferredModal(() => import('@/components/weaver/WeaverStudio').then(module => ({ default: module.WeaverStudio })))
 const CustomCSSModal = deferredModal(() => import('./CustomCSSModal'))
+const HolidayCardModal = deferredModal(() => import('./HolidayCardModal'))
 
 function WorldBookEditorLoading() {
   const { t } = useTranslation(['modals', 'common'])
@@ -185,6 +187,8 @@ export default function ModalContainer() {
       {activeModal === 'imageCaptioner' && <ImageCaptionModal />}
       {activeModal === 'qwenCustomVoice' && modalProps.connectionId && <QwenCustomVoiceModal />}
       {activeModal === 'weaver' && <WeaverStudio />}
+      {activeModal === HOLIDAY_CARD_MODAL_ID && <HolidayCardModal onClose={closeModal} />}
+
 
       <PermissionRequestModal />
       {(commandPaletteOpen || paletteUsed) && <CommandPalette />}
