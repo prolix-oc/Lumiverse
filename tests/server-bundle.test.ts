@@ -111,6 +111,7 @@ describe("server bundle runtime", () => {
     expect(existsSync(selected)).toBe(false);
   });
 
+  // Five sequential launches each start both the launcher and the bundled backend.
   test("loads the built-in server environment from the selected data folder on each start", async () => {
     const base = realpathSync(directory());
     const dataDir = join(base, "Selected data Δ");
@@ -145,13 +146,19 @@ describe("server bundle runtime", () => {
     for (const key of ["DATA_DIR", "PORT", "LUMIVERSE_HOST", "BUN_OPTIONS", "LUMIVERSE_SMOL", "LUMIVERSE_SPINDLE_PREBUNDLE"]) {
       delete env[key];
     }
+    const launchTimeoutMs = 10_000;
     const run = async (desktop: boolean, overrides: Record<string, string> = {}) => {
       const child = Bun.spawn([process.execPath, "--no-env-file", launcher, "--no-open",
         "--config-dir", config, "--cache-dir", cache, ...(desktop ? ["--desktop"] : [])],
       { cwd: base, env: { ...env, ...overrides }, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-      const timeout = setTimeout(() => child.kill(), 5_000);
+      let timedOut = false;
+      const timeout = setTimeout(() => {
+        timedOut = true;
+        child.kill();
+      }, launchTimeoutMs);
       try {
         const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        if (timedOut) throw new Error(`Bundled launcher did not exit within ${launchTimeoutMs} ms`);
         expect(stderr).toBe("");
         expect(exitCode).toBe(0);
         const marker = "backend-env ";
@@ -174,7 +181,7 @@ describe("server bundle runtime", () => {
     expect(await run(true, { LUMIVERSE_SPINDLE_PREBUNDLE: "false", BUN_OPTIONS: "" }))
       .toEqual({ ...baseline, prebundle: "false", smol: false });
     expect(await run(false)).toEqual(baseline);
-  });
+  }, 60_000);
 
   test("changes saved network access without extracting a runtime or touching an existing account", async () => {
     const base = realpathSync(directory());
