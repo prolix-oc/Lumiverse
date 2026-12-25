@@ -1716,6 +1716,29 @@
     "vectorNotInit": "No vector store initialized. It will be created automatically when embeddings are first used.",
     "vectorLoading": "Loading vector store status..."
   },
+  "storageStatus": {
+    "title": "Image storage",
+    "driverLabel": "Driver",
+    "statusLabel": "Status",
+    "reachable": "Reachable",
+    "unreachable": "Unreachable",
+    "localOnly": "Local only",
+    "lastCheck": "Last check",
+    "lastWrite": "Last upload",
+    "materialised": "Loaded from store",
+    "persisted": "Uploaded to store",
+    "check": "Check",
+    "checking": "Checking…",
+    "requestFailed": "Could not reach the health endpoint: {{error}}",
+    "degradedHint": "The object store did not answer the last probe. Images already cached keep working; new uploads stay on this server until it returns.",
+    "localHint": "Images live on this server's disk. Set MEDIA_STORAGE=s3 and the MEDIA_S3_* variables to keep them in an S3-compatible bucket instead.",
+    "loading": "No answer from the server yet.",
+    "driver": {
+      "local": "Local disk",
+      "s3": "S3-compatible bucket",
+      "unknown": "Unknown"
+    }
+  },
   "embeddings": {
     "title": "Embeddings",
     "loading": "Loading embedding settings...",

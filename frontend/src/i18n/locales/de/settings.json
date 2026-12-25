@@ -1713,6 +1713,29 @@
     "vectorNotInit": "Kein Vektorspeicher initialisiert. Er wird automatisch erstellt, sobald Embeddings erstmals verwendet werden.",
     "vectorLoading": "Status des Vektorspeichers wird geladen..."
   },
+  "storageStatus": {
+    "title": "Bildspeicher",
+    "driverLabel": "Treiber",
+    "statusLabel": "Status",
+    "reachable": "Erreichbar",
+    "unreachable": "Nicht erreichbar",
+    "localOnly": "Nur lokal",
+    "lastCheck": "Letzte Prüfung",
+    "lastWrite": "Letzter Upload",
+    "materialised": "Aus Speicher geladen",
+    "persisted": "In Speicher abgelegt",
+    "check": "Prüfen",
+    "checking": "Prüfe…",
+    "requestFailed": "Health-Endpunkt nicht erreichbar: {{error}}",
+    "degradedHint": "Der Objektspeicher hat die letzte Prüfung nicht beantwortet. Bereits zwischengespeicherte Bilder funktionieren weiter; neue Uploads bleiben auf diesem Server, bis er wieder antwortet.",
+    "localHint": "Bilder liegen auf der Festplatte dieses Servers. Mit MEDIA_STORAGE=s3 und den MEDIA_S3_*-Variablen lassen sie sich stattdessen in einem S3-kompatiblen Bucket ablegen.",
+    "loading": "Noch keine Antwort vom Server.",
+    "driver": {
+      "local": "Lokale Festplatte",
+      "s3": "S3-kompatibler Bucket",
+      "unknown": "Unbekannt"
+    }
+  },
   "embeddings": {
     "title": "Embeddings",
     "loading": "Embedding-Einstellungen werden geladen...",
