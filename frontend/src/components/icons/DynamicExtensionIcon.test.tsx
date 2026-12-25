@@ -39,10 +39,11 @@ const REGISTERED_EXTENSION_ICONS = [
 
 let createRoot: typeof CreateRoot
 let DynamicExtensionIcon: typeof import('./DynamicExtensionIcon').DynamicExtensionIcon
+let createDynamicExtensionIcon: typeof import('./DynamicExtensionIcon').createDynamicExtensionIcon
 
 beforeAll(async () => {
   ;({ createRoot } = await import('react-dom/client'))
-  ;({ DynamicExtensionIcon } = await import('./DynamicExtensionIcon'))
+  ;({ DynamicExtensionIcon, createDynamicExtensionIcon } = await import('./DynamicExtensionIcon'))
 })
 
 afterEach(() => document.body.replaceChildren())
@@ -115,6 +116,48 @@ describe('DynamicExtensionIcon', () => {
     document.querySelector = lookup.querySelector
     document.querySelectorAll = lookup.querySelectorAll
     document.getElementById = lookup.getElementById
+    await act(async () => root.unmount())
+  })
+})
+
+describe('createDynamicExtensionIcon', () => {
+  const svg = (label: string) => `<svg viewBox="0 0 24 24"><path d="M4 12h16" data-label="${label}" /></svg>`
+
+  test('gives the same component for the same icon and another for a different one', () => {
+    const icon = createDynamicExtensionIcon({ iconSvg: svg('a') })
+    expect(createDynamicExtensionIcon({ iconSvg: svg('a') })).toBe(icon)
+    expect(createDynamicExtensionIcon({ iconSvg: svg('b') })).not.toBe(icon)
+    expect(createDynamicExtensionIcon({ iconSvg: svg('a'), iconUrl: 'https://cdn.lumiverse.test/a.png' })).not.toBe(icon)
+    // The same text as an SVG and as a URL is not the same icon.
+    expect(createDynamicExtensionIcon({ iconSvg: 'x' })).not.toBe(createDynamicExtensionIcon({ iconUrl: 'x' }))
+    expect(createDynamicExtensionIcon({})).toBe(createDynamicExtensionIcon({ iconSvg: null, iconUrl: null }))
+  })
+
+  test('forgets icons no longer in use, and keeps one that is', () => {
+    const used = createDynamicExtensionIcon({ iconSvg: svg('used') })
+    const unused = createDynamicExtensionIcon({ iconSvg: svg('unused') })
+    for (let i = 0; i < 500; i += 1) {
+      createDynamicExtensionIcon({ iconSvg: svg(`animated-${i}`) })
+      expect(createDynamicExtensionIcon({ iconSvg: svg('used') })).toBe(used)
+    }
+    expect(createDynamicExtensionIcon({ iconSvg: svg('unused') })).not.toBe(unused)
+  })
+
+  test('keeps the icon node when its owner renders again', async () => {
+    const host = document.createElement('div')
+    document.body.append(host)
+    const root: Root = createRoot(host)
+    const render = async (label: string) => {
+      const Icon = createDynamicExtensionIcon({ iconSvg: svg(label) })
+      await act(async () => root.render(<button type="button"><Icon size={20} strokeWidth={1.5} /></button>))
+      return host.querySelector('svg')
+    }
+    const first = await render('a')
+    expect(first).not.toBeNull()
+    expect(await render('a')).toBe(first)
+    const changed = await render('b')
+    expect(changed).not.toBe(first)
+    expect(changed?.innerHTML).toContain('data-label="b"')
     await act(async () => root.unmount())
   })
 })
