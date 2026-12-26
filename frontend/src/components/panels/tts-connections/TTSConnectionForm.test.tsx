@@ -198,7 +198,7 @@ test('the ElevenLabs library uses draft credentials and saves its selected voice
   await render(<Form providers={[eleven]} profile={ttsProfile({ provider: 'elevenlabs', api_url: 'https://proxy.example', voice: '', metadata: {} })} onSave={(input) => saved.push(input)} onCancel={() => {}} />)
   const key = container.querySelector<HTMLInputElement>('input[type="password"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'draft-key')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'draft-key')
     key.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   const open = [...container.querySelectorAll('button')].find((button) => button.textContent === 'shared:voicePicker.voiceLibrary')!
@@ -315,7 +315,7 @@ test('Fish settings save edited directions, toggles, and numeric inputs', async 
     direction.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(volume, '2.5')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(volume, '2.5')
     volume.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   const loudness = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((field) => field.closest('label')?.textContent?.includes('Normalize loudness'))!
@@ -331,7 +331,7 @@ test('Fish dictionary references require both fields and settings can reset', as
   expect(container.textContent).toContain('ttsConnectionForm.fishDictionaryIncomplete')
   const version = container.querySelector<HTMLInputElement>('input[aria-label="Dictionary version"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(version, 'published-2')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(version, 'published-2')
     version.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   expect(saveButton().disabled).toBe(false)
@@ -340,6 +340,30 @@ test('Fish dictionary references require both fields and settings can reset', as
   })
   await act(async () => saveButton().click())
   expect(saved[0].default_parameters).toEqual({ unrelated: true })
+})
+
+test('a new Google connection marks the built-in voices as a stand-in until its own are fetched', async () => {
+  previewVoicesImpl = async () => ({ voices: [{ id: 'voice_harbor3', name: 'Harbor', gender: 'male' }] } as any)
+  const kore = { id: 'Kore', name: 'Kore' }
+  await render(
+    <Form
+      providers={[{ ...providers[1], id: 'google_tts', capabilities: { ...providers[1].capabilities, voiceListStyle: 'dynamic', staticVoices: [kore] } }]}
+      onSave={() => {}}
+      onCancel={() => {}}
+    />
+  )
+  const combobox = () => [...modelComboboxProps].reverse().find((props) => props.refreshKey?.endsWith(':voices'))!
+  expect(combobox().models).toEqual(['Kore'])
+  expect(combobox().showingFallback).toBe(false) // no key yet, so nothing to ask Google
+  const key = container.querySelector<HTMLInputElement>('input[type="password"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'studio-key')
+    key.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  expect(combobox().showingFallback).toBe(true)
+  await act(async () => { await combobox().onRefresh() })
+  expect(combobox().models).toEqual(['voice_harbor3'])
+  expect(combobox().showingFallback).toBe(false)
 })
 
 test.each(['google_tts', 'google_vertex_tts'])('shows gender and tone for %s voices and saves the API voice ID', async (providerId) => {

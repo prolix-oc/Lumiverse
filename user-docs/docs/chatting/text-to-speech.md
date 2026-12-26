@@ -75,7 +75,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 
 - **API key:** Required — plain API key, same as the Gemini text connection.
 - **Default URL:** `https://generativelanguage.googleapis.com`.
-- **Voices:** 30 mapped prebuilt voices (e.g. Kore, Charon, Puck, Zephyr, Fenrir, Leda), each with gender labels.
+- **Voices:** The custom voices in your key's Google project, made with Voice design or Voice replication, are fetched live and listed first. The 30 mapped prebuilt voices (e.g. Kore, Charon, Puck, Zephyr, Fenrir, Leda) follow, each with gender labels.
 - **Models:** Fetched live and filtered to TTS/speech models, with a static fallback including Gemini 3.8 Flash, Gemini 3.8 Flash Lite, Gemini 3.1 Flash Preview, and Gemini 2.5 Pro Preview TTS when the API is unreachable.
 - **Speech style:** Gemini 3.8 models default to casual, relaxed conversation with natural pacing and understated expression. Edit **Speech style** to adjust delivery, or clear it to use the voice's usual delivery. The guidance is sent in `speech_metadata.style`, separately from the transcript and inline vocal cues. Earlier models do not receive this metadata.
 - **Parameters:** `speech_style` (Gemini 3.8 delivery guidance), `language_code` (optional BCP-47 code), and `temperature` (voice variation).
@@ -88,6 +88,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 - **Region:** Choose your Google Cloud region (e.g. `us-central1` or `global`), matching the Vertex text connection profile.
 - **Voices:** Same 30 mapped prebuilt voices as AI Studio TTS.
 - **Models:** Same live-filtered TTS list with static fallback.
+- **Custom voices:** The ones in your Google Cloud project are fetched live and listed first, as with AI Studio TTS.
 - **Parameters:** Same as AI Studio TTS.
 - **Output format:** WAV.
 - **Streaming:** Supported.

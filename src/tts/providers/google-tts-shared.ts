@@ -53,6 +53,38 @@ export const GOOGLE_TTS_VOICES = [
   { id: "Zubenelgenubi", name: "Zubenelgenubi", language: "en-US", gender: "masculine", description: "Casual, conversational delivery." },
 ] satisfies TtsVoice[];
 
+/** First sentence of the text a voice was designed from, which can run to a paragraph. */
+function designSummary(input: unknown): string | undefined {
+  const text = typeof input === "string" ? input.replace(/\s+/g, " ").trim() : "";
+  return /^.+?(?:[.!?](?=\s)|[。！？])/.exec(text)?.[0] ?? (text || undefined);
+}
+
+/**
+ * Voices the project made with Voice design or Voice replication. The URL asks
+ * for those types alone, since the full catalog holds hundreds of prebuilt
+ * voices. A project stores 200 custom voices at most, so one page of 1000 holds
+ * them all. AI Studio answers in snake_case and Vertex in camelCase.
+ */
+export async function fetchCustomGeminiVoices(url: string, headers: Record<string, string>): Promise<TtsVoice[]> {
+  const res = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw new Error(`Voice listing failed with status ${res.status}`);
+  const data = await res.json();
+  const voices: TtsVoice[] = [];
+  for (const voice of Array.isArray(data?.voices) ? data.voices : []) {
+    if (typeof voice?.id !== "string" || !voice.id || /prebuilt/i.test(voice.type || "")) continue;
+    voices.push({
+      id: voice.id,
+      name: voice.display_name || voice.displayName || voice.id,
+      language: voice.language_code || voice.languageCode || undefined,
+      gender: voice.gender || undefined,
+      // Google can leave out the gender and description of a designed voice. The
+      // text it was designed from then tells it apart.
+      description: voice.description || designSummary(voice.prompted?.input),
+    });
+  }
+  return voices;
+}
+
 export const DEFAULT_GEMINI_TTS_SPEECH_STYLE =
   "casual, relaxed conversation, natural pacing, understated expression";
 
@@ -90,12 +122,15 @@ export const GOOGLE_TTS_PARAMETERS = {
   },
 };
 
+/** IDs of voices made with Voice design or Voice replication, and stateless replication keys. */
+const CUSTOM_VOICE_ID_RE = /^voice(?:key)?_/;
+
 /** Single-speaker generateContent body requesting AUDIO output. */
 export function buildGeminiTtsBody(request: TtsRequest): Record<string, any> {
   const speechConfig: Record<string, any> = {
-    voice_config: {
-      prebuilt_voice_config: { voice_name: request.voice },
-    },
+    voice_config: CUSTOM_VOICE_ID_RE.test(request.voice)
+      ? { voice: request.voice }
+      : { prebuilt_voice_config: { voice_name: request.voice } },
   };
   if (typeof request.parameters.language_code === "string" && request.parameters.language_code.trim()) {
     speechConfig.language_code = request.parameters.language_code.trim();

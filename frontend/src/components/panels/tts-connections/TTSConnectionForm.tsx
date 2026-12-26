@@ -449,6 +449,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
           loading={voicesLoading}
           onRefresh={capabilities?.voiceListStyle === 'dynamic' ? fetchVoices : undefined}
           autoRefreshOnFocus={capabilities?.voiceListStyle === 'dynamic'}
+          showingFallback={isGoogle && voices.length === 0 && !!(profile?.id || apiKey.trim())}
           refreshKey={`${provider}:${profile?.id || ''}:${model}:voices`}
           disabled={isOpenVox && !model.trim()}
           appearance="standard"
