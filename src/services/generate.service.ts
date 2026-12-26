@@ -528,6 +528,8 @@ interface SpindleContext {
   cancelGeneration?: boolean;
   activatedWorldInfo?: ActivatedWorldInfoEntry[];
   __spindleWorldInfoCaptures?: Record<string, ActivatedWorldInfoEntry[]>;
+  /** The name interceptors know `dryRun` by, in their context and in `match`. */
+  isDryRun?: boolean;
   presetId?: string | null;
   __spindlePresetMetadata?: Record<string, unknown>;
   [key: string]: unknown;
@@ -1237,6 +1239,7 @@ async function runPromptPipeline(opts: {
   if (spindleWorldInfoCaptures) {
     spindleContext.__spindleWorldInfoCaptures = spindleWorldInfoCaptures;
   }
+  spindleContext.isDryRun = opts.isDryRun === true;
   // Pin the preset assembly resolved for this generation. The full metadata
   // stays internal; worker hosts expose only each extension's own namespace.
   spindleContext.presetId = resolvedPreset?.id ?? null;
