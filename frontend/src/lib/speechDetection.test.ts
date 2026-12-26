@@ -191,6 +191,11 @@ describe('Fish Audio directions and parsing', () => {
     expect(sanitizeForTts(text, { fishModel: 's2.1-pro' })).toBe('Before keep these words Bonjour after.')
   })
 
+  test.each(['s3-pro', 's3-pro-free'])('preserves delivery spans for %s and unwraps the language tags only Drama documents', (fishModel) => {
+    expect(sanitizeForTts('Before <whisper>keep [softly] these</whisper> <french>Bonjour</french> after.', { fishModel }))
+      .toBe('Before <whisper>keep [softly] these</whisper> Bonjour after.')
+  })
+
   test('metadata inside and around Drama spans is still removed', () => {
     expect(sanitizeForTts('<tracker><whisper>Hidden</whisper></tracker> <whisper>Visible <thinking>Secret</thinking> words.</whisper>', drama))
       .toBe('<whisper>Visible words.</whisper>')

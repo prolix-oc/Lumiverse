@@ -179,10 +179,26 @@ describe('message TTS button with default connection', () => {
     })).toEqual([{ text: 'Before after the cue.', voice: { connectionId: 'default', voice: '' } }])
   })
 
-  test.each(['s2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3-preview'])('Fish %s keeps directions with dialogue', (model) => {
+  test.each(['s3-pro', 's3-pro-free', 's2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3-preview'])('Fish %s keeps directions with dialogue', (model) => {
     useStore.setState({ ttsProfiles: [{ ...defaultProfile, provider: 'fish_audio', model }] })
     expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false, messageContent: '[quiet, hesitant] "Hello there."' }))
       .toEqual([{ text: '[quiet, hesitant] Hello there.', voice: { connectionId: 'default', voice: '' } }])
+  })
+
+  test('S3 Pro speech keeps its delivery tags beside an S2 narrator, which gets plain words', () => {
+    useStore.setState({
+      ttsProfiles: [
+        { ...defaultProfile, provider: 'fish_audio', model: 's3-pro' },
+        { ...defaultProfile, id: 'narrator', is_default: false, provider: 'fish_audio', model: 's2.1-pro' },
+      ],
+      activeChatMetadata: { voiceOverrides: { narrator: { connectionId: 'narrator', voice: 'plain' } } },
+    })
+    expect(planMessagePlayback({ messageName: 'Alice', messageIsUser: false,
+      messageContent: '<emphasis>Narration</emphasis> here. "Hello <whisper>there</whisper>."',
+    })).toEqual([
+      { text: 'Narration here.', voice: { connectionId: 'narrator', voice: 'plain', parameters: undefined } },
+      { text: 'Hello <whisper>there</whisper>.', voice: { connectionId: 'default', voice: '' } },
+    ])
   })
 
   test('mixed Drama/plain voices retain spoken words and keep directives on the right voice', () => {

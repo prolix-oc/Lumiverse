@@ -115,7 +115,9 @@ const HTML_ENTITY_RE = /&(?:nbsp|amp|lt|gt|quot|apos|#39|ldquo|rdquo|lsquo|rsquo
 
 const MAX_SWEEP_ITERATIONS = 10
 
-const FISH_DELIVERY_TAGS = 'whisper|emphasis|soft|fast|slow|stress|forceful|french|spanish|german|japanese|chinese|korean|italian'
+const FISH_LANGUAGE_TAGS = 'french|spanish|german|japanese|chinese|korean|italian'
+const FISH_DELIVERY_TAGS = `whisper|emphasis|soft|fast|slow|stress|forceful|${FISH_LANGUAGE_TAGS}`
+const FISH_LANGUAGE_MARKER_RE = new RegExp(`<\\/?(?:${FISH_LANGUAGE_TAGS})\\s*>`, 'gi')
 const FISH_TAG_MARKER_RE = new RegExp(`<\\/?(${FISH_DELIVERY_TAGS})\\s*>`, 'gi')
 const FISH_CONTROL_RE = new RegExp(`<\\/?(?:${FISH_DELIVERY_TAGS})\\s*>|<\\|(?:speaker:\\d+|phoneme_start|phoneme_end)\\|>|\\[[^\\]\\r\\n]+\\]`, 'gi')
 const FISH_SPECIAL_MARKER_RE = /<\|(?:speaker:\d+|phoneme_start|phoneme_end)\|>/g
@@ -139,8 +141,15 @@ export interface TtsTextOptions {
   stripFishDirections?: boolean
 }
 
+const FISH_S3_MODELS = ['s3-pro', 's3-pro-free']
+
 function usesFishDirections(model?: string): boolean {
-  return ['s2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3-preview'].includes(model || '')
+  return [...FISH_S3_MODELS, 's2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3-preview'].includes(model || '')
+}
+
+/** S3 Pro and Drama act on paired delivery tags such as `<whisper>`. */
+export function usesFishDeliveryTags(model?: string): boolean {
+  return model === 'drama-3-preview' || FISH_S3_MODELS.includes(model || '')
 }
 
 /** Hide only marker syntax; their contents still pass through metadata cleanup. */
@@ -398,9 +407,11 @@ export function sanitizeForTts(text: string, options: TtsTextOptions = {}): stri
   ))
 
   // An explicitly configured prose tag takes precedence over provider markup.
-  // The remaining Fish delivery tags survive only for Drama.
+  // The remaining Fish delivery tags survive for S3 Pro and Drama, and the
+  // experimental language tags for Drama alone.
+  if (options.fishModel !== 'drama-3-preview') out = out.replace(FISH_LANGUAGE_MARKER_RE, ' ')
   const fishMarkers = protectMarkers(out, FISH_TAG_MARKER_RE)
-  out = options.fishModel === 'drama-3-preview'
+  out = usesFishDeliveryTags(options.fishModel)
     ? fishMarkers.text
     : out.replace(FISH_TAG_MARKER_RE, ' ')
 
