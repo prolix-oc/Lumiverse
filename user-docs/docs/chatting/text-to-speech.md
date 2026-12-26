@@ -85,7 +85,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 ### Google Vertex TTS
 
 - **Credentials:** Required — upload your Google Cloud service account key JSON file (or paste it), same as the Vertex text connection.
-- **Region:** Choose your Google Cloud region (e.g. `us-central1` or `global`), matching the Vertex text connection profile.
+- **Region:** New connections start on `global`, where Google serves Gemini 3.8 TTS. Pick a specific Google Cloud region (e.g. `us-central1`) only if the TTS model you use is available there.
 - **Voices:** Same 30 mapped prebuilt voices as AI Studio TTS.
 - **Models:** Same live-filtered TTS list with static fallback.
 - **Parameters:** Same as AI Studio TTS.
