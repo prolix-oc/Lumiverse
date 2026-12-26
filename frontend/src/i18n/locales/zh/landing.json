@@ -80,7 +80,8 @@
   "deleteLabelChat": "与 {{name}} 的聊天",
   "deleteAllChats": "删除所有聊天",
   "deleteAllChatsTitle": "删除所有聊天",
-  "deleteAllChatsConfirm": "这将永久删除与 {{name}} 的全部 {{count}} 个聊天。此操作无法撤销。",
+  "deleteAllChatsConfirm_one": "这将永久删除与 {{name}} 的全部 {{count}} 个聊天。此操作无法撤销。",
+  "deleteAllChatsConfirm_other": "这将永久删除与 {{name}} 的全部 {{count}} 个聊天。此操作无法撤销。",
   "removeFromRecent": "从最近聊天中移除",
   "untitled": "未命名",
   "logOut": {

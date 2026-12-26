@@ -80,7 +80,8 @@
   "deleteLabelChat": "chat avec {{name}}",
   "deleteAllChats": "Supprimer toutes les discussions",
   "deleteAllChatsTitle": "Supprimer toutes les discussions",
-  "deleteAllChatsConfirm": "Cela supprimera définitivement les {{count}} discussions avec {{name}}. Cette action est irréversible.",
+  "deleteAllChatsConfirm_one": "Cela supprimera définitivement la {{count}} discussion avec {{name}}. Cette action est irréversible.",
+  "deleteAllChatsConfirm_other": "Cela supprimera définitivement les {{count}} discussions avec {{name}}. Cette action est irréversible.",
   "removeFromRecent": "Retirer des discussions récentes",
   "untitled": "Sans titre",
   "logOut": {

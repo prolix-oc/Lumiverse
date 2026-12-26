@@ -80,7 +80,8 @@
   "deleteLabelChat": "{{name}} とチャット",
   "deleteAllChats": "すべてのチャットを削除",
   "deleteAllChatsTitle": "すべてのチャットを削除",
-  "deleteAllChatsConfirm": "{{name}} との {{count}} 件のチャットをすべて完全に削除します。この操作は元に戻せません。",
+  "deleteAllChatsConfirm_one": "{{name}} との {{count}} 件のチャットをすべて完全に削除します。この操作は元に戻せません。",
+  "deleteAllChatsConfirm_other": "{{name}} との {{count}} 件のチャットをすべて完全に削除します。この操作は元に戻せません。",
   "removeFromRecent": "最近のチャットから削除",
   "untitled": "無題",
   "logOut": {

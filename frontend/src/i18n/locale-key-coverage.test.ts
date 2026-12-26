@@ -122,6 +122,19 @@ describe('i18n locale key coverage', () => {
     expect(enFiles).toContain('common.json')
   })
 
+  test('every count key uses the _one/_other forms i18next resolves', () => {
+    for (const lng of localeDirs()) {
+      for (const file of enFiles) {
+        const keys = leafKeyPaths(loadJson(join(LOCALES_ROOT, lng, file)))
+        expect(keys.filter((key) => key.endsWith('_plural')), `${lng}/${file} legacy _plural keys`).toEqual([])
+        const otherRoots = new Set(keys.filter((key) => key.endsWith('_other')).map((key) => key.slice(0, -'_other'.length)))
+        for (const key of keys.filter((key) => key.endsWith('_one'))) {
+          expect(otherRoots.has(key.slice(0, -'_one'.length)), `${lng}/${file} ${key} has no _other sibling`).toBe(true)
+        }
+      }
+    }
+  })
+
   test('de has every en namespace file with identical leaf keys (full German coverage)', () => {
     const deDir = join(LOCALES_ROOT, 'de')
     for (const file of enFiles) {
