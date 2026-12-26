@@ -60,6 +60,26 @@ describe('preset selection coordinator', () => {
     expect(flushed).toEqual(['fallback'])
   })
 
+  test('does not ask to save an id that came from the saved settings, but saves its fallback', async () => {
+    let activePresetId: string | null = 'preset-a'
+    const applied: Array<[string | null, boolean]> = []
+    const coordinator = createPresetSelectionCoordinator({
+      getActivePresetId: () => activePresetId,
+      setActivePresetId: (presetId, persist) => {
+        activePresetId = presetId
+        applied.push([presetId, persist])
+      },
+      flushPreset: async () => {},
+      resolvePresetId: async (id) => ({ presetId: id === 'malformed' ? 'fallback' : id }),
+    })
+
+    await coordinator.transition('preset-b')
+    await coordinator.transition('preset-c', { fromSavedSettings: true })
+    await coordinator.transition('malformed', { fromSavedSettings: true })
+
+    expect(applied).toEqual([['preset-b', true], ['preset-c', false], ['fallback', true]])
+  })
+
   test('flushes the departing preset before exposing the next one', async () => {
     let activePresetId: string | null = 'preset-a'
     const flushed: string[] = []

@@ -1455,7 +1455,7 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
       portraitDockBefore: portraitDockTraceSummary(get().portraitDockSettings),
     })
     try {
-      selection = beginActiveLoomPresetSelection({ signal: selectionAbort.signal })
+      selection = beginActiveLoomPresetSelection({ signal: selectionAbort.signal, fromSavedSettings: true })
       const rows = await settingsApi.getAll()
       traceSettings('loadSettings:rows', {
         loadGeneration,
