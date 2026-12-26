@@ -247,6 +247,8 @@ const LEGACY_SETTINGS_KEY_RENAMES: Readonly<Record<string, string>> = Object.fre
 })
 const LEGACY_ENTER_TO_SEND_SETTING_KEY = 'chatSheldEnterToSend'
 let lastCommittedSettingsKeys = new Set<string>()
+// Keys whose own SETTINGS_UPDATED arrived while their save was still in flight.
+let echoedInFlightSettingsKeys = new Set<string>()
 type SettingsTraceData = Record<string, unknown>
 
 function portraitDockTraceSummary(value: unknown): Record<string, unknown> | undefined {
@@ -327,6 +329,7 @@ const settingsLoadGeneration = createSettingsLoadGenerationGuard()
 function persistBatch(batch: Record<string, any>): Promise<void> {
   const generation = persistenceGeneration
   flushInFlight = true
+  echoedInFlightSettingsKeys = new Set()
   traceSettings('persistBatch:start', {
     generation,
     keys: Object.keys(batch),
@@ -334,7 +337,12 @@ function persistBatch(batch: Record<string, any>): Promise<void> {
   })
   const request = settingsApi.putMany(batch).then(() => {
     if (generation === persistenceGeneration) {
-      lastCommittedSettingsKeys = new Set(Object.keys(batch))
+      // The server emits SETTINGS_UPDATED before it answers the PUT, so the echo
+      // has usually been here already. Expecting it again would drop the next
+      // change from another client instead.
+      lastCommittedSettingsKeys = new Set(
+        Object.keys(batch).filter((key) => !echoedInFlightSettingsKeys.has(key)),
+      )
       clearPendingSettings(batch)
       if (Object.prototype.hasOwnProperty.call(batch, 'imageGeneration')) {
         clearPendingImageGenerationPatch()
@@ -666,6 +674,11 @@ export function shouldReloadSettingsAfterUpdate(payload: unknown): boolean {
   if (keys.length > 0 && keys.every((key) => key === 'activeChatId')) return false
   if (organizationWriter?.pending) deferredOrganizationReload = true
   const unsaved = hasUnsavedSettings()
+  if (flushInFlight && activeFlushBatch) {
+    for (const key of keys) {
+      if (Object.prototype.hasOwnProperty.call(activeFlushBatch, key)) echoedInFlightSettingsKeys.add(key)
+    }
+  }
   const ownUpdate = consumeOwnSettingsUpdate(payload)
   const reload = !unsaved && !ownUpdate
   traceSettings('serverUpdate:decision', {
@@ -729,6 +742,7 @@ export function resetSettingsPersistence(): void {
   activeFlushPromise = null
   activeFlushBatch = null
   lastCommittedSettingsKeys.clear()
+  echoedInFlightSettingsKeys.clear()
   persistenceScope = null
   setDeviceThemeControlsScope(null)
 }

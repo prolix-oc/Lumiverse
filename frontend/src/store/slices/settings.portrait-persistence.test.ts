@@ -10,6 +10,7 @@ import {
   DEVICE_ENTER_TO_SEND_STORAGE_KEY,
   canPersistPortraitDockInitialization,
   flushSettingsNow,
+  persistKey,
   resetSettingsPersistence,
   setSettingsPersistenceScope,
   shouldReloadSettingsAfterUpdate,
@@ -246,6 +247,40 @@ describe('portrait dock persistence', () => {
     expect(shouldReloadSettingsAfterUpdate({ keys: ['portraitDockSettings', privateKey] })).toBe(false)
     expect(shouldReloadSettingsAfterUpdate({ keys: ['portraitDockSettings', privateKey] })).toBe(true)
     expect(shouldReloadSettingsAfterUpdate({ keys: ['theme'] })).toBe(true)
+  })
+
+  test('reloads for the next event when the own echo arrived before the save was answered', async () => {
+    database(new Map())
+    const save = settingsApi.putMany
+    const duringSave: boolean[] = []
+    settingsApi.putMany = async values => {
+      const rows = await save(values)
+      // The server emits the event before it answers the request.
+      duringSave.push(shouldReloadSettingsAfterUpdate({ keys: Object.keys(values) }))
+      return rows
+    }
+    persistKey('activeLoomPresetId', 'preset-a')
+    await flushSettingsNow()
+
+    expect(duringSave).toEqual([false])
+    expect(shouldReloadSettingsAfterUpdate({ keys: ['activeLoomPresetId'] })).toBe(true)
+  })
+
+  test('still expects the echo of a key that was not announced during the save', async () => {
+    const first = store()
+    database(new Map())
+    const save = settingsApi.putMany
+    settingsApi.putMany = async values => {
+      const rows = await save(values)
+      shouldReloadSettingsAfterUpdate({ keys: ['activeLoomPresetId'] })
+      return rows
+    }
+    persistKey('activeLoomPresetId', 'preset-a')
+    first.setSetting('showComposerFormattingBar', true)
+    await flushSettingsNow()
+
+    expect(shouldReloadSettingsAfterUpdate({ keys: ['showComposerFormattingBar'] })).toBe(false)
+    expect(shouldReloadSettingsAfterUpdate({ keys: ['showComposerFormattingBar'] })).toBe(true)
   })
 
   test('delayed hydration keeps persisted portrait state when automatic initialization is guarded', async () => {
