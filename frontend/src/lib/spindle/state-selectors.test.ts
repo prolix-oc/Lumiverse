@@ -204,6 +204,11 @@ describe('H2 state selector registry', () => {
     const body = {
       getBoundingClientRect: () => ({ width: 1000, height: bodyHeight }),
     }
+    const surfaces: Record<string, unknown> = {
+      '[data-lumiverse-surface="chat-body"]': body,
+      '[data-lumiverse-surface="chat-column"]': { getBoundingClientRect: () => ({ width: 600, height: bodyHeight }) },
+      '[data-lumiverse-surface="chat-column-inner"]': {},
+    }
     class TestMutationObserver {
       constructor(callback: MutationCallback) { observerCallback = callback }
       observe() {}
@@ -215,17 +220,23 @@ describe('H2 state selector registry', () => {
       configurable: true,
       value: {
         documentElement: root,
-        querySelector: (selector: string) => selector === '.body' ? body : null,
+        querySelector: (selector: string) => surfaces[selector] ?? null,
       },
     })
     Object.defineProperty(globalThis, 'getComputedStyle', {
       configurable: true,
-      value: () => ({ getPropertyValue: () => String(uiScale) }),
+      value: () => ({ getPropertyValue: () => String(uiScale), maxWidth: '500px' }),
     })
     Object.defineProperty(globalThis, 'MutationObserver', { configurable: true, value: TestMutationObserver })
 
     try {
       const selectors = createSelectors()
+      expect(selectors.get<Record<string, number>>('ui.layout')).toEqual({
+        chatRowWidth: 600,
+        chatRowHeight: 900,
+        chatColumnInnerMaxWidth: 500,
+        uiScale: 1,
+      })
       const values: Array<{ chatRowHeight: number; uiScale: number }> = []
       const unsubscribe = selectors.subscribe('ui.layout', value => values.push(value as { chatRowHeight: number; uiScale: number }))
 
@@ -253,6 +264,13 @@ describe('H2 state selector registry', () => {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor)
         else Reflect.deleteProperty(globalThis, name)
       }
+    }
+  })
+
+  test('the chat page carries the surface names ui.layout looks for', async () => {
+    const chatView = await Bun.file(new URL('../../components/chat/ChatView.tsx', import.meta.url)).text()
+    for (const name of ['chat-body', 'chat-column', 'chat-column-inner']) {
+      expect(chatView).toContain(`data-lumiverse-surface="${name}"`)
     }
   })
 
