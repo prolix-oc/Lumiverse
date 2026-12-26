@@ -121,6 +121,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 - **Default URL:** `https://api.fish.audio`.
 - **Models:** Static list including `s2.1-pro` (Recommended), `s2.1-pro-free` (Zero-cost tier), `s2-pro`, `s1`, and `drama-3-preview`.
 - **Voices:** Fetched dynamically from your account's created voice models (`GET /model?self=true`), falling back to public library models. You can also paste any voice ID directly into the voice field as a reference voice.
+- **Gender labels:** Read from the `female`, `male`, or `neutral` tag a voice has on Fish Audio. A voice without one, or with tags that disagree, shows no label.
 - **Settings:** The connection form groups voice and delivery, sampling, audio output, advanced generation, and pronunciation settings. It uses sliders, inputs, selects, and toggles; untouched settings use Fish's defaults.
 - **Delivery:** Optional plain-language voice direction for S2/Drama, speed (0.5 – 2.0×), volume in dB, and S2 loudness normalization. A saved Fish connection speed takes precedence over the global speed; a character/narrator speed override takes precedence over both.
 - **Sampling and generation:** Temperature, top-p, repetition penalty, chunk lengths, maximum audio tokens, previous-chunk context, early stopping, text normalization, and optional quality guard.
