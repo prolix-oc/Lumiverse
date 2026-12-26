@@ -20,6 +20,8 @@ describe("FishAudioTtsProvider metadata and capabilities", () => {
     expect(provider.capabilities.supportedFormats).toEqual(["mp3", "wav", "pcm", "opus"]);
     expect(provider.capabilities.modelListStyle).toBe("static");
     expect(provider.capabilities.staticModels).toEqual(FISH_AUDIO_MODELS);
+    expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s3-pro");
+    expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s3-pro-free");
     expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s2.1-pro");
     expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s2.1-pro-free");
   });
@@ -123,6 +125,22 @@ describe("buildFishAudioBody", () => {
       normalize_loudness: false, voice_direction: "[warm and measured]", speed: 1.1,
     } })).toEqual({ text: "[warm and measured] Hello", format: "mp3", prosody: { speed: 1.1, volume: 0 } });
     expect(buildFishAudioBody({ text: "Hello", model: "s1", voice: "", parameters: { voice_direction: "warm" } }).text).toBe("Hello");
+  });
+
+  test("sends a voice direction to S3 Pro and leaves out S2 loudness normalization", () => {
+    expect(buildFishAudioBody({ text: "Hello", model: "s3-pro", voice: "", parameters: {
+      normalize_loudness: false, voice_direction: "warm and measured", speed: 1.1,
+    } })).toEqual({ text: "[warm and measured] Hello", format: "mp3", prosody: { speed: 1.1, volume: 0 } });
+  });
+
+  test.each(["s3-pro-free", "s2.1-pro-free"])("leaves a custom speed and volume out for %s, which refuses them", (model) => {
+    expect(buildFishAudioBody({ text: "Hello", model, voice: "", parameters: { speed: 1.3, volume: 2 } }))
+      .toEqual({ text: "Hello", format: "mp3" });
+  });
+
+  test("keeps loudness normalization on the free S2 model at the default speed and volume", () => {
+    expect(buildFishAudioBody({ text: "Hello", model: "s2.1-pro-free", voice: "", parameters: { speed: 1.3, normalize_loudness: false } }).prosody)
+      .toEqual({ speed: 1, volume: 0, normalize_loudness: false });
   });
 
   test("published dictionary IDs require an explicit version", () => {

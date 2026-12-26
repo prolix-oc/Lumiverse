@@ -306,6 +306,19 @@ test('Fish model changes hide unsupported controls without losing saved settings
   expect(saved[0].default_parameters?.normalize_loudness).toBe(false)
 })
 
+test('Fish free models hide the speed and volume they refuse without losing saved values', async () => {
+  await renderFish({ speed: 1.3 }, 's3-pro-free')
+  expect(container.querySelector('textarea[aria-label="Voice direction"]')).toBeTruthy()
+  expect(container.querySelector('input[aria-label="Volume"]')).toBeNull()
+  expect(container.textContent).not.toContain('Speed')
+  const model = [...modelComboboxProps].reverse().find((props) => props.refreshKey?.endsWith(':models'))!
+  await act(async () => model.onChange('s3-pro'))
+  expect(container.querySelector('input[aria-label="Volume"]')).toBeTruthy()
+  expect(container.textContent).toContain('Speed')
+  await act(async () => saveButton().click())
+  expect(saved[0].default_parameters?.speed).toBe(1.3)
+})
+
 test('Fish settings save edited directions, toggles, and numeric inputs', async () => {
   await renderFish()
   const direction = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Voice direction"]')!

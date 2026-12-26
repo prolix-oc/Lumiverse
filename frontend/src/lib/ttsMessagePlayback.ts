@@ -18,7 +18,7 @@ import { useStore } from '@/store'
 import { ttsApi } from '@/api/tts'
 import { audioApi } from '@/api/audio'
 import { markFreshlyAttached } from '@/lib/ttsPersistence'
-import { normalizeTtsIgnoredTags, normalizeTtsProseTags, sanitizeForTts, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
+import { normalizeTtsIgnoredTags, normalizeTtsProseTags, sanitizeForTts, usesFishDeliveryTags, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
 import { synthesizeTtsSegments, shouldUseStreamingEndpoint, type SynthesizedTtsSegment } from '@/lib/ttsSynthesis'
 import {
   resolveMessageVoices,
@@ -83,7 +83,8 @@ export function planMessagePlayback(args: {
     proseTags,
     ignoredTags,
     preserveAudioCues: speechOptions.preserveAudioCues || narrationOptions.preserveAudioCues,
-    fishModel: fishModels.includes('drama-3-preview') ? 'drama-3-preview' : fishModels.find((model) => model && model !== 's1') || fishModels.find(Boolean),
+    // Parse with the model that keeps the most markup; each segment is cleaned for its own voice below.
+    fishModel: fishModels.includes('drama-3-preview') ? 'drama-3-preview' : fishModels.find(usesFishDeliveryTags) || fishModels.find((model) => model && model !== 's1') || fishModels.find(Boolean),
   }
   const cleaned = sanitizeForTts(args.messageContent, textOptions)
   if (!cleaned) return []

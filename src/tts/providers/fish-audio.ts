@@ -4,7 +4,9 @@ import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types
 import { ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
 
 export const FISH_AUDIO_MODELS: Array<{ id: string; label: string }> = [
-  { id: "s2.1-pro", label: "Fish S2.1 Pro (Recommended)" },
+  { id: "s3-pro", label: "Fish S3 Pro (Recommended)" },
+  { id: "s3-pro-free", label: "Fish S3 Pro Free (Zero-cost tier)" },
+  { id: "s2.1-pro", label: "Fish S2.1 Pro" },
   { id: "s2.1-pro-free", label: "Fish S2.1 Pro Free (Zero-cost tier)" },
   { id: "s2-pro", label: "Fish S2 Pro" },
   { id: "s1", label: "Fish S1" },
@@ -12,7 +14,10 @@ export const FISH_AUDIO_MODELS: Array<{ id: string; label: string }> = [
 ];
 
 const S2_MODELS = ["s2-pro", "s2.1-pro", "s2.1-pro-free"];
-const EXPRESSIVE_MODELS = [...S2_MODELS, "drama-3-preview"];
+const S3_MODELS = ["s3-pro", "s3-pro-free"];
+const EXPRESSIVE_MODELS = [...S3_MODELS, ...S2_MODELS, "drama-3-preview"];
+// Fish answers a custom speed or volume on these with a 400.
+const FIXED_PROSODY_MODELS = ["s3-pro-free", "s2.1-pro-free"];
 
 export const FISH_AUDIO_SAMPLE_RATES: Record<string, number[]> = {
   wav: [8000, 16000, 24000, 32000, 44100],
@@ -275,8 +280,9 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
     if (values[key] != null) body[key] = Number(values[key]);
   }
   if (body.sample_rate != null && !FISH_AUDIO_SAMPLE_RATES[format]!.includes(body.sample_rate)) invalid("Unsupported sample rate for the selected format");
-  const speed = values.speed ?? 1;
-  const volume = values.volume ?? 0;
+  const fixedProsody = FIXED_PROSODY_MODELS.includes(model);
+  const speed = fixedProsody ? 1 : values.speed ?? 1;
+  const volume = fixedProsody ? 0 : values.volume ?? 0;
   if (speed !== 1 || volume !== 0 || values.normalize_loudness != null) {
     body.prosody = { speed, volume };
     if (values.normalize_loudness != null) body.prosody.normalize_loudness = values.normalize_loudness;

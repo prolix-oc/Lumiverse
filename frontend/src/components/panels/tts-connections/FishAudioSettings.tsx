@@ -12,6 +12,8 @@ const SAMPLE_RATES: Record<string, string[]> = {
   pcm: ['8000', '16000', '24000', '32000', '44100'],
   opus: ['48000'],
 }
+// Fish refuses a custom speed or volume on its free models.
+const FIXED_PROSODY_MODELS = ['s3-pro-free', 's2.1-pro-free']
 const GROUPS = ['delivery', 'sampling', 'audio', 'generation', 'pronunciation']
 
 interface Props {
@@ -120,8 +122,9 @@ export default function FishAudioSettings({ model, schema, values, onChange }: P
   return (
     <div className={styles.manager}>
       {GROUPS.map((group) => {
-        const fields = Object.entries(schema).filter(([, parameter]) => (
+        const fields = Object.entries(schema).filter(([key, parameter]) => (
           parameter.group === group
+          && !((key === 'speed' || key === 'volume') && FIXED_PROSODY_MODELS.includes(effectiveModel))
           && (!parameter.models || parameter.models.includes(effectiveModel))
           && (!parameter.formats || parameter.formats.includes(format))
         ))
