@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import { createPreset, deletePreset, getPreset, getPresetCacheRevision, getPresetRegistrySignature, listPresetRegistry, reconcileActiveLoomPreset, updatePreset } from "./presets.service";
 import { PresetRevisionConflictError, type PromptBlock } from "../types/preset";
 import { addPromptBlockToStash, removePromptBlockFromStash } from "./prompt-stash.service";
 import * as settingsSvc from "./settings.service";
+import { eventBus } from "../ws/bus";
+import { EventType } from "../ws/events";
 
 function initPresetsTestDb(): void {
   closeDatabase();
@@ -85,6 +87,18 @@ describe("presets.service — ETag sources + row trim", () => {
 
     expect(created.id).not.toBe("portable-source-id");
     expect(created.id).toBeString();
+  });
+
+  test("announces a new preset, so that open pages can list it", () => {
+    const emit = spyOn(eventBus, "emit").mockImplementation(() => {});
+    try {
+      const created = createPreset("u1", { name: "New", provider: "loom" });
+      expect(emit.mock.calls).toEqual([
+        [EventType.PRESET_CHANGED, { id: created.id, preset: created }, "u1"],
+      ]);
+    } finally {
+      emit.mockRestore();
+    }
   });
 
   test("includes normalized cover URLs in the lightweight registry", () => {

@@ -57,7 +57,9 @@ function createPreset(db: Database, events: PresetDatabaseEvent[], userId: strin
       userId, now, now
     );
 
-  return getPresetWithDb(db, userId, id)!;
+  const created = getPresetWithDb(db, userId, id)!;
+  events.push({ type: EventType.PRESET_CHANGED, payload: { id, preset: created } });
+  return created;
 }
 
 function updatePreset(db: Database, events: PresetDatabaseEvent[], userId: string, id: string, input: UpdatePresetInput): Preset | null {

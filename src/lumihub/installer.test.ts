@@ -6,6 +6,8 @@ import { createRegexScript, getRegexScript, getRegexScriptsByPresetId } from "..
 import { validateInstallPresetPayload } from "./payload-validation";
 import { installPreset as installPresetForUser, type InstallPresetDependencies } from "./installer";
 import type { InstallPresetPayload } from "./types";
+import { eventBus } from "../ws/bus";
+import { EventType } from "../ws/events";
 
 const USER_ID = "owner-1";
 const TENANT_USER_ID = "tenant-1";
@@ -107,6 +109,25 @@ beforeEach(initInstallerTestDb);
 afterEach(() => closeDatabase());
 
 describe("LumiHub preset installer metadata", () => {
+  test("announces a newly installed preset once", async () => {
+    const announced: string[] = [];
+    const off = eventBus.on(EventType.PRESET_CHANGED, ({ payload }) => { announced.push(payload.id); });
+    try {
+      const result = await installPreset("request-announce", installPayload("hub-announce", {
+        name: "Announced preset",
+        blocks: [],
+      }));
+
+      // Listeners are called on a later timer tick.
+      await Bun.sleep(5);
+
+      expect(result.success).toBe(true);
+      expect(announced).toEqual([result.presetId!]);
+    } finally {
+      off();
+    }
+  });
+
   test("imports a cover URL embedded in the preset payload", async () => {
     const result = await installPreset("request-cover", installPayload("hub-cover", {
       name: "Covered preset",
