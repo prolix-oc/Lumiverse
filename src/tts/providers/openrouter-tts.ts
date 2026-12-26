@@ -1,4 +1,5 @@
 import type { TtsProviderCapabilities } from "../param-schema";
+import type { TtsVoiceListOptions } from "../provider";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { OpenAICompatibleTtsProvider } from "./openai-compatible-tts";
 import { GEMINI_TTS_SPEECH_STYLE_PARAMETER, resolveGeminiTtsSpeechStyle, wrapPcmInWav } from "./google-tts-shared";
@@ -14,9 +15,9 @@ import { fetchProviderJson } from "../../utils/provider-errors";
  * heuristic.
  *
  * Voices are model-specific on OpenRouter (OpenAI, Gemini and Azure/MAI all use
- * different names) and there is no unified voices endpoint. We ship a curated
- * list for the popular models; the voice field is a free-text combobox so any
- * other model's voice id can be entered directly.
+ * different names). The Speech Models API publishes the voice ids of each model
+ * in its public catalog. A curated list covers models outside that catalog, and
+ * the voice field is a free-text combobox so any voice id can be entered.
  *
  * @see https://openrouter.ai/docs/guides/overview/multimodal/tts
  */
@@ -42,9 +43,9 @@ export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
       },
     },
     apiKeyRequired: true,
-    // Voices vary per model and there's no unified list endpoint — curated list
-    // covers the popular models, the combobox allows free-text for the rest.
-    voiceListStyle: "static",
+    // Voices vary per model and are read from the Speech Models API. The curated
+    // list is used until a model is picked, or when the catalog lacks the model.
+    voiceListStyle: "dynamic",
     staticVoices: [
       // OpenAI (openai/gpt-4o-mini-tts)
       { id: "alloy", name: "Alloy (OpenAI)" },
@@ -150,7 +151,32 @@ export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
     return models;
   }
 
-  override async listVoices(_apiKey: string, _apiUrl: string): Promise<TtsVoice[]> {
-    return this.capabilities.staticVoices || [];
+  /**
+   * Voice ids OpenRouter publishes for the selected model. A model listed with
+   * no voices, such as Fish Audio's, takes a voice id from its own catalog, so
+   * the list is empty rather than filled with another model's voices.
+   */
+  override async listVoices(
+    apiKey: string,
+    apiUrl: string,
+    options?: TtsVoiceListOptions,
+  ): Promise<TtsVoice[]> {
+    const model = options?.model?.trim();
+    if (!model) return this.capabilities.staticVoices || [];
+
+    const data = await fetchProviderJson<any>(
+      this.displayName,
+      "voice listing",
+      `${this.baseUrl(apiUrl)}/audio/speech/models`,
+      { headers: this.headers(apiKey) },
+    );
+    const entry = (Array.isArray(data?.data) ? data.data : []).find((m: any) => m?.id === model);
+    if (!entry) return this.capabilities.staticVoices || [];
+
+    const outputs = Array.isArray(entry.output_modalities) ? entry.output_modalities : [];
+    const values = outputs.find((o: any) => o?.type === "speech")?.supported_parameters?.voice?.values;
+    return (Array.isArray(values) ? values : [])
+      .filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0)
+      .map((id: string) => ({ id, name: id }));
   }
 }
