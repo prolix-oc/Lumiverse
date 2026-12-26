@@ -1,6 +1,7 @@
 export interface PresetSelectionAdapter {
   getActivePresetId(): string | null
-  setActivePresetId(presetId: string | null): void
+  /** `persist` is false when the id was read from the saved settings and needs no write. */
+  setActivePresetId(presetId: string | null, persist: boolean): void
   flushPreset(presetId: string): Promise<void>
   /** Resolve malformed targets to a usable preset before exposing them to editors or bound profiles. */
   resolvePresetId?(presetId: string, currentPresetId: string | null, isCurrent: () => boolean): Promise<{
@@ -14,6 +15,12 @@ export interface PresetSelectionTransitionOptions {
   signal?: AbortSignal
   /** A failed hydration cannot safely flush this source; retain its recovery data untouched. */
   recoverFromPresetId?: string
+  /**
+   * The requested id comes from the saved settings. Writing it back could undo a
+   * newer choice made on another client in the meantime. A recovery fallback is
+   * a new value and is still saved.
+   */
+  fromSavedSettings?: boolean
 }
 
 export interface PresetSelectionRequest {
@@ -87,7 +94,7 @@ export function createPresetSelectionCoordinator(adapter: PresetSelectionAdapter
             // An external lifecycle transition changed the source while this
             // transition was flushing. Rebase that source before continuing.
             if (adapter.getActivePresetId() !== currentPresetId) continue
-            adapter.setActivePresetId(targetPresetId)
+            adapter.setActivePresetId(targetPresetId, !options.fromSavedSettings || targetPresetId !== presetId)
             return targetPresetId === presetId
           }
         }).finally(() => {
