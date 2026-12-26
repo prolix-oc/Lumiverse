@@ -77,9 +77,10 @@ function readLayout() {
     return { chatRowWidth: 0, chatRowHeight: 0, chatColumnInnerMaxWidth: 0, uiScale: scale }
   }
 
-  const body = document.querySelector('.body')
-  const chatColumn = document.querySelector('.chatColumn')
-  const chatColumnInner = document.querySelector('.chatColumnInner')
+  // CSS module class names are renamed by the build, so go by the surface names.
+  const body = document.querySelector('[data-lumiverse-surface="chat-body"]')
+  const chatColumn = document.querySelector('[data-lumiverse-surface="chat-column"]')
+  const chatColumnInner = document.querySelector('[data-lumiverse-surface="chat-column-inner"]')
   const size = (element: Element | null) => {
     if (!element || typeof (element as HTMLElement).getBoundingClientRect !== 'function') {
       return { width: 0, height: 0 }
