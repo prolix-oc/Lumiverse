@@ -289,6 +289,18 @@ describe("FishAudioTtsProvider auth and listing", () => {
     ]);
   });
 
+  test("listVoices reads a voice's gender from its tags", async () => {
+    (globalThis as any).fetch = async () => new Response(JSON.stringify({ items: [
+      { _id: "v1", title: "Harbor", tags: ["young", "female", "calm"] },
+      { _id: "v2", title: "Quarry", tags: [" Male "] },
+      { _id: "v3", title: "Duet", tags: ["female", "male"] },
+      { _id: "v4", title: "Untagged", tags: ["narration"] },
+      { _id: "v5", title: "No tags" },
+    ] }));
+    const voices = await provider.listVoices("key", "");
+    expect(voices.map((voice) => voice.gender)).toEqual(["female", "male", undefined, undefined, undefined]);
+  });
+
   test("listVoices falls back to public models when self=true has no items", async () => {
     (globalThis as any).fetch = async (input: any) => {
       if (String(input).includes("self=true")) {
