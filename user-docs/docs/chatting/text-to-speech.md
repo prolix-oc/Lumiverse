@@ -46,7 +46,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 - **API key:** Required — your OpenRouter API key.
 - **Default URL:** `https://openrouter.ai/api/v1`.
 - **Models:** Fetched live using OpenRouter's speech-output filter.
-- **Voices:** Model-specific; choose a listed voice or enter the model's voice ID.
+- **Voices:** Fetched live for the selected model. Some models, such as Fish Audio, publish no list on OpenRouter; enter a voice ID from the provider's own catalog for those.
 - **Speech style:** Gemini 3.8 Flash and Flash Lite TTS default to casual, relaxed conversation with natural pacing and understated expression. Edit **Speech style** to adjust delivery, or clear it to use the voice's usual delivery. OpenRouter receives this separately from the transcript as `instructions`.
 - **Output formats:** Gemini models automatically request PCM, even when MP3 is configured. Lumiverse wraps the PCM as WAV for browser playback. Other models default to MP3 and also support PCM.
 - **Streaming:** Supported. PCM responses are buffered and receive one WAV header before playback.

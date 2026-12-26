@@ -71,6 +71,8 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
       : capabilities?.parameters?.speech_style?.default || ''
   const isQwen = isQwenTtsProvider(provider)
   const isOpenVox = provider === 'openvox_tts'
+  // Each OpenRouter model has its own voices, so the curated list never stands in for them.
+  const isOpenRouter = provider === 'openrouter_tts'
   const fishDictionaryInvalid = provider === 'fish_audio' && !!fishDictionaryError(defaultParameters)
   const qwenLanguage = typeof defaultParameters.language === 'string'
     && QWEN_LANGUAGE_OPTIONS.some((option) => option.value === defaultParameters.language)
@@ -100,12 +102,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   }, [modelOptions])
 
   const voiceOptions = useMemo(() => {
-    const options = voices.length > 0 ? voices : capabilities?.staticVoices || []
+    const options = voices.length > 0 || isOpenRouter ? voices : capabilities?.staticVoices || []
     if (voice && !options.some((option) => option.id === voice)) {
       return [{ id: voice, name: voice }, ...options]
     }
     return options
-  }, [voices, capabilities?.staticVoices, voice])
+  }, [voices, isOpenRouter, capabilities?.staticVoices, voice])
 
   const voiceIds = useMemo(() => voiceOptions.map((option) => option.id), [voiceOptions])
 
@@ -115,7 +117,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         const label = getTtsVoiceLabel(option)
         const sublabel = getTtsVoiceSublabel(option)
         return [option.id, sublabel ? `${label} — ${sublabel}` : label]
-      })
+      }).filter(([id, label]) => label !== id) // a voice known only by its id is shown once
     )
   }, [voiceOptions])
 
@@ -221,8 +223,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         delete updated.language
         return updated
       })
+    } else if (isOpenRouter && nextModel !== model) {
+      cancelVoicesRequest()
+      setVoicesLoading(false)
+      setVoices([])
     }
-  }, [cancelVoicesRequest, isOpenVox, model])
+  }, [cancelVoicesRequest, isOpenVox, isOpenRouter, model])
 
   const handleVoiceChange = useCallback((nextVoice: string) => {
     setVoice(nextVoice)

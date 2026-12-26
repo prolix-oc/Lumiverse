@@ -476,6 +476,46 @@ test('passes the selected OpenVox model when loading voices', async () => {
   expect(voiceCombobox.disabled).toBe(false)
 })
 
+const openRouterProvider: TtsProviderInfo = {
+  id: 'openrouter_tts',
+  name: 'OpenRouter TTS',
+  capabilities: { parameters: {}, apiKeyRequired: true, modelListStyle: 'dynamic', voiceListStyle: 'dynamic', staticVoices: [{ id: 'alloy', name: 'Alloy (OpenAI)' }], defaultUrl: 'https://openrouter.ai/api/v1', defaultFormat: 'mp3', supportsStreaming: true, supportedFormats: ['mp3', 'pcm'] },
+}
+const latestCombobox = (suffix: string) => modelComboboxProps.findLast((props) => props.refreshKey?.endsWith(suffix))!
+
+test('replaces OpenRouter voices when the model changes', async () => {
+  const published: Record<string, string[]> = { 'elevenlabs/eleven-v4': ['george'], 'google/gemini-3.8-flash-tts': ['Kore'] }
+  previewVoicesImpl = async (input) => ({ voices: (published[input.model] || []).map((id) => ({ id, name: id })) }) as any
+  await render(
+    <Form
+      providers={[openRouterProvider]}
+      profile={ttsProfile({ provider: 'openrouter_tts', model: 'elevenlabs/eleven-v4', voice: '', metadata: {} })}
+      onSave={() => {}}
+      onCancel={() => {}}
+    />
+  )
+  await act(async () => { await Promise.resolve() })
+  expect(latestCombobox(':elevenlabs/eleven-v4:voices').models).toEqual(['george'])
+  expect(latestCombobox(':elevenlabs/eleven-v4:voices').modelLabels).toEqual({})
+
+  await act(async () => { latestCombobox(':models').onChange('google/gemini-3.8-flash-tts') })
+  expect(latestCombobox(':google/gemini-3.8-flash-tts:voices').models).toEqual(['Kore'])
+
+  await act(async () => { latestCombobox(':models').onChange('fish-audio/s3-pro') })
+  expect(latestCombobox(':fish-audio/s3-pro:voices').models).toEqual([])
+})
+
+test('leaves the voice list empty on a new OpenRouter connection so opening it loads the model voices', async () => {
+  await render(<Form providers={[openRouterProvider]} onSave={() => {}} onCancel={() => {}} />)
+  await act(async () => { latestCombobox(':models').onChange('elevenlabs/eleven-v4') })
+  const voices = latestCombobox(':elevenlabs/eleven-v4:voices')
+  expect(voices.models).toEqual([])
+  expect(voices.autoRefreshOnFocus).toBe(true)
+
+  await act(async () => { await voices.onRefresh() })
+  expect(voicePreviewInputs.at(-1)).toMatchObject({ provider: 'openrouter_tts', model: 'elevenlabs/eleven-v4' })
+})
+
 test('keeps the newest OpenVox voice result when model requests finish out of order', async () => {
   const requests: Array<{
     input: Record<string, any>
