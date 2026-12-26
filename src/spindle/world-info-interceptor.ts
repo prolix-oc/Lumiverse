@@ -1,4 +1,5 @@
-import type { WorldBookEntry } from "../types/world-book";
+import { OwnedMacroResultError } from "./macro-interceptor";
+import type { WorldBookEntry, WorldInfoScanOptions } from "../types/world-book";
 import type { BookSource } from "../services/world-info-sources.service";
 import type {
   WorldInfoInterceptorCtxDTO as PublishedWorldInfoInterceptorCtxDTO,
@@ -9,11 +10,22 @@ export type { WorldInfoInterceptorPlacementDTO } from "lumiverse-spindle-types";
 
 export interface WorldInfoInterceptorOutletOnlyPlacementDTO {
   readonly type: "outlet_only";
+  readonly slotName?: string;
+  readonly ownerData?: Readonly<Record<string, string>>;
 }
 
-export type WorldInfoRuntimePlacementDTO =
-  | WorldInfoInterceptorPlacementDTO
-  | WorldInfoInterceptorOutletOnlyPlacementDTO;
+export type WorldInfoRuntimePlacementDTO = (
+  | (WorldInfoInterceptorPlacementDTO & { readonly owned?: true })
+  | WorldInfoInterceptorOutletOnlyPlacementDTO
+  | {
+      readonly type: "preset_block";
+      readonly marker: string;
+      readonly side: "before" | "after";
+      readonly prepend?: boolean;
+      readonly last?: true;
+      readonly shared?: true;
+    }
+) & { readonly ownerData?: Readonly<Record<string, string>> };
 
 export interface WorldInfoInterceptorEntryDTO {
   readonly id: string;
@@ -52,6 +64,7 @@ export interface WorldInfoInterceptorEntryDTO {
   readonly delay: number;
   readonly placement?: WorldInfoRuntimePlacementDTO;
   readonly outputOrder?: "selection" | "insertion";
+  readonly scan?: WorldInfoScanOptions;
   readonly book_source?: BookSource;
 }
 
@@ -74,6 +87,7 @@ export interface WorldInfoActivationSettingsDTO {
 
 export interface WorldInfoActivationOverridesDTO {
   readonly disableRecursion?: true;
+  readonly sourceTokenBudget?: number;
 }
 
 export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInterceptorCtxDTO, "purpose"> {
@@ -82,6 +96,20 @@ export interface WorldInfoInterceptorCtxDTO extends Pick<PublishedWorldInfoInter
   readonly userId?: string;
   readonly entries: readonly WorldInfoInterceptorEntryDTO[];
   readonly messages: readonly WorldInfoInterceptorMessageDTO[];
+  readonly ownsPreset?: true;
+  readonly matchedTags?: readonly string[];
+  readonly ownedPreset?: {
+    readonly id: string;
+    readonly metadata: unknown;
+    readonly promptVariables: Readonly<Record<string, string | number>>;
+    readonly promptVariableDefaults: Readonly<Record<string, string | number>>;
+    readonly userName: string;
+    readonly charName: string;
+    readonly personaText: string;
+    readonly model: string;
+    readonly frameVariables?: Readonly<Record<string, string>>;
+  };
+  readonly dryRun?: boolean;
   readonly chatTurn: number;
   readonly chatMetadata: Readonly<Record<string, unknown>>;
   readonly activationSettings: WorldInfoActivationSettingsDTO;
@@ -93,10 +121,11 @@ export interface WorldInfoInterceptorMutationDTO {
   readonly content?: string;
   /** Prompt-local alternate used only by host selection and token accounting. */
   readonly selectionContent?: string;
-  /** Prompt-local placement relative to the selected chat history or outlet-only. */
+  /** Only the preset owner can bind an entry to a preset block. */
   readonly placement?: WorldInfoRuntimePlacementDTO;
   /** Prompt-local output ordering; never changes activation or budget competition. */
   readonly outputOrder?: "selection" | "insertion";
+  readonly scan?: WorldInfoScanOptions;
 }
 
 export interface WorldInfoInterceptorResultDTO {
@@ -106,6 +135,7 @@ export interface WorldInfoInterceptorResultDTO {
   readonly forced?: readonly string[];
   readonly mutated?: readonly WorldInfoInterceptorMutationDTO[];
   readonly captured?: readonly string[];
+  readonly notifyOnMatch?: readonly { readonly id: string; readonly tag: string }[];
   readonly activationOverrides?: WorldInfoActivationOverridesDTO;
 }
 
@@ -114,6 +144,7 @@ export interface WorldInfoInterceptorChainResult {
   readonly additionalBookSources?: ReadonlyMap<string, BookSource>;
   readonly entries: WorldBookEntry[];
   readonly captureRequests: Map<string, Set<string>>;
+  readonly notifyMatches?: (matchedIds: ReadonlySet<string>) => Promise<void>;
   readonly activationOverrides: WorldInfoActivationOverridesDTO;
   readonly selectionContentByEntryId: ReadonlyMap<string, string>;
   readonly placementByEntryId: ReadonlyMap<
@@ -160,13 +191,83 @@ function promptLocalEntry(value: WorldInfoInterceptorEntryDTO, extensionId: stri
   };
 }
 
+function normalizeScan(scan: WorldInfoScanOptions, ownsPreset: boolean): WorldInfoScanOptions {
+  if (!scan || typeof scan !== "object" || Array.isArray(scan)) throw new WorldInfoCandidateError("scan");
+  const { excludeGreeting, messageStart, primaryKeys, secondaryGroups, excludedGroups, matchWholeWords, regexLiterals, literalMode } = scan;
+  const sourceOrder = ownsPreset ? scan.sourceOrder : undefined;
+  const probabilities = sourceOrder !== undefined ? scan.probabilities : undefined;
+  const priority = sourceOrder !== undefined ? scan.priority : undefined;
+  const excludeRecursion = sourceOrder !== undefined ? scan.excludeRecursion : undefined;
+  if (priority !== undefined && !Number.isSafeInteger(priority)) throw new WorldInfoCandidateError("priority");
+  if (excludeRecursion !== undefined && excludeRecursion !== true) throw new WorldInfoCandidateError("excludeRecursion");
+  if (probabilities !== undefined && (!Array.isArray(probabilities) || !probabilities.length ||
+      !probabilities.every(value => Number.isFinite(value) && value >= 0 && value <= 100))) {
+    throw new WorldInfoCandidateError("probabilities");
+  }
+  if (sourceOrder !== undefined && (!Number.isSafeInteger(sourceOrder) || sourceOrder < 0)) {
+    throw new WorldInfoCandidateError("sourceOrder");
+  }
+  if (matchWholeWords !== undefined && typeof matchWholeWords !== "boolean") throw new WorldInfoCandidateError("matchWholeWords");
+  if (literalMode !== undefined && literalMode !== "risu") throw new WorldInfoCandidateError("literalMode");
+  if (excludeGreeting !== undefined && typeof excludeGreeting !== "boolean") throw new WorldInfoCandidateError("excludeGreeting");
+  if (messageStart !== undefined && !Number.isSafeInteger(messageStart)) throw new WorldInfoCandidateError("messageStart");
+  if (regexLiterals !== undefined && typeof regexLiterals !== "boolean") throw new WorldInfoCandidateError("regexLiterals");
+  if (primaryKeys !== undefined && (!Array.isArray(primaryKeys) || primaryKeys.some(key => typeof key !== "string" || !key))) {
+    throw new WorldInfoCandidateError("primaryKeys");
+  }
+  if (secondaryGroups !== undefined && (!Array.isArray(secondaryGroups) ||
+    secondaryGroups.some(group => !Array.isArray(group) || !group.length || group.some(key => typeof key !== "string" || !key)))) {
+    throw new WorldInfoCandidateError("secondaryGroups");
+  }
+  if (excludedGroups !== undefined && (!Array.isArray(excludedGroups) ||
+    excludedGroups.some(group => !group || !Array.isArray(group.keys) ||
+      group.keys.some((key: unknown) => typeof key !== "string" || !key) ||
+      (group.all !== undefined && typeof group.all !== "boolean")))) {
+    throw new WorldInfoCandidateError("excludedGroups");
+  }
+  return {
+    ...(sourceOrder !== undefined ? { sourceOrder } : {}),
+    ...(probabilities ? { probabilities: probabilities.slice() } : {}),
+    ...(sourceOrder !== undefined && scan.preventRecursion === true ? { preventRecursion: true } : {}),
+    ...(excludeRecursion ? { excludeRecursion } : {}),
+    ...(priority !== undefined ? { priority } : {}),
+    excludeGreeting, messageStart, literalMode, regexLiterals, matchWholeWords,
+    excludedGroups: excludedGroups?.map(({ keys, all }) => ({ keys: [...keys], all })),
+    primaryKeys: primaryKeys?.slice(), secondaryGroups: secondaryGroups?.map(group => [...group]),
+  };
+}
+
 function normalizePlacement(
   value: unknown,
+  ownsPreset: boolean,
 ): WorldInfoRuntimePlacementDTO | null {
   if (!value || typeof value !== "object") return null;
   const candidate = value as Record<string, unknown>;
+  // Routing data belongs to the selected entry even when it also has a normal insertion point.
+  const data = ownsPreset ? candidate.ownerData : undefined;
+  if (data !== undefined && (!data || typeof data !== "object" ||
+      Array.isArray(data) || Object.values(data).some(value => typeof value !== "string"))) {
+    throw new WorldInfoCandidateError("ownerData");
+  }
+  const routing = data ? { ownerData: { ...data } as Record<string, string> } : {};
+  if (candidate.type === "preset_block" &&
+    typeof candidate.marker === "string" && /^[a-z0-9_]{1,64}$/i.test(candidate.marker) &&
+    (candidate.side === "before" || candidate.side === "after")) {
+    return {
+      type: "preset_block", marker: candidate.marker, side: candidate.side,
+      ...routing,
+      ...(candidate.prepend === true ? { prepend: true } : {}),
+      ...(candidate.last === true ? { last: true } : {}),
+      ...(candidate.shared === true ? { shared: true } : {}),
+    };
+  }
   if (candidate.type === "outlet_only") {
-    return { type: "outlet_only" };
+    const slotName = ownsPreset ? candidate.slotName : undefined;
+    return {
+      type: "outlet_only",
+      ...(typeof slotName === "string" && slotName ? { slotName } : {}),
+      ...routing,
+    };
   }
   if (
     candidate.type !== "chat_depth" ||
@@ -184,6 +285,7 @@ function normalizePlacement(
   }
   return {
     type: "chat_depth",
+    ...routing,
     role: candidate.role,
     depth: candidate.depth,
     direction: candidate.direction,
@@ -192,6 +294,7 @@ function normalizePlacement(
 
 export interface WorldInfoInterceptor {
   extensionId: string;
+  extensionIdentifier?: string;
   userId?: string | null;
   priority: number;
   handler: (
@@ -218,9 +321,11 @@ export class WorldInfoInterceptorChain {
 
   async run(
     entries: readonly WorldBookEntry[],
-    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries">,
+    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset" | "matchedTags">,
     userId?: string | null,
-    bookSourceMap?: ReadonlyMap<string, BookSource>
+    bookSourceMap?: ReadonlyMap<string, BookSource>,
+    presetOwnerIdentifier?: string,
+    ownedPreset?: WorldInfoInterceptorCtxDTO["ownedPreset"],
   ): Promise<WorldInfoInterceptorChainResult> {
     if (this.handlers.length === 0) {
       return {
@@ -239,6 +344,7 @@ export class WorldInfoInterceptorChain {
     >();
     const insertionOrderByEntryId = new Map<string, string>();
     const additionalBookSources = new Map<string, BookSource>();
+    const scanById = new Map<string, WorldInfoScanOptions>();
     const sourceEntries = [...entries];
     const buildDto = (
       src: readonly WorldBookEntry[]
@@ -278,6 +384,7 @@ export class WorldInfoInterceptorChain {
         sticky: e.sticky,
         cooldown: e.cooldown,
         delay: e.delay,
+        ...(e.runtimeScan ? { scan: e.runtimeScan } : {}),
         ...(placementByEntryId.has(e.id)
           ? { placement: placementByEntryId.get(e.id)! }
           : {}),
@@ -295,6 +402,8 @@ export class WorldInfoInterceptorChain {
     const candidateIds = new Set(entries.map((entry) => entry.id));
     const selectionContentByEntryId = new Map<string, string>();
     let disableRecursion = false;
+    let sourceTokenBudget: number | undefined;
+    let notifyMatches: WorldInfoInterceptorChainResult["notifyMatches"];
 
     let working: WorldBookEntry[] = [...entries];
 
@@ -304,23 +413,39 @@ export class WorldInfoInterceptorChain {
         const wantsEnable = !isDisabled && enabledByChain.has(e.id) && e.disabled;
         const wantsForce = !isDisabled && forcedByChain.has(e.id);
         const newContent = contentOverrides.get(e.id);
-        if (!isDisabled && !wantsEnable && !wantsForce && newContent === undefined) {
+        const scan = scanById.get(e.id);
+        if (!isDisabled && !wantsEnable && !wantsForce && newContent === undefined && !scan) {
           return e;
         }
         return {
           ...e,
+          ...(scan ? {
+            runtimeScan: scan,
+            ...(scan.probabilities ? { use_probability: true } : {}),
+            ...(scan.sourceOrder !== undefined && scan.regexLiterals ? { use_regex: true } : {}),
+            ...(scan.preventRecursion ? { prevent_recursion: true } : {}),
+            ...(scan.excludeRecursion ? { exclude_recursion: true } : {}),
+            priority: scan.priority ?? e.priority,
+            exclude_greeting: scan.excludeGreeting ?? e.exclude_greeting,
+            match_whole_words: scan.matchWholeWords ?? e.match_whole_words,
+            ...(scan.primaryKeys ? { key: [...scan.primaryKeys] } : {}),
+            ...(scan.secondaryGroups ? { keysecondary: scan.secondaryGroups.flat(), selective: scan.secondaryGroups.length > 0 } : {}),
+          } : {}),
           ...(isDisabled ? { disabled: true } : {}),
           ...(wantsEnable ? { disabled: false } : {}),
-          ...(wantsForce ? { constant: true } : {}),
+          ...(wantsForce ? { constant: true, ...(scan?.sourceOrder !== undefined ? { use_probability: false } : {}) } : {}),
           ...(newContent !== undefined ? { content: newContent } : {}),
         };
       });
 
     for (const handler of this.handlers) {
       if (handler.userId && handler.userId !== userId) continue;
+      const ownsPreset = !!presetOwnerIdentifier && handler.extensionIdentifier === presetOwnerIdentifier;
       try {
         const result = await handler.handler({
           ...ctx,
+          ...(ownsPreset ? { ownsPreset: true } : {}),
+          ...(ownsPreset && ownedPreset ? { ownedPreset } : {}),
           entries: buildDto(working),
           activationSettings: {
             globalScanDepth: ctx.activationSettings.globalScanDepth,
@@ -346,6 +471,27 @@ export class WorldInfoInterceptorChain {
         const enabledList = (result?.enabled ?? []).map(resolveId);
         const forcedList = (result?.forced ?? []).map(resolveId);
         const mutatedList = (result?.mutated ?? []).map(mutation => ({ ...mutation, id: resolveId(mutation.id) }));
+        if (ownsPreset && ctx.purpose === "prompt" && !ctx.dryRun && result?.notifyOnMatch !== undefined) {
+          if (!Array.isArray(result.notifyOnMatch)) throw new WorldInfoCandidateError("notifyOnMatch");
+          const requested = result.notifyOnMatch.map(item => {
+            if (typeof item?.id !== "string" || typeof item.tag !== "string") {
+              throw new WorldInfoCandidateError("notifyOnMatch");
+            }
+            return { id: resolveId(item.id), tag: item.tag };
+          }).filter(item => candidateIds.has(item.id));
+          if (requested.length) {
+            notifyMatches = async ids => {
+              const matchedTags = requested.filter(item => ids.has(item.id)).map(item => item.tag);
+              if (!matchedTags.length) return;
+              try {
+                await handler.handler({ ...ctx, ownsPreset: true, matchedTags, messages: [], entries: [], chatMetadata: {} });
+              } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                throw new OwnedMacroResultError(presetOwnerIdentifier!, `World info matches: ${detail}`);
+              }
+            };
+          }
+        }
         const capturedList = result?.captured?.map(resolveId);
         if (capturedList !== undefined) {
           const requested = captureRequests.get(handler.extensionId) ?? new Set<string>();
@@ -356,6 +502,11 @@ export class WorldInfoInterceptorChain {
         }
         const activationOverrides = result?.activationOverrides;
         const disablesRecursion = activationOverrides?.disableRecursion === true;
+        if (ownsPreset && activationOverrides?.sourceTokenBudget !== undefined) {
+          const limit = activationOverrides.sourceTokenBudget;
+          if (!Number.isSafeInteger(limit) || limit < 0) throw new WorldInfoCandidateError("sourceTokenBudget");
+          sourceTokenBudget = limit;
+        }
         if (
           disabledList.length === 0 &&
           enabledList.length === 0 &&
@@ -376,8 +527,13 @@ export class WorldInfoInterceptorChain {
           if (m.selectionContent !== undefined) {
             selectionContentByEntryId.set(m.id, m.selectionContent);
           }
-          const placement = normalizePlacement(m.placement);
-          if (placement) placementByEntryId.set(m.id, placement);
+          if (m.scan !== undefined) scanById.set(m.id, normalizeScan(m.scan, ownsPreset));
+          const placement = normalizePlacement(m.placement, ownsPreset);
+          if (placement && (placement.type !== "preset_block" || ownsPreset)) {
+            placementByEntryId.set(m.id, ownsPreset && placement.type === "chat_depth"
+              ? { ...placement, owned: true }
+              : placement);
+          }
           if (m.outputOrder === "insertion") {
             insertionOrderByEntryId.set(m.id, handler.extensionId);
           } else if (m.outputOrder === "selection") {
@@ -396,6 +552,10 @@ export class WorldInfoInterceptorChain {
           working = rebuildWorking();
         }
       } catch (err) {
+        if (ownsPreset) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new OwnedMacroResultError(presetOwnerIdentifier, `World info: ${detail}`);
+        }
         if (err instanceof WorldInfoCandidateError) throw err;
         console.error(
           `[Spindle] World-info interceptor error from ${handler.extensionId}: ${err instanceof Error ? err.message : String(err)}`
@@ -411,8 +571,10 @@ export class WorldInfoInterceptorChain {
       additionalEntries: sourceEntries.slice(entries.length),
       entries: working,
       captureRequests,
+      ...(notifyMatches ? { notifyMatches } : {}),
       activationOverrides: {
         ...(disableRecursion ? { disableRecursion: true as const } : {}),
+        ...(sourceTokenBudget !== undefined ? { sourceTokenBudget } : {}),
       },
       selectionContentByEntryId,
       placementByEntryId,

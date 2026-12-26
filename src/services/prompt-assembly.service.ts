@@ -60,7 +60,7 @@ import {
   withPromptBlockContext,
   restoreLiteralBraces,
 } from "../macros";
-import type { AstNode, MacroEnv } from "../macros/types";
+import type { AstNode, MacroEnv, OwnedPresetHistory } from "../macros/types";
 import { parse } from "../macros/MacroParser";
 import { withJsonBlocksProtected } from "../macros/json-blocks";
 import { shieldMessageLiterals } from "../macros/message-literals";
@@ -85,16 +85,16 @@ import {
   type FinalizedWorldInfoEntries,
   normalizeWorldInfoSettings,
 } from "./world-info-activation.service";
-import { orderWorldInfoForOutput } from "./world-info-output-order";
+import { orderWorldInfoForOutput, sortForInsertion } from "./world-info-output-order";
 import { resolveChatGenerationConnection } from "./generation/connection-resolution";
 import { getMessageRole } from "../utils/message-role";
 import {
   worldInfoInterceptorChain,
-  type WorldInfoInterceptorPlacementDTO,
   type WorldInfoRuntimePlacementDTO,
 } from "../spindle/world-info-interceptor";
 import {
   resolvePresetSourceOwner,
+  OwnedMacroResultError,
   type PresetPromptOwner,
 } from "../spindle/macro-interceptor";
 import { buildWorldInfoCaptureMap } from "../spindle/world-info-capture";
@@ -379,18 +379,23 @@ export function shouldPreserveDisplayReasoningDelimiters(
   return (msg as any)[PRESERVE_DISPLAY_REASONING_DELIMS_KEY] === true;
 }
 
+function isHistorySliceItem(message: LlmMessage): boolean {
+  return isChatHistoryMessage(message) || message.__isHistoryPrefix === true || message.__isHistoryItem === true;
+}
+
 export function resolveChatHistoryInsertionIndex(
   messages: LlmMessage[],
   depth: number,
+  fallbackIndex = messages.length,
 ): number {
   const clampedDepth = Math.max(0, depth);
   const historyIndices: number[] = [];
 
   for (let i = 0; i < messages.length; i++) {
-    if (isChatHistoryMessage(messages[i])) historyIndices.push(i);
+    if (isHistorySliceItem(messages[i])) historyIndices.push(i);
   }
 
-  if (historyIndices.length === 0) return messages.length;
+  if (historyIndices.length === 0) return fallbackIndex;
 
   const offsetFromStart = Math.max(0, historyIndices.length - clampedDepth);
   if (offsetFromStart >= historyIndices.length) {
@@ -399,6 +404,10 @@ export function resolveChatHistoryInsertionIndex(
 
   return historyIndices[offsetFromStart];
 }
+
+// Assembly-local, including object spreads made by prompt regex and completion settings.
+const sliceDepth = Symbol("sliceDepth");
+type SliceBlock = LlmMessage & { [sliceDepth]?: number };
 
 export function insertBlocksIntoTaggedHistory(
   messages: LlmMessage[],
@@ -409,6 +418,24 @@ export function insertBlocksIntoTaggedHistory(
       opaque?: boolean;
     }
   >,
+  retainSliceDepth = false,
+): void {
+  const tagged = blocks.map(block => {
+    const message: SliceBlock = { role: block.role, content: block.content };
+    if (block.worldInfo) markAsWorldInfoEntry(message);
+    if (block.opaque) {
+      markAsOpaqueMacroOutput(message);
+      if (retainSliceDepth) message[sliceDepth] = block.depth;
+    }
+    return { message, depth: block.depth };
+  });
+  placeHistoryBlocks(messages, tagged);
+}
+
+function placeHistoryBlocks(
+  messages: LlmMessage[],
+  blocks: { message: LlmMessage; depth: number }[],
+  fallbackIndex = messages.length,
 ): void {
   // Resolve every boundary before splicing, then insert from the last boundary
   // back so earlier indices stay valid. Within one boundary the later block goes
@@ -416,16 +443,11 @@ export function insertBlocksIntoTaggedHistory(
   const placements = blocks.map((block, order) => ({
     block,
     order,
-    insertAt: resolveChatHistoryInsertionIndex(messages, block.depth),
+    insertAt: resolveChatHistoryInsertionIndex(messages, block.depth, fallbackIndex),
   }));
   placements.sort((a, b) => b.insertAt - a.insertAt || b.order - a.order);
   for (const { block, insertAt } of placements) {
-    messages.splice(insertAt, 0, {
-      role: block.role,
-      content: block.content,
-    });
-    if (block.worldInfo) markAsWorldInfoEntry(messages[insertAt]);
-    if (block.opaque) markAsOpaqueMacroOutput(messages[insertAt]);
+    messages.splice(insertAt, 0, block.message);
   }
 }
 
@@ -434,7 +456,7 @@ export interface RuntimeWorldInfoChatPlacementEntry {
   content: string;
   readonly entryLabel: string;
   readonly orderValue: number;
-  readonly placement: WorldInfoInterceptorPlacementDTO;
+  readonly placement: Extract<WorldInfoRuntimePlacementDTO, { type: "chat_depth" }>;
 }
 
 export function buildRuntimeWorldInfoChatPlacements(
@@ -443,23 +465,16 @@ export function buildRuntimeWorldInfoChatPlacements(
     string,
     WorldInfoRuntimePlacementDTO
   >,
+  activationOrderById?: ReadonlyMap<string, number>,
 ): RuntimeWorldInfoChatPlacementEntry[] {
-  const placed: RuntimeWorldInfoChatPlacementEntry[] = [];
-  for (const entry of entries) {
-    const placement = placementByEntryId.get(entry.id);
-    if (!placement || placement.type !== "chat_depth") continue;
-    placed.push({
-      id: entry.id,
-      content: entry.content,
-      entryLabel: getRuntimeWorldInfoEntryLabel(entry),
-      orderValue: entry.order_value,
-      placement,
-    });
-  }
-  // Selection is priority ordered. Restore semantic insertion order with the
-  // final reversal also applying to rows that share an order value.
-  placed.sort((a, b) => b.orderValue - a.orderValue).reverse();
-  return placed;
+  const selected = entries.filter(e => placementByEntryId.get(e.id)?.type === "chat_depth");
+  return sortForInsertion(selected, activationOrderById).map(entry => ({
+    id: entry.id,
+    content: entry.content,
+    entryLabel: getRuntimeWorldInfoEntryLabel(entry),
+    orderValue: entry.order_value,
+    placement: placementByEntryId.get(entry.id) as RuntimeWorldInfoChatPlacementEntry["placement"],
+  }));
 }
 
 function placeRuntimeWorldInfoIntoTaggedHistory(
@@ -469,7 +484,7 @@ function placeRuntimeWorldInfoIntoTaggedHistory(
   fallbackIndex = messages.length,
 ): void {
   const historySequence = new Set<LlmMessage>(
-    messages.filter(isChatHistoryMessage),
+    messages.filter(isHistorySliceItem),
   );
   const emptyHistoryFallback = Math.max(
     0,
@@ -515,13 +530,17 @@ export function insertRuntimeWorldInfoIntoTaggedHistory(
   messages: LlmMessage[],
   entries: readonly RuntimeWorldInfoChatPlacementEntry[],
   fallbackIndex = messages.length,
+  includeInHistory = false,
 ): void {
   const messageByEntryId = new Map<string, LlmMessage>();
   for (const entry of entries) {
-    messageByEntryId.set(entry.id, {
+    const message: LlmMessage = {
       role: entry.placement.role,
       content: entry.content,
-    });
+      ...(includeInHistory ? { __isHistoryItem: true } : {}),
+    };
+    if (entry.placement.owned) markAsOpaqueMacroOutput(message);
+    messageByEntryId.set(entry.id, message);
   }
   placeRuntimeWorldInfoIntoTaggedHistory(
     messages,
@@ -538,13 +557,19 @@ export function repositionRuntimeWorldInfoInTaggedHistory(
   messages: LlmMessage[],
   entries: readonly RuntimeWorldInfoChatPlacementEntry[],
 ): void {
-  if (entries.length === 0) return;
+  const blocks: { message: LlmMessage; depth: number }[] = [];
   const entryIds = new Set(entries.map((entry) => entry.id));
   const messageByEntryId = new Map<string, LlmMessage>();
   let fallbackIndex = messages.length;
   let write = 0;
   for (let read = 0; read < messages.length; read++) {
-    const message = messages[read];
+    const message: SliceBlock = messages[read];
+    if (message[sliceDepth] !== undefined) {
+      blocks.push({ message, depth: message[sliceDepth] });
+      delete message[sliceDepth];
+      fallbackIndex = Math.min(fallbackIndex, write);
+      continue;
+    }
     const entryId = getRuntimeWorldInfoPlacementId(message);
     if (entryId && entryIds.has(entryId)) {
       if (messageByEntryId.size === 0) fallbackIndex = write;
@@ -553,14 +578,13 @@ export function repositionRuntimeWorldInfoInTaggedHistory(
     }
     messages[write++] = message;
   }
-  if (messageByEntryId.size === 0) return;
+  if (!messageByEntryId.size && !blocks.length) return;
   messages.length = write;
-  placeRuntimeWorldInfoIntoTaggedHistory(
-    messages,
-    entries,
-    messageByEntryId,
-    fallbackIndex,
-  );
+  if (messageByEntryId.size) {
+    placeRuntimeWorldInfoIntoTaggedHistory(messages, entries, messageByEntryId, fallbackIndex);
+  }
+  // Risu inserts depth lore before slicing. Surviving boundaries count those entries too.
+  if (blocks.length) placeHistoryBlocks(messages, blocks, fallbackIndex);
 }
 
 function getRuntimeWorldInfoEntryLabel(
@@ -654,7 +678,9 @@ function stripEmptyTextParts(result: LlmMessage[]): void {
     const msg = result[read];
 
     if (typeof msg.content === "string") {
-      if (msg.content.trim().length > 0) {
+      // The owner slices tagged depth entries before discarding blank output.
+      if (msg.content.trim().length > 0 ||
+          (msg.__isHistoryItem && isOpaqueMacroOutputMessage(msg) && getRuntimeWorldInfoPlacementId(msg))) {
         result[write++] = msg;
       }
       continue;
@@ -1434,7 +1460,7 @@ function definePromptVariableEntry<T extends object>(target: T, key: string, val
  * Missing profile blocks and keys inherit from the preset, including legacy
  * bindings created before prompt-variable snapshots existed.
  */
-function resolveStoredPromptVariableValues(
+export function resolveStoredPromptVariableValues(
   presetValues: Record<string, Record<string, PromptVariableValue>>,
   profileValues?: PromptVariableValues,
 ): Record<string, Record<string, PromptVariableValue>> {
@@ -1538,6 +1564,43 @@ async function evaluatePresetPromptSource(
   return evaluateHostPromptSource(content, macroEnv, sourceHint);
 }
 
+async function evaluatePresetHistory(
+  examples: string,
+  messages: Message[],
+  includeEmptyOpening: boolean,
+  macroEnv: MacroEnv,
+  extensionIdentifier: string,
+  assemblyId?: string,
+  prepareFrame = false,
+): Promise<OwnedPresetHistory> {
+  const presetHistoryTurns = messages.map(msg => ({
+    role: getMessageRole(msg),
+    content: macroEnv.ownedPresetFrame?.contents.get(msg.id) ?? shieldMessageLiterals(msg.content, msg),
+    greeting: msg.extra?.greeting === true,
+  }));
+  if (includeEmptyOpening) presetHistoryTurns.unshift({ role: "assistant", content: "", greeting: true });
+  const { history } = await evaluateForPromptAssembly(examples, {
+    ...macroEnv,
+    ...(prepareFrame ? { commit: false } : {}),
+    extra: { ...macroEnv.extra, presetHistoryTurns, ...(prepareFrame ? { presetHistoryFrame: true } : {}) },
+  }, {
+    phase: "prompt",
+    sourceHint: "prompt_source:preset_history",
+    sourceOwner: { extensionIdentifier },
+    alwaysDispatchOwned: true,
+    assemblyId,
+  });
+  const valid = (turn: { role: string; content: string }) => typeof turn?.content === "string"
+    && (turn.role === "system" || turn.role === "user" || turn.role === "assistant");
+  if (!history || !Array.isArray(history.examples) || !Array.isArray(history.turns)
+    || history.turns.length !== presetHistoryTurns.length
+    || ![...history.examples].every(e => valid(e) && (e.name === undefined || typeof e.name === "string"))
+    || ![...history.turns].every(t => valid(t) && (t.nameAdded === undefined || typeof t.nameAdded === "boolean"))) {
+    throw new OwnedMacroResultError(extensionIdentifier, "Invalid history result or mismatched turn count");
+  }
+  return history;
+}
+
 async function evaluatePromptBlockContent(
   content: string,
   macroEnv: MacroEnv,
@@ -1625,10 +1688,11 @@ export function resolvePromptVariables(
   preset: Preset | null,
   profileValues?: PromptVariableValues,
 ): void {
-  const presetValues = (preset?.metadata?.promptVariables ?? {}) as Record<
-    string,
-    Record<string, PromptVariableValue>
-  >;
+  applyPromptVariables(env, collectPromptVariables(blocks, preset, profileValues));
+}
+
+function collectPromptVariables(blocks: PromptBlock[], preset: Preset | null, profileValues?: PromptVariableValues) {
+  const presetValues = (preset?.metadata?.promptVariables ?? {}) as PromptVariableValues;
   const stored = resolveStoredPromptVariableValues(presetValues, profileValues);
 
   const values: Record<string, string | number> = {};
@@ -1669,12 +1733,16 @@ export function resolvePromptVariables(
     }
   }
 
-  env.extra.promptVariables = values;
-  env.extra.promptVariablesByBlock = byBlock;
-  env.extra.promptVariableDefaults = defaults;
-  env.extra.promptVariableDefaultsByBlock = defaultsByBlock;
-  env.extra.promptVariableSelections = selections;
-  env.extra.promptVariableSelectionsByBlock = selectionsByBlock;
+  return {
+    promptVariables: values, promptVariablesByBlock: byBlock,
+    promptVariableDefaults: defaults, promptVariableDefaultsByBlock: defaultsByBlock,
+    promptVariableSelections: selections, promptVariableSelectionsByBlock: selectionsByBlock,
+  };
+}
+
+function applyPromptVariables(env: MacroEnv, snapshot: ReturnType<typeof collectPromptVariables>) {
+  Object.assign(env.extra, snapshot);
+  const values = snapshot.promptVariables;
 
   // Seed the local-variables Map so {{getvar::name}} resolves to the same
   // value as {{var::name}} outside a defining block. While a block renders,
@@ -1719,7 +1787,7 @@ function detectPromptContentPlacements(
   blocks: PromptBlock[],
   generationType: GenerationType,
   characterTags: string[],
-  skipNativeMacroScan = false,
+  ownerMetadata?: { blockMeta?: Record<string, { type?: string }> },
 ): { memory: boolean; databank: boolean; systemPrompt: boolean; postHistoryInstructions: boolean } {
   const usage = { memory: false, databank: false, systemPrompt: false, postHistoryInstructions: false };
   for (const block of blocks) {
@@ -1727,11 +1795,15 @@ function detectPromptContentPlacements(
     // This lets presets suppress a card field without fallback re-injecting it.
     if (block.marker === "system_prompt") usage.systemPrompt = true;
     if (block.marker === "post_history_instructions") usage.postHistoryInstructions = true;
-    if (skipNativeMacroScan) continue;
-    if (!block.enabled || !block.content) continue;
+    if (!block.enabled) continue;
     if (block.injectionTrigger?.length && !block.injectionTrigger.includes(generationType)) continue;
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, characterTags)) continue;
-    if (block.marker && STRUCTURAL_MARKERS.has(block.marker)) continue;
+    if (ownerMetadata) {
+      // An owned memory slot can have an empty template. Only active slots suppress fallback.
+      if (ownerMetadata.blockMeta?.[block.id]?.type === "memory") usage.memory = true;
+      continue;
+    }
+    if (!block.content || (block.marker && STRUCTURAL_MARKERS.has(block.marker))) continue;
 
     const pendingNodes: AstNode[] = [...parse(block.content)];
     while (pendingNodes.length > 0) {
@@ -2073,7 +2145,7 @@ export async function assemblePrompt(
     preset = prefetchedPreset;
   }
 
-  const presetOwner = ctx.worldInfoQuery
+  const presetOwner = ctx.worldInfoQuery && !ctx.worldInfoQuery.ownedPresetSnapshot
     ? null
     : resolvePresetSourceOwner(preset, ctx.userId);
   const assemblyId = presetOwner ? uuidv4() : undefined;
@@ -2364,14 +2436,98 @@ export async function assemblePrompt(
   const normalizedWorldInfoSettings = normalizeWorldInfoSettings(
     configuredWorldInfoSettings,
   );
+  // Lore selection and block evaluation must see the same request-local values.
+  const profilePromptVariables = resolvedProfile.binding?.prompt_variables;
+  const promptVariables = collectPromptVariables(blocks, preset, profilePromptVariables);
+  initMacros();
+  const groupCharsMap = pf?.groupCharacters;
+  const resolveCharName = (cid: string) => {
+    const char =
+      groupCharsMap?.get(cid) ?? charactersSvc.getCharacter(ctx.userId, cid);
+    return char ? getEffectiveCharacterName(char) : undefined;
+  };
+  const groupCharacterNames = resolveGroupCharacterNames(chat, resolveCharName);
+  const mutedIds = chatsSvc.getGroupMutedIds(chat);
+  const groupNotMutedNames =
+    groupCharacterNames && mutedIds.length > 0
+      ? resolveGroupCharacterNames(chat, (cid) =>
+          mutedIds.includes(cid) ? undefined : resolveCharName(cid),
+        )
+      : undefined;
+  const focusedCharacter = resolveCharacterWithAlternateFields(character, chat);
+  // Resolve alternate field overrides, apply group card merge/swap mode, then
+  // group scenario override. This is done at assembly time so chat settings and
+  // mute state cannot be ignored by an older client payload.
+  const effectiveCharacter = resolveGroupScenarioOverride(
+    buildGroupMergedCharacter(
+      focusedCharacter,
+      chat,
+      ctx.userId,
+      groupCharsMap,
+    ),
+    chat,
+    ctx.userId,
+  );
+
+  const macroEnv: MacroEnv = buildEnv({
+    userId: ctx.userId,
+    presetHistory,
+    character: effectiveCharacter,
+    focusedCharacter,
+    persona,
+    chat,
+    messages,
+    generationType: ctx.generationType,
+    commit: ctx.worldInfoQuery ? false : ctx.macroCommit,
+    connection,
+    rejectedSwipe: ctx.rejectedSwipe,
+    userInput: ctx.userInput,
+    groupCharacterNames,
+    groupNotMutedNames,
+    targetCharacterId: ctx.targetCharacterId,
+    targetCharacterName: ctx.targetCharacterId
+      ? getEffectiveCharacterName(focusedCharacter)
+      : undefined,
+    signal: ctx.signal,
+  });
+  if (preset) {
+    macroEnv.extra.presetId = preset.id;
+    macroEnv.extra.presetMetadata = preset.metadata || {};
+  }
+  macroEnv.extra.promptActivation = promptActivation;
+  macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
+
+  // Prompt variables — resolve creator-defined schemas + end-user overrides and
+  // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
+  // can read consistent values across every block in this assembly.
+  applyPromptVariables(macroEnv, promptVariables);
+
+  // A preset may read a turn before the history block renders it. Keep the source and the request-local frame separate.
+  let scanMessages = messages;
+  if (presetOwner && promptBehavior.ownerMessageFrame) {
+    scanMessages = messages.filter(m => m.extra?.hidden !== true);
+    const visible = scanMessages.filter(m => m.extra?.greeting !== true);
+    if (visible.some(m => /\{[{#]|<(?:user|bot|char)>/i.test(m.content))) {
+      const frame = await evaluatePresetHistory("", visible, false, macroEnv, presetOwner.extensionIdentifier, assemblyId, true);
+      const variables = frame.variables === undefined ? {} : frame.variables;
+      if (!variables || typeof variables !== "object" || Array.isArray(variables) ||
+          Object.values(variables).some(value => typeof value !== "string")) {
+        throw new OwnedMacroResultError(presetOwner.extensionIdentifier, "Invalid history frame variables");
+      }
+      const contents = new Map(visible.map((m, i) => [m.id, frame.turns[i].content]));
+      macroEnv.ownedPresetFrame = { contents, variables: { ...variables } };
+      scanMessages = scanMessages.map(m => contents.has(m.id) ? { ...m, content: contents.get(m.id)! } : m);
+    }
+  }
   const interception = await worldInfoInterceptorChain.run(
     wiEntries,
     {
       purpose: ctx.worldInfoQuery ? "query" : "prompt",
+      dryRun: !!ctx.worldInfoQuery || ctx.macroCommit === false,
       chatId: ctx.chatId,
       characterId: character.id,
       userId: ctx.userId,
-      messages: messages.map((m) => {
+      messages: scanMessages.map((m) => {
         const extra = (m.extra ?? {}) as { greeting?: unknown; greeting_index?: unknown };
         const isGreeting = extra.greeting === true;
         const greetingIndex =
@@ -2389,7 +2545,7 @@ export async function assemblePrompt(
           index_in_chat: m.index_in_chat,
         };
       }),
-      chatTurn: messages.length,
+      chatTurn: scanMessages.length,
       chatMetadata: chat.metadata ?? {},
       activationSettings: {
         globalScanDepth: normalizedWorldInfoSettings.globalScanDepth,
@@ -2397,7 +2553,19 @@ export async function assemblePrompt(
       },
     },
     ctx.userId,
-    wiSources.bookSourceMap
+    wiSources.bookSourceMap,
+    presetOwner?.extensionIdentifier,
+    presetOwner && preset ? {
+      id: preset.id,
+      metadata: preset.metadata?.[presetOwner.extensionIdentifier],
+      userName: macroEnv.names.user,
+      charName: macroEnv.names.char,
+      personaText: macroEnv.character.persona,
+      model: macroEnv.system.model,
+      promptVariables: { ...promptVariables.promptVariables },
+      promptVariableDefaults: { ...promptVariables.promptVariableDefaults },
+      ...(macroEnv.ownedPresetFrame ? { frameVariables: macroEnv.ownedPresetFrame.variables } : {}),
+    } : undefined,
   );
   for (const [bookId, source] of interception.additionalBookSources ?? []) wiSources.bookSourceMap.set(bookId, source);
   const worldInfoSettings: WorldInfoSettings = {
@@ -2424,18 +2592,28 @@ export async function assemblePrompt(
       worldInfoSettings,
     );
   }
+  const namedOutletIds = new Set<string>();
+  for (const [id, target] of interception.placementByEntryId) {
+    if (target.ownerData || (target.type === "outlet_only" && target.slotName)) namedOutletIds.add(id);
+  }
+  const matchedIds = interception.notifyMatches ? new Set<string>() : undefined;
   const wiResult = profiler.measureSync(
     "world-info-keyword",
     () => activateWorldInfo({
       entries: intercepted,
-      messages,
-      chatTurn: messages.length,
+      messages: scanMessages,
+      chatTurn: scanMessages.length,
       wiState,
       settings: worldInfoSettings,
       scanCache: activationScanCache,
+      matchedIds,
+      sourceTokenBudget: interception.activationOverrides.sourceTokenBudget,
       selectionContentByEntryId: interception.selectionContentByEntryId,
+      namedOutletIds,
     }),
   );
+
+  if (matchedIds) await interception.notifyMatches!(matchedIds);
 
   // Yield after world-info activation — the keyword scanning loop above is
   // synchronous and can block for 50-200ms on large setups (hundreds of
@@ -2551,31 +2729,84 @@ export async function assemblePrompt(
       wiSources.bookNameMap,
       undefined,
       interception.selectionContentByEntryId,
-      worldInfoMergeOptions,
+      { ...worldInfoMergeOptions, namedOutletIds, sourceTokenBudget: interception.activationOverrides.sourceTokenBudget },
     ),
   );
   const runtimeWorldInfoPlacements = buildRuntimeWorldInfoChatPlacements(
     mergedWorldInfo.activatedEntries,
     interception.placementByEntryId,
+    wiResult.activationOrderById,
   );
   const runtimePlacementIds = new Set(
     runtimeWorldInfoPlacements.map((entry) => entry.id),
   );
-  const outletOnlyPlacementIds = new Set<string>();
+  const outletOnlySlots = new Set<string>();
+  const ownerRouting = new Map<string, Omit<Extract<WorldInfoRuntimePlacementDTO, { type: "outlet_only" }>, "type">>();
   for (const entry of mergedWorldInfo.activatedEntries) {
-    if (interception.placementByEntryId.get(entry.id)?.type === "outlet_only") {
-      outletOnlyPlacementIds.add(entry.id);
+    const target = interception.placementByEntryId.get(entry.id);
+    if (target?.type === "outlet_only") {
+      outletOnlySlots.add(entry.id);
+      const { type: _, ...routing } = target;
+      ownerRouting.set(entry.id, routing);
+    } else if (target?.ownerData) {
+      ownerRouting.set(entry.id, { ownerData: target.ownerData });
     }
   }
   const outputWorldInfo = orderWorldInfoForOutput(
     mergedWorldInfo.activatedEntries,
     interception.insertionOrderByEntryId,
-    ctx.worldInfoQuery ? new Set<string>() : runtimePlacementIds,
+    ctx.worldInfoQuery && !ctx.worldInfoQuery.ownedPresetSnapshot ? new Set<string>() : runtimePlacementIds,
+    wiResult.activationOrderById,
   );
+  const ownedPresetWorldInfoEntries = presetOwner || ctx.worldInfoQuery?.ownedPresetSnapshot ? outputWorldInfo.map((entry) => ({
+    id: entry.id,
+    uid: entry.uid,
+    world_book_id: entry.world_book_id,
+    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
+    comment: entry.comment,
+    content: entry.content,
+    position: outletOnlySlots.has(entry.id) ? 8 : entry.position,
+    ...ownerRouting.get(entry.id),
+    ...(entry.runtimeScan?.sourceOrder !== undefined ? { sourceOrder: entry.runtimeScan.sourceOrder } : {}),
+    ...(wiResult.activationOrderById?.has(entry.id) ? { activationOrder: wiResult.activationOrderById.get(entry.id) } : {}),
+    depth: entry.depth,
+    role: entry.role,
+    priority: entry.priority,
+    order_value: entry.order_value,
+    outlet_name: entry.outlet_name,
+    constant: entry.constant,
+    extensions: entry.extensions ?? {},
+  })) : undefined;
+
+  if (ctx.worldInfoQuery?.ownedPresetSnapshot) {
+    return { messages: [], breakdown: [], parameters: {}, ownedPresetWorldInfoEntries, ownedPresetFrame: macroEnv.ownedPresetFrame };
+  }
+  // Owner-rendered entries stay in the snapshot and budget, bypassing the native macro pass.
+  const ownedSlots = new Map<string, { before: WorldBookEntry[]; after: WorldBookEntry[] }>();
+  if (presetOwner) {
+    const lastInSlot = new Set<string>();
+    for (const entry of outputWorldInfo) {
+      const target = interception.placementByEntryId.get(entry.id);
+      if (target?.type !== "preset_block") continue;
+      const slot = ownedSlots.get(target.marker) ?? { before: [], after: [] };
+      if (target.prepend) slot[target.side].unshift(entry);
+      else slot[target.side].push(entry);
+      ownedSlots.set(target.marker, slot);
+      if (target.last) lastInSlot.add(entry.id);
+      runtimePlacementIds.add(entry.id);
+    }
+    if (lastInSlot.size) {
+      for (const slot of ownedSlots.values()) {
+        for (const entries of [slot.before, slot.after]) {
+          entries.sort((a, b) => Number(lastInSlot.has(a.id)) - Number(lastInSlot.has(b.id)));
+        }
+      }
+    }
+  }
   const excludedFromCacheIds =
-    runtimePlacementIds.size === 0 && outletOnlyPlacementIds.size === 0
+    runtimePlacementIds.size === 0 && outletOnlySlots.size === 0
       ? null
-      : new Set<string>([...runtimePlacementIds, ...outletOnlyPlacementIds]);
+      : new Set<string>([...runtimePlacementIds, ...outletOnlySlots]);
   const wiCache =
     excludedFromCacheIds === null && outputWorldInfo === mergedWorldInfo.activatedEntries
       ? mergedWorldInfo.cache
@@ -2702,85 +2933,7 @@ export async function assemblePrompt(
 
   // ---- Macro engine ----
   phaseStartedAt = performance.now();
-  initMacros();
-  const groupCharsMap = pf?.groupCharacters;
-  const resolveCharName = (cid: string) => {
-    const char =
-      groupCharsMap?.get(cid) ?? charactersSvc.getCharacter(ctx.userId, cid);
-    return char ? getEffectiveCharacterName(char) : undefined;
-  };
-  const groupCharacterNames = resolveGroupCharacterNames(chat, resolveCharName);
-  const mutedIds = chatsSvc.getGroupMutedIds(chat);
-  const groupNotMutedNames =
-    groupCharacterNames && mutedIds.length > 0
-      ? resolveGroupCharacterNames(chat, (cid) =>
-          mutedIds.includes(cid) ? undefined : resolveCharName(cid),
-        )
-      : undefined;
-  const focusedCharacter = resolveCharacterWithAlternateFields(character, chat);
-  // Resolve alternate field overrides, apply group card merge/swap mode, then
-  // group scenario override. This is done at assembly time so chat settings and
-  // mute state cannot be ignored by an older client payload.
-  const effectiveCharacter = resolveGroupScenarioOverride(
-    buildGroupMergedCharacter(
-      focusedCharacter,
-      chat,
-      ctx.userId,
-      groupCharsMap,
-    ),
-    chat,
-    ctx.userId,
-  );
-
-  const macroEnv: MacroEnv = buildEnv({
-    userId: ctx.userId,
-    presetHistory,
-    character: effectiveCharacter,
-    focusedCharacter,
-    persona,
-    chat,
-    messages,
-    generationType: ctx.generationType,
-    commit: ctx.worldInfoQuery ? false : ctx.macroCommit,
-    connection,
-    rejectedSwipe: ctx.rejectedSwipe,
-    userInput: ctx.userInput,
-    groupCharacterNames,
-    groupNotMutedNames,
-    targetCharacterId: ctx.targetCharacterId,
-    targetCharacterName: ctx.targetCharacterId
-      ? getEffectiveCharacterName(focusedCharacter)
-      : undefined,
-    signal: ctx.signal,
-  });
-  if (preset) {
-    macroEnv.extra.presetId = preset.id;
-    macroEnv.extra.presetMetadata = preset.metadata || {};
-  }
-  macroEnv.extra.promptActivation = promptActivation;
-  macroEnv.extra.activationInputSnapshots = new Map(preset ? [[preset.id, activationInputs]] : []);
-  macroEnv.ownedPresetWorldInfoEntries = presetOwner ? outputWorldInfo.map((entry) => ({
-    id: entry.id,
-    uid: entry.uid,
-    world_book_id: entry.world_book_id,
-    book_source: wiSources.bookSourceMap.get(entry.world_book_id) ?? null,
-    comment: entry.comment,
-    content: entry.content,
-    position: outletOnlyPlacementIds.has(entry.id) ? 8 : entry.position,
-    depth: entry.depth,
-    role: entry.role,
-    priority: entry.priority,
-    order_value: entry.order_value,
-    outlet_name: entry.outlet_name,
-    constant: entry.constant,
-    extensions: entry.extensions ?? {},
-  })) : undefined;
-
-  // Prompt variables — resolve creator-defined schemas + end-user overrides and
-  // surface them on env.extra so {{var::name}} / {{hasVar::name}} / {{varDefault::name}}
-  // can read consistent values across every block in this assembly.
-  const profilePromptVariables = resolvedProfile.binding?.prompt_variables;
-  resolvePromptVariables(macroEnv, blocks, preset, profilePromptVariables);
+  macroEnv.ownedPresetWorldInfoEntries = ownedPresetWorldInfoEntries;
 
   // A select variable may choose an in-memory insertion profile for its own
   // block. Project that configuration before ordering/rendering, rather than
@@ -3005,6 +3158,7 @@ export async function assemblePrompt(
   };
   profiler.addPhase("databank-retrieval", performance.now() - phaseStartedAt);
 
+  const ownerMetadata = presetOwner ? (preset?.metadata?.[presetOwner.extensionIdentifier] ?? {}) : undefined;
   const {
     memory: macroHandlesMemory,
     databank: macroHandlesDatabank,
@@ -3014,7 +3168,7 @@ export async function assemblePrompt(
     effectiveBlocks,
     ctx.generationType,
     focusedCharacter.tags,
-    presetOwner !== null,
+    ownerMetadata,
   );
 
   // ---- Resolve #mentions in user messages ----
@@ -3113,7 +3267,7 @@ export async function assemblePrompt(
   // Flattened into a single loop across all buckets with cooperative yields
   // every 8 entries so /generate/stop can land during large lorebooks.
   {
-    const allWiEntries: Array<{ content: string }>[] = [
+    const allWiEntries: Array<{ content: string } | RuntimeWorldInfoChatPlacementEntry>[] = [
       wiCache.before,
       wiCache.after,
       wiCache.anBefore,
@@ -3133,15 +3287,23 @@ export async function assemblePrompt(
         } else if (ctx.signal?.aborted) {
           throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        entry.content = (
-          await evaluateForPromptAssembly(entry.content, macroEnv)
-        ).text;
+        if (presetOwner && "placement" in entry && entry.placement.owned) {
+          entry.content = await evaluatePresetPromptSource(
+            entry.content,
+            { ...macroEnv, extra: { ...macroEnv.extra, worldInfoEntryId: entry.id } },
+            "prompt_source:preset_setting", presetOwner, assemblyId,
+          );
+        } else {
+          entry.content = (await evaluateForPromptAssembly(entry.content, macroEnv)).text;
+        }
       }
     }
   }
   pruneEmptyWorldInfoCacheEntries(wiCache);
+  const historyPrefix = !!presetOwner && promptBehavior.includeNewChatPromptInHistory === true;
   for (let index = runtimeWorldInfoPlacements.length - 1; index >= 0; index--) {
-    if (runtimeWorldInfoPlacements[index].content.trim().length === 0) {
+    const entry = runtimeWorldInfoPlacements[index];
+    if (!(historyPrefix && entry.placement.owned) && !entry.content.trim()) {
       runtimeWorldInfoPlacements.splice(index, 1);
     }
   }
@@ -3223,11 +3385,44 @@ export async function assemblePrompt(
   // blocks like chat_history, which push several messages before the loop
   // advances. The final block's after-entries are flushed after the loop.
   let pendingPinnedAfter: PinnedMarkerEntry[] | null = null;
+  let pendingOwnedAfter: { block: PromptBlock; entries: WorldBookEntry[] } | undefined;
+  const sharedEntries = new Map<string, LlmMessage>();
+  const emitOwnedEntries = async (block: PromptBlock, entries: WorldBookEntry[]) => {
+    for (const entry of entries) {
+      ctx.signal?.throwIfAborted();
+      const shared = sharedEntries.get(entry.id);
+      const content = shared && typeof shared.content === "string" ? shared.content : await evaluatePromptBlockContent(
+        block.content || "",
+        { ...macroEnv, extra: { ...macroEnv.extra, worldInfoEntryId: entry.id } },
+        block, presetOwner, assemblyId,
+      );
+      if (!content.trim()) continue;
+      const role = entry.role === "user" || entry.role === "assistant" ? entry.role : "system";
+      const name = formatWorldInfoBreakdownName(`WI @ ${block.marker ?? block.name}`, getRuntimeWorldInfoEntryLabel(entry));
+      if (block.position === "in_history") {
+        pendingDepthBlocks.push({
+          role, content, depth: Math.max(0, block.depth || 0), blockName: name, blockId: block.id,
+          worldInfo: true, opaque: true,
+        });
+      } else {
+        const message = shared ?? markAsWorldInfoEntry({ role, content });
+        const target = interception.placementByEntryId.get(entry.id);
+        if (target?.type === "preset_block" && target.shared) sharedEntries.set(entry.id, message);
+        markAsOpaqueMacroOutput(message);
+        result.push(message);
+        breakdown.push({ type: "world_info", name, role, content });
+      }
+    }
+  };
 
   for (const block of effectiveBlocks) {
     // Flush the previous block's marker-pinned "after" entries before this
     // iteration emits anything. Runs unconditionally — it belongs to the
     // previous block, so it must land even if this block is skipped below.
+    if (pendingOwnedAfter) {
+      await emitOwnedEntries(pendingOwnedAfter.block, pendingOwnedAfter.entries);
+      pendingOwnedAfter = undefined;
+    }
     if (pendingPinnedAfter) {
       pushPinnedMarkerEntries(result, breakdown, pendingPinnedAfter);
       pendingPinnedAfter = null;
@@ -3256,22 +3451,27 @@ export async function assemblePrompt(
     if (!promptBlockMatchesCharacterTags(block.characterTagTrigger, focusedCharacter.tags)) {
       continue;
     }
-    // Structural world-info slots are unique. Presets can acquire duplicate
-    // markers during import/merge, while their independent display names can
-    // hide the collision (for example, a second marker named "Databank").
-    // Skip duplicates before marker-pinned entries are handled as those would
-    // otherwise be repeated too.
-    if (block.marker === "world_info_before" && hasWiBefore) continue;
-    if (block.marker === "world_info_after" && hasWiAfter) continue;
-    // Marker-pinned WI: emit this block's "before" entries ahead of its own
-    // output, and queue its "after" entries for the next-iteration flush.
-    const pin = block.marker ? pinnedByMarker.get(block.marker) : undefined;
+    // Native markers and their pins run once. Owned placements follow every authored block.
+    const repeatedWorldInfo = (block.marker === "world_info_before" && hasWiBefore)
+      || (block.marker === "world_info_after" && hasWiAfter);
+    const pin = block.marker && !repeatedWorldInfo ? pinnedByMarker.get(block.marker) : undefined;
     if (pin) {
       pushPinnedMarkerEntries(result, breakdown, pin.before);
       if (pin.after.length > 0) {
         pendingPinnedAfter = pin.after;
       }
     }
+
+    // Only the first description may carry a native marker. Its owned siblings have independent wrappers.
+    const ownerBlockType = ownerMetadata?.blockMeta?.[block.id]?.type;
+    const slotMarker = block.marker ?? (ownerBlockType === "description" ? "char_description" : ownerBlockType);
+    const slot = slotMarker ? ownedSlots.get(slotMarker) : undefined;
+    if (slot) {
+      if (slot.before.length) await emitOwnedEntries(block, slot.before);
+      if (slot.after.length) pendingOwnedAfter = { block, entries: slot.after };
+    }
+
+    if (repeatedWorldInfo) continue;
 
     // ---- Handle by marker type ----
 
@@ -3306,8 +3506,37 @@ export async function assemblePrompt(
         });
       }
 
-      // SillyTavern uses this prompt to mark the start of history on every request.
-      if (importedFromSillyTavern || isGenuinelyNewChat(messages)) {
+      const historyMode = promptBehavior.ownerHistory;
+      const renderedTurns = new Map<string, OwnedPresetHistory["turns"][number]>();
+      let renderedOpening: OwnedPresetHistory["turns"][number] | undefined;
+      const ownerHistory = presetOwner && (historyMode === "all" || historyMode === "macros");
+      if (ownerHistory) {
+        const selected = effectiveHistoryMessages.filter(msg =>
+          msg.extra?.hidden !== true && !cortexHistoryPlan?.replacedMessageIds.has(msg.id)
+          && !cortexHistoryPlan?.replacements.has(msg.id)
+          && (historyMode === "all" || /\{[{#]|<(?:user|bot|char|Thoughts)>/i.test(msg.content)));
+        const examples = effectiveCharacter.mes_example ?? "";
+        // A full-history template may add a name to the otherwise empty opening of a solo card.
+        const emptyOpening = historyMode === "all" && !effectiveCharacter.first_mes && chat.metadata?.group !== true
+          && !messages.some(msg => msg.extra?.greeting === true);
+        if (examples.trim() || selected.length || emptyOpening) {
+          const history = await evaluatePresetHistory(examples, selected, emptyOpening, macroEnv, presetOwner.extensionIdentifier, assemblyId);
+          for (const { role, content, name } of history.examples) {
+            if (!content.trim()) continue;
+            result.push(markAsOpaqueMacroOutput({
+              role, content, ...(name ? { name } : {}), __isHistoryItem: true,
+              ...(role === "system" ? { __isHistoryPrefix: true } : {}),
+            }));
+            breakdown.push({ type: "block", name: "Example", role, content });
+          }
+          if (emptyOpening) renderedOpening = history.turns[0];
+          selected.forEach((msg, i) => renderedTurns.set(msg.id, history.turns[i + Number(emptyOpening)]));
+        }
+      }
+
+      // Some owners slice the prompt prefix and the real turns as one history.
+      const repeatSeparator = importedFromSillyTavern || historyPrefix;
+      if (repeatSeparator || isGenuinelyNewChat(messages)) {
         const {
           prompt: newChatPrompt,
           label: newChatPromptLabel,
@@ -3324,10 +3553,12 @@ export async function assemblePrompt(
             assemblyId,
           );
           const trimmed = resolved.trim();
-          if (trimmed && (importedFromSillyTavern || !isDecorativeNewChatSeparator(trimmed))) {
+          if (trimmed && (repeatSeparator || !isDecorativeNewChatSeparator(trimmed))) {
             const content = importedFromSillyTavern || presetOwner ? resolved : trimmed;
             const msg: LlmMessage = { role: "system", content };
-            if (importedFromSillyTavern) standaloneHistorySeparators.add(msg);
+            if (repeatSeparator) standaloneHistorySeparators.add(msg);
+            // A synthetic prefix has no persisted ID. Preserve it across source metadata validation.
+            if (historyPrefix) msg.__isHistoryPrefix = true;
             if (presetOwner) markAsOpaqueMacroOutput(msg);
             result.push(msg);
             breakdown.push({
@@ -3338,6 +3569,14 @@ export async function assemblePrompt(
             });
           }
         }
+      }
+
+      if (renderedOpening?.content.trim()) {
+        const { role, content, nameAdded } = renderedOpening;
+        result.push(markAsOpaqueMacroOutput({
+          role, content, __isHistoryItem: true, ...(nameAdded ? { __historyNameAdded: true } : {}),
+        }));
+        breakdown.push({ type: "block", name: "Opening", role, content });
       }
 
       // Multiplayer: inject the cast of remote participants (name + persona)
@@ -3409,7 +3648,8 @@ export async function assemblePrompt(
         } else if (ctx.signal?.aborted) {
           throw ctx.signal.reason ?? new DOMException("Aborted", "AbortError");
         }
-        const role = getMessageRole(msg);
+        const rendered = renderedTurns.get(msg.id);
+        const role = rendered?.role ?? getMessageRole(msg);
         const replacement = cortexHistoryPlan?.replacements.get(msg.id);
         if (replacement) {
           result.push(markAsChatHistory({
@@ -3424,13 +3664,13 @@ export async function assemblePrompt(
         // alloc) when no markers are present. This mirrors the evaluator's own
         // fast-path but avoids the function-call overhead and 4 string scans
         // that evaluate() performs before reaching its early return.
-        const rawContent = shieldMessageLiterals(msg.content, msg);
+        const rawContent = rendered?.content ?? shieldMessageLiterals(msg.content, msg);
         const needsEval =
           rawContent.includes("{{") ||
           rawContent.includes("<USER>") ||
           rawContent.includes("<BOT>") ||
           rawContent.includes("<CHAR>");
-        const visibleResolvedContent = needsEval
+        const visibleResolvedContent = !rendered && needsEval
           ? await withJsonBlocksProtected(rawContent, macroEnv, async (protectedContent) =>
               healFormattingArtifacts(
                 (await evaluateForPromptAssembly(protectedContent, macroEnv)).text,
@@ -3439,7 +3679,7 @@ export async function assemblePrompt(
           : rawContent;
         const resolvedContent = appendAssociativeRegexContext(visibleResolvedContent, msg);
         const attachments = attachmentsForContext(msg, generatedImageContextPolicy);
-        if (msg.extra?.image_gen && resolvedContent.trim().length === 0 && attachments.length === 0) {
+        if ((rendered || msg.extra?.image_gen) && resolvedContent.trim().length === 0 && attachments.length === 0) {
           continue;
         }
 
@@ -3451,6 +3691,7 @@ export async function assemblePrompt(
             ? msg.name
             : null;
         const contentForPrompt = mpSpeaker ? `${mpSpeaker}: ${resolvedContent}` : resolvedContent;
+        const reasoning = role === "assistant" ? getStoredReasoningCarrier(msg, connection) : {};
 
         if (attachments.length > 0) {
           // Build multipart content: text + attachment parts. Skip the text part
@@ -3494,7 +3735,7 @@ export async function assemblePrompt(
           if (parts.length > 0) {
             result.push(
               markAsChatHistory(
-                { role, content: parts, ...getStoredReasoningCarrier(msg, connection) },
+                { role, content: parts, ...reasoning },
                 source,
                 contextAnchorProtected,
               ),
@@ -3505,7 +3746,7 @@ export async function assemblePrompt(
                 {
                   role,
                   content: contentForPrompt,
-                  ...getStoredReasoningCarrier(msg, connection),
+                  ...reasoning,
                 },
                 source,
                 contextAnchorProtected,
@@ -3518,7 +3759,7 @@ export async function assemblePrompt(
               {
                 role,
                 content: contentForPrompt,
-                ...getStoredReasoningCarrier(msg, connection),
+                ...reasoning,
               },
               {
                 id: msg.id,
@@ -3529,6 +3770,14 @@ export async function assemblePrompt(
                 msg.index_in_chat >= contextAnchorIndex,
             ),
           );
+        }
+        if (ownerHistory && msg.extra?.greeting === true) {
+          result[result.length - 1].__isHistoryGreeting = true;
+        }
+        if (rendered) {
+          const message = markAsOpaqueMacroOutput(result[result.length - 1]);
+          if (rendered.nameAdded) message.__historyNameAdded = true;
+          if (role === "system") standaloneHistorySeparators.add(message);
         }
         historyCount++;
       }
@@ -3580,12 +3829,10 @@ export async function assemblePrompt(
         }
       }
 
-      // Merge consecutive user messages (queued messages) into single LLM turns
-      historyCount = mergeConsecutiveUserMessages(
-        result,
-        firstChatIdx,
-        historyCount,
-      );
+      // A preset owner may slice individual turns or deliberately assign consecutive user roles.
+      if (!ownerHistory) {
+        historyCount = mergeConsecutiveUserMessages(result, firstChatIdx, historyCount);
+      }
 
       chatHistoryInserted = true;
       chatHistoryCount = historyCount;
@@ -3828,6 +4075,7 @@ export async function assemblePrompt(
     }
   }
   // Trailing flush: the final emitting block's marker-pinned "after" entries.
+  if (pendingOwnedAfter) await emitOwnedEntries(pendingOwnedAfter.block, pendingOwnedAfter.entries);
   if (pendingPinnedAfter) {
     pushPinnedMarkerEntries(result, breakdown, pendingPinnedAfter);
     pendingPinnedAfter = null;
@@ -3978,6 +4226,7 @@ export async function assemblePrompt(
     result,
     runtimeWorldInfoPlacements,
     firstChatIdx >= 0 ? firstChatIdx : result.length,
+    historyPrefix,
   );
   for (const entry of runtimeWorldInfoPlacements) {
     breakdown.push({
@@ -4034,7 +4283,7 @@ export async function assemblePrompt(
   // the actual tagged chat-history messages, not the tail of the full prompt.
   // This keeps them inside chat history even when post-history/system utility
   // blocks have already been appended around it.
-  insertBlocksIntoTaggedHistory(result, pendingDepthBlocks);
+  insertBlocksIntoTaggedHistory(result, pendingDepthBlocks, historyPrefix);
 
   for (const depthBlock of pendingDepthBlocks) {
     if (depthBlock.worldInfo) {
@@ -4422,6 +4671,7 @@ export async function assemblePrompt(
     character,
     persona,
     standaloneHistorySeparators,
+    sharedEntries.size ? new Set(sharedEntries.values()) : undefined,
   );
 
   // ---- Apply pending append blocks ----
@@ -4565,10 +4815,9 @@ export async function assemblePrompt(
       ctx.signal,
     )
   );
-  repositionRuntimeWorldInfoInTaggedHistory(
-    result,
-    runtimeWorldInfoPlacements,
-  );
+  if (runtimeWorldInfoPlacements.length || (historyPrefix && pendingDepthBlocks.length)) {
+    repositionRuntimeWorldInfoInTaggedHistory(result, runtimeWorldInfoPlacements);
+  }
 
   // Build memory stats for dry-run diagnostics
   const memoryStats: MemoryStats = {
@@ -5049,6 +5298,8 @@ export interface WorldInfoMergeSelection {
 }
 
 export interface WorldInfoMergeOptions {
+  sourceTokenBudget?: number;
+  namedOutletIds?: ReadonlySet<string>;
   hybridWeightMode?: embeddingsSvc.EmbeddingConfig["hybrid_weight_mode"];
 }
 
@@ -5124,6 +5375,7 @@ export function selectMergedWorldInfoEntries(
     sources,
     bookSourceMap,
     vectorFirst ? compareVectorRetrieval : undefined,
+    options.namedOutletIds,
   );
   const mergedEntryById = new Map(mergedEntries.map((entry) => [entry.id, entry]));
   const dedupResult = {
@@ -5204,6 +5456,8 @@ export function selectMergedWorldInfoEntries(
       // Selection order already includes the retrieval mode and budget priorities.
       preserveOrder: true,
       selectionContentByEntryId,
+      namedOutletIds: options.namedOutletIds,
+      sourceTokenBudget: options.sourceTokenBudget,
     },
   );
   const activatedIds = new Set(finalized.activatedEntries.map((entry) => entry.id));
@@ -5273,6 +5527,7 @@ export function mergeActivatedWorldInfoEntries(
         bookName: bookNameMap?.get(entry.world_book_id),
         estimatedTokens: estimateWorldInfoEntryTokens(
           selectionContentByEntryId?.get(entry.id) ?? entry.content,
+          entry.runtimeScan?.sourceOrder !== undefined,
         ),
       };
     });
@@ -7344,6 +7599,7 @@ function applyCompletionSettings(
   character: Character,
   persona: Persona | null,
   standaloneHistorySeparators: WeakSet<LlmMessage>,
+  sharedMessages?: ReadonlySet<LlmMessage>,
 ): void {
   const squash = settings.squashSystemMessages;
   const noSystem = settings.useSystemPrompt === false;
@@ -7360,7 +7616,7 @@ function applyCompletionSettings(
 
     // Track the original role so role conversion still permits system squashing.
     const isSystem = msg.role === "system";
-    const isMergeableSystem = isSystem && !standaloneHistorySeparators.has(msg);
+    const isMergeableSystem = isSystem && !(sliceDepth in msg) && !msg.__isHistoryItem && !msg.__isHistoryPrefix && !standaloneHistorySeparators.has(msg);
 
     if (
       squash &&
@@ -7386,7 +7642,9 @@ function applyCompletionSettings(
           "\n\n" +
           (typeof msg.content === "string" ? msg.content : "");
       }
-      result[write - 1] = { ...prev, content: newContent };
+      // A shared owner slot reuses one message across occurrences, including merged text.
+      if (sharedMessages?.has(prev)) prev.content = newContent;
+      else result[write - 1] = { ...prev, content: newContent };
       continue; // don't advance write pointer
     }
 

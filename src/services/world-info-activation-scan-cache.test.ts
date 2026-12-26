@@ -174,6 +174,19 @@ function differingViews(prefix: string): {
 }
 
 describe("world-info activation scan reuse", () => {
+  test("excludes greetings before applying depth and separates cached views", () => {
+    const chat = messages("opening", ["early", "greeting", "late"]);
+    chat[1]!.extra = { greeting: true };
+    const native = entry({ key: ["greeting"], comment: "native", scan_depth: 2 });
+    const skip = entry({ key: ["greeting"], comment: "skip", scan_depth: 2, exclude_greeting: true });
+    const deep = entry({ key: ["early"], comment: "deep", scan_depth: 2, exclude_greeting: true });
+    const scan = (entries: WorldBookEntry[], input = chat) =>
+      labels(activateWorldInfo({ entries, messages: input, chatTurn: 3, wiState: {} }));
+    expect(scan([native, skip, deep])).toEqual(["deep", "native"]);
+    expect(scan([native, { ...skip, exclude_greeting: false }, deep])).toEqual(["deep", "native", "skip"]);
+    expect(scan([native, skip, deep], chat.map(m => ({ ...m, extra: {} })))).toEqual(["native", "skip"]);
+  });
+
   test("constant-only activation does not read chat content", () => {
     let reads = 0;
     const messages = [message(() => {

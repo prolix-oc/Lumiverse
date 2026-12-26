@@ -367,6 +367,7 @@ function rowToEntry(row: any): WorldBookEntry {
     prevent_recursion: !!row.prevent_recursion,
     exclude_recursion: !!row.exclude_recursion,
     delay_until_recursion: !!row.delay_until_recursion,
+    exclude_greeting: !!row.exclude_greeting,
     use_probability: !!row.use_probability,
     vectorized: !!row.vectorized,
     vector_index_status: vectorIndexStatus,
@@ -644,7 +645,7 @@ function buildSparseEntryMutation(
       values.push(input[field] ?? null);
     }
   }
-  const boolFields = ["selective", "constant", "disabled", "group_override", "case_sensitive", "match_whole_words", "use_regex", "prevent_recursion", "exclude_recursion", "delay_until_recursion", "use_probability", "vectorized"] as const;
+  const boolFields = ["selective", "constant", "disabled", "group_override", "case_sensitive", "match_whole_words", "use_regex", "prevent_recursion", "exclude_recursion", "delay_until_recursion", "exclude_greeting", "use_probability", "vectorized"] as const;
   for (const field of boolFields) {
     if (input[field] !== undefined) {
       fields.push(`${field} = ?`);
@@ -770,6 +771,7 @@ export function normalizeImportedEntryInput(raw: any, index: number, options: { 
     "useProbability", "use_probability", "use_regex", "useRegex",
     "prevent_recursion", "preventRecursion", "exclude_recursion", "excludeRecursion",
     "delay_until_recursion", "delayUntilRecursion",
+    "exclude_greeting", "excludeGreeting",
     "priority", "sticky", "cooldown", "delay",
     "id", "entry", "uid", "vectorized", "extensions",
     "outlet_name", "outletName", "wi_marker", "wiMarker", "wi_marker_side", "wiMarkerSide",
@@ -819,6 +821,7 @@ export function normalizeImportedEntryInput(raw: any, index: number, options: { 
     prevent_recursion: importValue(raw, ext, "prevent_recursion", "preventRecursion") ?? false,
     exclude_recursion: importValue(raw, ext, "exclude_recursion", "excludeRecursion") ?? false,
     delay_until_recursion: importValue(raw, ext, "delay_until_recursion", "delayUntilRecursion") ?? false,
+    exclude_greeting: importValue(raw, ext, "exclude_greeting", "excludeGreeting") ?? false,
     priority: importValue(raw, ext, "priority") ?? 10,
     sticky: importValue(raw, ext, "sticky") ?? 0,
     cooldown: importValue(raw, ext, "cooldown") ?? 0,
@@ -1834,11 +1837,11 @@ export function createEntry(
         position, depth, role, order_value, selective, constant, disabled,
         group_name, group_override, group_weight, probability, scan_depth,
         case_sensitive, match_whole_words, automation_id,
-        use_regex, prevent_recursion, exclude_recursion, delay_until_recursion,
+        use_regex, prevent_recursion, exclude_recursion, delay_until_recursion, exclude_greeting,
         priority, sticky, cooldown, delay, selective_logic, use_probability,
         vectorized, vector_index_status, vector_indexed_at, vector_index_error,
         extensions, created_at, updated_at, folder, tags
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       id, worldBookId, uid,
@@ -1865,6 +1868,7 @@ export function createEntry(
       input.prevent_recursion ? 1 : 0,
       input.exclude_recursion ? 1 : 0,
       input.delay_until_recursion ? 1 : 0,
+      input.exclude_greeting ? 1 : 0,
       input.priority ?? 10,
       input.sticky ?? 0,
       input.cooldown ?? 0,
@@ -1918,7 +1922,7 @@ export function updateEntry(
     if (input[f] !== undefined) { fields.push(`${f} = ?`); values.push(input[f]); }
   }
 
-  const boolFields = ["selective", "constant", "disabled", "group_override", "case_sensitive", "match_whole_words", "use_regex", "prevent_recursion", "exclude_recursion", "delay_until_recursion", "use_probability", "vectorized"] as const;
+  const boolFields = ["selective", "constant", "disabled", "group_override", "case_sensitive", "match_whole_words", "use_regex", "prevent_recursion", "exclude_recursion", "delay_until_recursion", "exclude_greeting", "use_probability", "vectorized"] as const;
   for (const f of boolFields) {
     if (input[f] !== undefined) { fields.push(`${f} = ?`); values.push(input[f] ? 1 : 0); }
   }
@@ -2087,6 +2091,7 @@ export function duplicateEntry(userId: string, entryId: string, input?: Duplicat
     prevent_recursion: existing.prevent_recursion,
     exclude_recursion: existing.exclude_recursion,
     delay_until_recursion: existing.delay_until_recursion,
+    exclude_greeting: existing.exclude_greeting,
     priority: existing.priority,
     sticky: existing.sticky,
     cooldown: existing.cooldown,
@@ -2462,6 +2467,7 @@ export async function bulkOperateEntries(
           prevent_recursion: entry.prevent_recursion,
           exclude_recursion: entry.exclude_recursion,
           delay_until_recursion: entry.delay_until_recursion,
+          exclude_greeting: entry.exclude_greeting,
           priority: entry.priority,
           sticky: entry.sticky,
           cooldown: entry.cooldown,
@@ -2622,11 +2628,11 @@ function bulkInsertEntries(
       position, depth, role, order_value, selective, constant, disabled,
       group_name, group_override, group_weight, probability, scan_depth,
       case_sensitive, match_whole_words, automation_id,
-      use_regex, prevent_recursion, exclude_recursion, delay_until_recursion,
+      use_regex, prevent_recursion, exclude_recursion, delay_until_recursion, exclude_greeting,
       priority, sticky, cooldown, delay, selective_logic, use_probability,
       vectorized, vector_index_status, vector_indexed_at, vector_index_error,
       extensions, created_at, updated_at, folder, tags
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
 
   let aborted = false;
@@ -2681,6 +2687,7 @@ function bulkInsertEntries(
           input.prevent_recursion ? 1 : 0,
           input.exclude_recursion ? 1 : 0,
           input.delay_until_recursion ? 1 : 0,
+          input.exclude_greeting ? 1 : 0,
           input.priority ?? 10,
           input.sticky ?? 0,
           input.cooldown ?? 0,
@@ -2946,6 +2953,7 @@ function entryToCharacterBookSpec(entry: WorldBookEntry, index: number): Record<
     prevent_recursion: entry.prevent_recursion,
     exclude_recursion: entry.exclude_recursion,
     delay_until_recursion: entry.delay_until_recursion,
+    exclude_greeting: entry.exclude_greeting,
     group_override: entry.group_override,
     group_weight: entry.group_weight,
     probability: entry.probability,
@@ -2986,7 +2994,7 @@ function entryToSillyTavern(entry: WorldBookEntry, i: number): Record<string, an
       "keys", "secondary_keys", "enabled", "disabled", "insertion_order", "order_value",
       "case_sensitive", "match_whole_words", "group_override", "group_weight",
       "scan_depth", "automation_id", "prevent_recursion", "exclude_recursion",
-      "delay_until_recursion", "outlet_name", "role", "folder", "tags", "revision",
+      "delay_until_recursion", "exclude_greeting", "outlet_name", "role", "folder", "tags", "revision",
     ].includes(key))),
     uid: i,
     key: entry.key,
@@ -3014,6 +3022,7 @@ function entryToSillyTavern(entry: WorldBookEntry, i: number): Record<string, an
     preventRecursion: entry.prevent_recursion,
     excludeRecursion: entry.exclude_recursion,
     delayUntilRecursion: entry.delay_until_recursion ? 1 : 0,
+    excludeGreeting: entry.exclude_greeting ? 1 : 0,
     priority: entry.priority,
     sticky: entry.sticky,
     cooldown: entry.cooldown,

@@ -1,11 +1,16 @@
-import { afterEach, expect, test } from 'bun:test';
+import { afterEach, expect, jest, test } from 'bun:test';
 import type { ExtensionInfo, SpindleManifest } from 'lumiverse-spindle-types';
 import { WorkerHost } from './worker-host';
+import { worldInfoInterceptorChain } from './world-info-interceptor';
+import { OwnedMacroResultError } from './macro-interceptor';
 import { interceptorPipeline } from './interceptor-pipeline';
 import { INTERNAL_PRESET_METADATA_KEY } from './preset-metadata-context';
 
 const extensionId = 'interceptor-boundary-test';
-afterEach(() => interceptorPipeline.unregisterByExtension(extensionId));
+afterEach(() => {
+  interceptorPipeline.unregisterByExtension(extensionId);
+  worldInfoInterceptorChain.unregisterByExtension(extensionId);
+});
 
 function fixture(required: boolean, identifier = extensionId) {
   const host = new WorkerHost(extensionId, {
@@ -29,6 +34,56 @@ function fixture(required: boolean, identifier = extensionId) {
   internal.handleMessage({ type: 'register_interceptor', registrationId: 'registered', priority: 1, required });
   return { host, internal, posted };
 }
+
+test('registered macros get current preset variables and defaults when both scopes are granted', () => {
+  const { host } = fixture(false);
+  const worker = host as unknown as {
+    hasInstallationPermission(name: string): boolean;
+    projectMacroEnvironment(env: unknown): { extra: Record<string, unknown> };
+  };
+  const scopes = new Set(['presets', 'generation']);
+  worker.hasInstallationPermission = name => scopes.has(name);
+  const extra = {
+    presetId: 'current', promptVariables: { toggle_a: 1 }, promptVariableDefaults: { toggle_a: 0 },
+  };
+  const project = () => worker.projectMacroEnvironment({
+    character: {}, names: {}, variables: { local: new Map() }, dynamicMacros: {}, extra,
+  }).extra;
+  expect(project()).toMatchObject(extra);
+  for (const missing of ['presets', 'generation']) {
+    scopes.delete(missing);
+    for (const key of Object.keys(extra)) expect(project()).not.toHaveProperty(key);
+    scopes.add(missing);
+  }
+});
+
+test('only owned lore selection rejects worker errors, timeouts and interrupted requests', async () => {
+  const { host, internal, posted } = fixture(false);
+  internal.handleMessage({ type: 'register_world_info_interceptor' });
+  const select = (owned: boolean) => worldInfoInterceptorChain.run([], {
+    chatId: 'chat', characterId: 'character', messages: [], chatMetadata: {}, chatTurn: 0,
+    activationSettings: { globalScanDepth: 4, maxRecursionPasses: 3 },
+  }, 'user', undefined, owned ? extensionId : undefined);
+  jest.useFakeTimers();
+  try {
+    const native = select(false);
+    jest.advanceTimersByTime(10000);
+    expect((await native).entries).toEqual([]);
+    const owned = select(true);
+    expect(posted.at(-1).ctx.ownsPreset).toBe(true);
+    jest.advanceTimersByTime(10000);
+    await expect(owned).rejects.toThrow(/timed out/);
+    const error = select(true);
+    internal.handleMessage({ type: 'world_info_interceptor_result', requestId: posted.at(-1).requestId, error: 'selection failed' });
+    await expect(error).rejects.toThrow(/selection failed/);
+    const interrupted = select(true);
+    host.notifyPermissionChanged('generation', false, []);
+    await expect(interrupted).rejects.toThrow(OwnedMacroResultError);
+    expect(internal.pendingRequests.size).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 test('live revocation settles an active required interceptor and removes it from later runs', async () => {
   const { host, internal, posted } = fixture(true);

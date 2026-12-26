@@ -244,6 +244,7 @@ export function cloneEnv(env: MacroEnv): MacroEnv {
     ...(env._chatVarsDirty ? { _chatVarsDirty: true } : {}),
     ...(env.promptBlock ? { promptBlock: { ...env.promptBlock } } : {}),
     ownedPresetWorldInfoEntries: env.ownedPresetWorldInfoEntries,
+    ownedPresetFrame: env.ownedPresetFrame,
     dynamicMacros: { ...env.dynamicMacros },
     _dynamicMacrosLower: env._dynamicMacrosLower
       ? new Map(env._dynamicMacrosLower)

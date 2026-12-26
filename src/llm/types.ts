@@ -81,6 +81,11 @@ export interface LlmThinkingBlock {
 }
 
 export interface LlmMessage {
+  /** Owner-local history items participate in slices without a source message ID. */
+  __isHistoryPrefix?: true;
+  __isHistoryItem?: true;
+  __isHistoryGreeting?: true;
+  __historyNameAdded?: true;
   role: "system" | "user" | "assistant";
   content: string | LlmMessagePart[];
   name?: string;
@@ -319,7 +324,7 @@ export interface AssemblyContext {
   /** Whether macro handlers may commit side effects. Defaults to true. */
   macroCommit?: boolean;
   /** Resolve active world info without running prompt blocks or memory retrieval. */
-  worldInfoQuery?: { reserveTokens?: number };
+  worldInfoQuery?: { reserveTokens?: number; ownedPresetSnapshot?: true };
   /** Explicit override: use presetId directly, bypassing profile block states and variable values too. */
   forcePresetId?: boolean;
   generationType: GenerationType;
@@ -529,6 +534,9 @@ export interface ContextClipStats {
 }
 
 export interface AssemblyResult {
+  /** Available only to internal, read-only preset preview queries. */
+  ownedPresetWorldInfoEntries?: import("../macros/types").MacroEnv["ownedPresetWorldInfoEntries"];
+  ownedPresetFrame?: import("../macros/types").MacroEnv["ownedPresetFrame"];
   messages: LlmMessage[];
   breakdown: AssemblyBreakdownEntry[];
   parameters: Record<string, any>;

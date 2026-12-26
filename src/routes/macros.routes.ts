@@ -22,11 +22,13 @@ import {
 import type { EvaluateOptions } from "../macros/MacroEvaluator";
 import { uuidv4 } from "../utils/uuid";
 import {
+  assemblePrompt,
   normalizePromptBlockText,
   resolvePromptBlockPlacements,
   populateLumiaLoomContext,
   populateMemoryMacroContext,
   resolvePromptVariables,
+  resolveStoredPromptVariableValues,
 } from "../services/prompt-assembly.service";
 
 // Ensure macros are initialized
@@ -71,7 +73,7 @@ app.post("/resolve", async (c) => {
   seedPromptVariablesForPreview(env, body);
 
   try {
-    const ownedOptions = await prepareOwnedPreview(userId, env, body.preset_id);
+    const ownedOptions = await prepareOwnedPreview(userId, env, body);
     if (!body.template && !ownedOptions) {
       return c.json({ text: "", diagnostics: [] });
     }
@@ -157,7 +159,7 @@ app.post("/resolve-batch", async (c) => {
   }
 
   try {
-    const ownedOptions = await prepareOwnedPreview(userId, env, body.preset_id);
+    const ownedOptions = await prepareOwnedPreview(userId, env, body);
 
     const resolved: Record<string, string> = {};
     const touchedVars: Record<string, string[]> = {};
@@ -390,8 +392,13 @@ function seedPromptVariablesForPreview(env: MacroEnv, body: {
 async function prepareOwnedPreview(
   userId: string,
   env: MacroEnv,
-  presetId?: string,
+  body: {
+    preset_id?: string; connection_id?: string; persona_id?: string;
+    prompt_blocks?: PromptBlock[];
+    prompt_variables?: Record<string, Record<string, PromptVariableValue>>;
+  },
 ): Promise<EvaluateOptions | undefined> {
+  const presetId = body.preset_id;
   if (presetId === undefined) return;
   if (typeof presetId !== "string" || !presetId) {
     throw new PresetPromptOwnerError("Invalid preset_id");
@@ -404,7 +411,34 @@ async function prepareOwnedPreview(
   env.commit = false;
   env.extra.userId = userId;
   env.extra.presetId = preset.id;
-  env.extra.presetMetadata = preset.metadata || {};
+  const previewPreset = {
+    ...preset,
+    prompt_order: Array.isArray(body.prompt_blocks) ? body.prompt_blocks : preset.prompt_order,
+    metadata: {
+      ...preset.metadata,
+      promptVariables: resolveStoredPromptVariableValues(preset.metadata?.promptVariables ?? {}, body.prompt_variables),
+    },
+  };
+  env.extra.presetMetadata = previewPreset.metadata;
+  resolvePromptVariables(env, previewPreset.prompt_order, previewPreset);
+  if (env.chat.id) {
+    const snapshot = await assemblePrompt({
+      userId,
+      chatId: env.chat.id,
+      generationType: "normal",
+      connectionId: body.connection_id,
+      personaId: body.persona_id,
+      targetCharacterId: env.names.isGroupChat === "yes" ? env.extra.characterId : undefined,
+      presetOverride: previewPreset,
+      macroCommit: false,
+      worldInfoQuery: { ownedPresetSnapshot: true },
+    });
+    env.ownedPresetWorldInfoEntries = snapshot.ownedPresetWorldInfoEntries;
+    env.ownedPresetFrame = snapshot.ownedPresetFrame;
+  } else {
+    env.ownedPresetWorldInfoEntries = [];
+    env.ownedPresetFrame = undefined;
+  }
   return {
     phase: "prompt",
     sourceHint: "prompt_source:preset_block",

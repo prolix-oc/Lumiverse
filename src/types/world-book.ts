@@ -10,7 +10,36 @@ export interface WorldBook {
 
 export type WorldBookVectorIndexStatus = "not_enabled" | "pending" | "indexed" | "error";
 
+/** Spindle overrides for one activation pass. Stored entries keep their own settings. */
+export interface WorldInfoScanOptions {
+  /** Owner's source position for discovery and token selection. */
+  readonly sourceOrder?: number;
+  /** Suppress propagation of this source row for this request only. */
+  readonly preventRecursion?: true;
+  /** Match only chat text, even when earlier rows propagate. */
+  readonly excludeRecursion?: true;
+  /** Request-local priority for source-ordered entries. */
+  readonly priority?: number;
+  /** Ordered probability checks replacing the saved threshold for this request. */
+  readonly probabilities?: readonly number[];
+  readonly excludeGreeting?: boolean;
+  /** Array.slice start after greeting exclusion. Overrides the normal depth window. */
+  readonly messageStart?: number;
+  /** Replaces the primary alternatives. An empty list cannot match a keyword. */
+  readonly primaryKeys?: readonly string[];
+  /** Replaces the secondary keys. Every group must match one or more alternatives. */
+  readonly secondaryGroups?: readonly (readonly string[])[];
+  /** Any matching group vetoes a keyword match. Literal all-groups require every key in every chunk. */
+  readonly excludedGroups?: readonly { readonly keys: readonly string[]; readonly all?: boolean }[];
+  readonly matchWholeWords?: boolean;
+  /** Use /pattern/flags. With owner sourceOrder this also enables regex for the current scan. */
+  readonly regexLiterals?: boolean;
+  /** Risu literal keys ignore inline comments and use ASCII spaces for word boundaries. */
+  readonly literalMode?: "risu";
+}
+
 export interface WorldBookEntry {
+  runtimeScan?: WorldInfoScanOptions;
   folder: string;
   tags: string[];
   id: string;

@@ -127,14 +127,26 @@ With this opt-in, stored messages on characters whose extension namespace has `d
 
 Check `spindle.host.capabilities['owned-preset-evaluation-v1'] >= 1` before importing preset templates in a foreign macro dialect. Register a macro interceptor with `handlesOwnedSources: true` and save `prompt_owner: true` under `preset.metadata[manifest.identifier]`. The host rejects multiple owner claims. If the only owner is unavailable, the host rejects evaluation unless that namespace explicitly sets `prompt_owner_fallback: 'host'`.
 
-Preset blocks and supported preset prompt settings are sent to the owner using `phase: 'prompt'` and the source hints `prompt_source:preset_block` and `prompt_source:preset_setting`. Blocks can be dispatched even when empty or free of macros. Chat history and the dedicated World Info placement markers still use host assembly. Character system instructions, post-history instructions, and the author's note are available in the macro context for the owner to place explicitly. Prompt-target regex and configured message formatting can still affect the assembled request.
+Preset blocks and supported preset prompt settings are sent to the owner using `phase: 'prompt'` and the source hints `prompt_source:preset_block` and `prompt_source:preset_setting`. Blocks can be dispatched even when empty or free of macros. The host assembles history and World Info unless the owner opts into the level 2 features below. Character system instructions, post-history instructions, and the author's note are available in the macro context for the owner to place explicitly. Prompt-target regex and configured message formatting can still affect the assembled request.
+
+Level 2 of `owned-preset-evaluation-v1` adds owner-rendered history, scoped World Info placement and read-only previews. Extensions that depend on these features must check for a numeric value of at least 2 before converting an existing preset.
+
+Set `prompts.promptBehavior.ownerHistory` to `"macros"` to render marked turns or `"all"` for every visible turn. The host sends one `prompt_source:preset_history` call when it has turns or example dialogue to render. The template is the example dialogue and `ctx.env.extra.presetHistoryTurns` contains ordered objects with `role`, `content` and `greeting`. Full history includes an empty opening for a solo card with no greeting. Hidden drafts and compressed turns are excluded.
+
+Return `{ text: "", history: { examples, turns } }`. Each example contains a role, content and an optional name. Return exactly one result per input turn, with a role, content and an optional boolean `nameAdded`. A blank result omits the turn unless it contains attachments. The host keeps source identities on persisted turns only and preserves consecutive user roles.
+
+Set `ownerMessageFrame` to `true` with `ownerHistory` to resolve references before keyword selection. When a stored turn has macro syntax, the host first sends a read-only `prompt_source:preset_history` request with `ctx.env.extra.presetHistoryFrame === true`. It includes visible turns in order, excluding greetings. Return a turn for every input. The host uses only the content and keeps each original ID and role. The optional `history.variables` record contains string values scoped to the current request.
+
+The active owner's block reads, preview and final history pass share this frame. Keyword selection sees the processed text. The owner can apply formatting in the final pass. Neither stored messages nor saved variables change when preparing the frame.
+
+Set `includeNewChatPromptInHistory` to `true` on the same object to include the opening separator and placed lore in the history sequence. Interceptors can identify a synthetic separator by `__isHistoryPrefix`, an example or inserted history entry by `__isHistoryItem`, and a preformatted name by `__historyNameAdded`.
 
 | Field | Contents |
 |---|---|
 | `ctx.assemblyId` | Correlates calls for one assembly or preview batch. Token-count probes get a separate ID. |
 | `ctx.env.promptBlock` | Current block's `id`, `name`, `marker`, `role`, `position`, and `depth`, when evaluating a block. |
 | `ctx.env.extra.presetMetadata` | Preset metadata keyed by the owning extension's identifier, containing that extension's namespace. |
-| `ctx.env.extra.activatedWorldInfoEntries` | During assembly, selected entries after activation and budgeting, before native macro expansion. Entries moved to outlet-only placement report position `8`. |
+| `ctx.env.extra.activatedWorldInfoEntries` | In assembly and chat-backed owner previews, selected entries after activation and budgeting, before native macro expansion. Outlet-only entries report position `8`. A [named outlet](world-info-interceptor.md#owner-placements) carries its `slotName` separately from the source text. |
 
 Loom previews, dry runs and token-count probes pass `ctx.commit === false`. Keep extension state changes behind this flag. Spindle's macro write guard rejects host mutations covered by the guard and keeps nested macro resolves in dry mode for owned preset calls. An owner must return a string or a result with a string `text`, including when the intended output is empty.
 

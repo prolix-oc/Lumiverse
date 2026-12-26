@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initDatabase, closeDatabase } from "../db/connection";
@@ -36,9 +37,18 @@ beforeEach(() => {
     INSERT INTO settings VALUES ('owner','landingHiddenCharacterIds','["hidden-character"]');
   `);
 });
-afterEach(() => {
+afterEach(async () => {
   closeDatabase();
-  rmSync(dir, { recursive: true, force: true });
+  // The reader releases its SQLite handle asynchronously on Windows.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rm(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EBUSY" || attempt >= 10) throw error;
+      await Bun.sleep(30);
+    }
+  }
 });
 
 describe("isolated chat history reader", () => {

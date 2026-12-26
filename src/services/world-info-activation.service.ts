@@ -102,10 +102,14 @@ export interface ActivationInput {
   messages: Message[];
   chatTurn: number;           // current turn number (messages.length)
   wiState: WiState;           // mutable — updated in place
+  /** Optional output for a committing owner. Includes successful matches before grouping and budget limits. */
+  matchedIds?: Set<string>;
   settings?: Partial<WorldInfoSettings>;
   scanCache?: WorldInfoActivationScanCache;
   random?: () => number;
   selectionContentByEntryId?: ReadonlyMap<string, string>;
+  namedOutletIds?: ReadonlySet<string>;
+  sourceTokenBudget?: number;
 }
 
 export interface WorldInfoActivationScanCache {
@@ -174,6 +178,7 @@ export interface ActivationResult {
   wiState: WiState;
   stats: ActivationStats;
   activationProvenanceById: Map<string, ActivationProvenance>;
+  activationOrderById?: Map<string, number>;
   firstTriggeredForBookById: Map<string, boolean>;
 }
 
@@ -187,6 +192,7 @@ export interface FinalizedWorldInfoEntries {
 }
 
 export interface FinalizeWorldInfoOptions {
+  activationOrderById?: ReadonlyMap<string, number>;
   skipGroupLogic?: boolean;
   preserveOrder?: boolean;
   random?: () => number;
@@ -194,6 +200,8 @@ export interface FinalizeWorldInfoOptions {
   budgetPriorityById?: ReadonlyMap<string, number>;
   /** Prompt-local content used only for selection and token accounting. */
   selectionContentByEntryId?: ReadonlyMap<string, string>;
+  namedOutletIds?: ReadonlySet<string>;
+  sourceTokenBudget?: number;
 }
 
 // ─── Activation cache (short-TTL for rapid dry-run optimization) ───
@@ -253,17 +261,25 @@ function conditionalEntriesForScan(
 function computeMessageSignature(messages: readonly Message[]): string {
   const hasher = new Bun.CryptoHasher("sha256");
   for (const message of messages) {
-    hasher.update(JSON.stringify({ id: message.id, content: message.content }));
+    hasher.update(JSON.stringify({ id: message.id, content: message.content, greeting: message.extra?.greeting === true }));
     hasher.update("\0");
   }
   return hasher.digest("hex");
 }
 
-function computeWiActivationCacheKey(input: ActivationInput): string {
+function hasSourceProbability(entry: WorldBookEntry): boolean {
+  return entry.runtimeScan?.sourceOrder !== undefined && entry.use_probability &&
+    (entry.runtimeScan.probabilities?.some(value => value < 100) ?? entry.probability < 100);
+}
+
+function computeWiActivationCacheKey(input: ActivationInput): string | null {
   const entries = input.entries;
   const messages = input.messages;
   const wiState = input.wiState;
   const settings = normalizeWorldInfoSettings(input.settings);
+  // An owner must roll again on generation even when a preview used the same scan.
+  if (entries.some(e => !e.disabled && hasSourceProbability(e) &&
+      (e.constant || e.key.length > 0))) return null;
   const entrySig = entries
     .map((e) => JSON.stringify({
       id: e.id,
@@ -272,6 +288,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       key: e.key,
       keysecondary: e.keysecondary,
       content: e.content,
+      comment: e.runtimeScan?.sourceOrder !== undefined ? e.comment : undefined,
       position: e.position,
       depth: e.depth,
       role: e.role,
@@ -284,6 +301,9 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
       group_weight: e.group_weight,
       probability: e.probability,
       scan_depth: e.scan_depth,
+      exclude_greeting: e.exclude_greeting,
+      scan: e.runtimeScan,
+      namedOutlet: input.namedOutletIds?.has(e.id) || undefined,
       case_sensitive: e.case_sensitive,
       match_whole_words: e.match_whole_words,
       use_regex: e.use_regex,
@@ -309,7 +329,7 @@ function computeWiActivationCacheKey(input: ActivationInput): string {
     }
   }
   const stateSig = JSON.stringify(wiState);
-  const settingsSig = JSON.stringify(settings);
+  const settingsSig = JSON.stringify([settings, input.sourceTokenBudget]);
   const selectionSig = JSON.stringify([...input.selectionContentByEntryId ?? []]);
   return `${entrySig}::${msgSig}::${stateSig}::${settingsSig}::${selectionSig}`;
 }
@@ -342,6 +362,7 @@ function getCachedActivationResult(cacheKey: string): ActivationResult | null {
     ...cached.result,
     wiState: deepCloneWiState(cached.result.wiState),
     activationProvenanceById: cloneActivationProvenanceMap(cached.result.activationProvenanceById),
+    ...(cached.result.activationOrderById && { activationOrderById: new Map(cached.result.activationOrderById) }),
     firstTriggeredForBookById: new Map(cached.result.firstTriggeredForBookById),
   };
 }
@@ -353,6 +374,7 @@ function setCachedActivationResult(cacheKey: string, result: ActivationResult): 
       ...result,
       wiState: deepCloneWiState(result.wiState),
       activationProvenanceById: cloneActivationProvenanceMap(result.activationProvenanceById),
+      ...(result.activationOrderById && { activationOrderById: new Map(result.activationOrderById) }),
       firstTriggeredForBookById: new Map(result.firstTriggeredForBookById),
     },
     cachedAt: Date.now(),
@@ -369,7 +391,8 @@ function setCachedActivationResult(cacheKey: string, result: ActivationResult): 
  */
 export function activateWorldInfo(input: ActivationInput): ActivationResult {
   if (input.scanCache) bindWorldInfoActivationScanCache(input.scanCache, input.messages);
-  const cacheKey = input.random ? null : computeWiActivationCacheKey(input);
+  // A cached result only contains entries that survived the budget.
+  const cacheKey = input.random || input.matchedIds ? null : computeWiActivationCacheKey(input);
   const cached = cacheKey ? getCachedActivationResult(cacheKey) : null;
   if (cached) return cached;
 
@@ -398,7 +421,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     return true;
   });
 
-  // 2. Separate constants (always activate)
+  // 2. Constants bypass keyword matching. Source-ordered probabilities still roll in the scan.
   const constants: WorldBookEntry[] = [];
   const conditional: WorldBookEntry[] = [];
   for (const e of candidates) {
@@ -407,11 +430,11 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   }
 
   // 3. Evaluate conditional entries
-  const activated: WorldBookEntry[] = [...constants];
+  const activated: WorldBookEntry[] = constants.filter(e => !hasSourceProbability(e));
   const activationProvenanceById = new Map<string, ActivationProvenance>();
   const firstTriggeredForBookById = new Map<string, boolean>();
   const triggeredBooks = new Set<string>();
-  for (const entry of constants) {
+  for (const entry of activated) {
     activationProvenanceById.set(entry.id, { origin: "constant" });
     firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
     triggeredBooks.add(entry.world_book_id);
@@ -430,12 +453,15 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   }
 
   const activatedUids = new Set<string>();
-  for (const entry of constants) {
+  for (const entry of activated) {
     activatedUids.add(entry.uid);
   }
 
   const maxPasses = settings.maxRecursionPasses;
+  const activationOrderById = candidates.some(e => e.runtimeScan?.sourceOrder !== undefined)
+    ? new Map<string, number>() : undefined;
   const recursionPassesUsed = runAhoCorasickPasses({
+    activationOrderById,
     conditional, constants, messages, settings, wiState,
     activated, activatedUids, blockedByCooldown, matchedThisTurn, delayIncremented,
     maxPasses, activationProvenanceById, firstTriggeredForBookById, triggeredBooks,
@@ -469,9 +495,13 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     }
   }
 
+  if (input.matchedIds) for (const entry of activated) input.matchedIds.add(entry.id);
   const finalized = finalizeActivatedWorldInfoEntries(activated, settings, {
     random: input.random,
     selectionContentByEntryId: input.selectionContentByEntryId,
+    namedOutletIds: input.namedOutletIds,
+    sourceTokenBudget: input.sourceTokenBudget,
+    activationOrderById,
   });
 
   const stats: ActivationStats = {
@@ -491,7 +521,10 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
 
   const survivingIds = new Set(finalized.activatedEntries.map((entry) => entry.id));
   for (const id of [...activationProvenanceById.keys()]) {
-    if (!survivingIds.has(id)) activationProvenanceById.delete(id);
+    if (!survivingIds.has(id)) {
+      activationProvenanceById.delete(id);
+      activationOrderById?.delete(id);
+    }
   }
   const finalFirstTriggeredForBookById = new Map<string, boolean>();
   const survivingBooks = new Set<string>();
@@ -508,6 +541,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
     wiState,
     stats,
     activationProvenanceById,
+    ...(activationOrderById && { activationOrderById }),
     firstTriggeredForBookById: finalFirstTriggeredForBookById,
   };
   if (cacheKey) setCachedActivationResult(cacheKey, result);
@@ -524,20 +558,31 @@ export function finalizeActivatedWorldInfoEntries(
   const afterGroups = options.skipGroupLogic
     ? [...entries]
     : applyWorldInfoGroupLogic([...entries], options.random);
-  const insertableEntries = afterGroups.filter((entry) =>
-    hasMeaningfulWorldInfoContent({ content: selectionContentFor(entry, options.selectionContentByEntryId) }));
+  const insertableEntries = afterGroups.filter((entry) => {
+    // The preset owner can still edit an empty target or resolve it inside another block.
+    if (entry.runtimeScan?.sourceOrder !== undefined) return true;
+    const content = options.namedOutletIds?.has(entry.id)
+      ? entry.content : selectionContentFor(entry, options.selectionContentByEntryId);
+    return hasMeaningfulWorldInfoContent({ content });
+  });
 
   if (!options.preserveOrder) {
     insertableEntries.sort((a, b) => {
       const aPriority = options.budgetPriorityById?.get(a.id) ?? a.priority;
       const bPriority = options.budgetPriorityById?.get(b.id) ?? b.priority;
       if (bPriority !== aPriority) return bPriority - aPriority;
+      if (options.activationOrderById && (settings.maxTokenBudget > 0 || options.sourceTokenBudget !== undefined)) {
+        const left = options.activationOrderById.get(a.id);
+        const right = options.activationOrderById.get(b.id);
+        if (left !== undefined && right !== undefined) return left - right;
+        if (left !== undefined || right !== undefined) return left === undefined ? -1 : 1;
+      }
       return a.order_value - b.order_value;
     });
   }
 
   const activatedBeforeBudget = insertableEntries.length;
-  const activatedEntries = enforceBudget(insertableEntries, settings, options.selectionContentByEntryId);
+  const activatedEntries = enforceBudget(insertableEntries, settings, options.selectionContentByEntryId, options.sourceTokenBudget);
   const evictedByBudget = activatedBeforeBudget - activatedEntries.length;
 
   return {
@@ -555,8 +600,8 @@ export function finalizeActivatedWorldInfoEntries(
 // ---------------------------------------------------------------------------
 
 /** Rough token estimate: chars / 4 is a reasonable heuristic for English text. */
-export function estimateWorldInfoEntryTokens(content: string): number {
-  return Math.ceil(content.length / 4);
+export function estimateWorldInfoEntryTokens(content: string, sourceOrdered = false): number {
+  return Math.max(sourceOrdered ? 1 : 0, Math.ceil(content.length / 4));
 }
 
 function selectionContentFor(
@@ -573,7 +618,7 @@ function estimateTokens(
   let total = 0;
   for (const e of entries) {
     const content = selectionContentFor(e, selectionContentByEntryId);
-    if (content) total += estimateWorldInfoEntryTokens(content);
+    total += estimateWorldInfoEntryTokens(content, e.runtimeScan?.sourceOrder !== undefined);
   }
   return total;
 }
@@ -581,48 +626,57 @@ function estimateTokens(
 /**
  * Enforce global budget limits on activated entries.
  * Entries are already sorted by priority desc, order_value asc.
- * Constants are never evicted — they take priority over conditional entries.
+ * Native constants stay protected. Source-ordered rows compete for tokens even when always active.
  */
 function enforceBudget(
   entries: WorldBookEntry[],
   settings: WorldInfoSettings,
   selectionContentByEntryId?: ReadonlyMap<string, string>,
+  sourceTokenBudget?: number,
 ): WorldBookEntry[] {
   let result = entries;
+  const protectedConstant = (entry: WorldBookEntry) => entry.constant && entry.runtimeScan?.sourceOrder === undefined;
 
   // Max activated entries cap
   if (settings.maxActivatedEntries > 0 && result.length > settings.maxActivatedEntries) {
-    const constants: WorldBookEntry[] = [];
-    const nonConstants: WorldBookEntry[] = [];
-    for (const e of result) {
-      if (e.constant) constants.push(e);
-      else nonConstants.push(e);
+    // Reserve every constant's slot without promoting source constants above higher-ranked matches.
+    const constants = result.filter(entry => entry.constant);
+    let remaining = settings.maxActivatedEntries - constants.length;
+    const kept = constants.filter(protectedConstant);
+    for (const entry of result) {
+      if (protectedConstant(entry)) continue;
+      if (!entry.constant) {
+        if (remaining <= 0) continue;
+        remaining--;
+      }
+      kept.push(entry);
     }
-    // Allow all constants through, cap the remaining slots for conditional entries
-    const remaining = Math.max(0, settings.maxActivatedEntries - constants.length);
-    result = [...constants, ...nonConstants.slice(0, remaining)];
+    result = kept;
   }
 
   // Token budget cap
-  if (settings.maxTokenBudget > 0) {
+  if (settings.maxTokenBudget > 0 || sourceTokenBudget !== undefined) {
+    const hostLimit = settings.maxTokenBudget || Infinity;
     let totalTokens = 0;
+    let sourceTokens = 0;
     const kept: WorldBookEntry[] = [];
 
-    // Constants first (never evicted)
     for (const e of result) {
-      if (e.constant) {
+      if (protectedConstant(e)) {
         const content = selectionContentFor(e, selectionContentByEntryId);
         totalTokens += content ? estimateWorldInfoEntryTokens(content) : 0;
         kept.push(e);
       }
     }
 
-    // Non-constants in priority order until budget exhausted
     for (const e of result) {
-      if (e.constant) continue;
+      if (protectedConstant(e)) continue;
       const content = selectionContentFor(e, selectionContentByEntryId);
-      const tokens = content ? estimateWorldInfoEntryTokens(content) : 0;
-      if (totalTokens + tokens > settings.maxTokenBudget) continue;
+      const ordered = e.runtimeScan?.sourceOrder !== undefined;
+      const tokens = estimateWorldInfoEntryTokens(content, ordered);
+      if (ordered && sourceTokenBudget !== undefined && sourceTokens + tokens > sourceTokenBudget) continue;
+      if (totalTokens + tokens > hostLimit) continue;
+      if (ordered) sourceTokens += tokens;
       totalTokens += tokens;
       kept.push(e);
     }
@@ -650,6 +704,7 @@ interface AhoCorasickPassArgs {
   delayIncremented: Set<string>;
   maxPasses: number;
   activationProvenanceById: Map<string, ActivationProvenance>;
+  activationOrderById?: Map<string, number>;
   firstTriggeredForBookById: Map<string, boolean>;
   triggeredBooks: Set<string>;
   scanCache?: WorldInfoActivationScanCache;
@@ -696,6 +751,7 @@ function cloneScanState(state: ScanState, include?: ReadonlySet<string>): ScanSt
   return {
     primaryHits: new Map(selected(state.primaryHits).map(([uid, hits]) => [uid, new Set(hits)])),
     secondaryHits: new Map(selected(state.secondaryHits).map(([uid, hits]) => [uid, new Set(hits)])),
+    excluded: new Map(selected(state.excluded).map(([uid, groups]) => [uid, new Set(groups)])),
     regexCache: new Map(),
     exactMatches: new Map(selected(state.exactMatches).map(([uid, matches]) =>
       [uid, matches.map((match) => ({ ...match, source: { ...match.source } }))])),
@@ -719,7 +775,10 @@ function scanEntryCacheValue(entry: WorldBookEntry): object {
     uid: entry.uid,
     key: entry.key,
     keysecondary: entry.keysecondary,
+    selective: entry.selective,
     scan_depth: entry.scan_depth,
+    exclude_greeting: entry.exclude_greeting,
+    scan: entry.runtimeScan,
     case_sensitive: entry.case_sensitive,
     match_whole_words: entry.match_whole_words,
     use_regex: entry.use_regex,
@@ -737,19 +796,24 @@ function scanBaseState(
   settings: WorldInfoSettings,
 ): ScanState {
   const state = makeScanState();
-  const depthBuckets = new Map<string, Set<string>>();
-  const depthKey = (depth: number | null) => (depth === null ? "all" : String(depth));
+  const depthBuckets = new Map<string, { start: number; skipGreeting: boolean; scope: Set<string> }>();
   for (const entry of conditional) {
     if (entry.key.length === 0) continue;
-    const key = depthKey(entry.scan_depth ?? settings.globalScanDepth);
-    let scope = depthBuckets.get(key);
-    if (!scope) { scope = new Set(); depthBuckets.set(key, scope); }
-    scope.add(entry.uid);
+    const depth = entry.scan_depth ?? settings.globalScanDepth;
+    const skipGreeting = entry.exclude_greeting;
+    const start = entry.runtimeScan?.messageStart ?? (depth !== null && depth > 0 ? -depth : 0);
+    const key = `${start}:${skipGreeting}`;
+    let bucket = depthBuckets.get(key);
+    if (!bucket) {
+      bucket = { start, skipGreeting, scope: new Set() };
+      depthBuckets.set(key, bucket);
+    }
+    bucket.scope.add(entry.uid);
   }
-  for (const [key, scope] of depthBuckets) {
-    const depth = key === "all" ? null : Number(key);
-    const selectedMessages = depth === null || depth <= 0 || depth >= messages.length
-      ? messages : messages.slice(-depth);
+  let withoutGreeting: Message[] | undefined;
+  for (const { start, skipGreeting, scope } of depthBuckets.values()) {
+    const history = skipGreeting ? (withoutGreeting ??= messages.filter(m => m.extra?.greeting !== true)) : messages;
+    const selectedMessages = start === 0 ? history : history.slice(start);
     for (const message of selectedMessages) {
       matcher.scanChunk(maskWorldInfoScanExclusions(message.content), state, scope, {
         kind: "message",
@@ -796,18 +860,60 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
     : scanBaseState(matcher, conditional, messages, settings);
   if (!cachedBaseState && scanKey !== null) scanCache?.baseStates.set(scanKey, cloneScanState(state));
 
+  // Source-ordered rows see earlier matches in the same pass. Native rows still consume a batch per pass.
+  const order = args.activationOrderById;
+  const rows = order
+    ? [...conditional, ...constants.filter(e => e.runtimeScan?.sourceOrder !== undefined)].sort((a, b) =>
+        (a.runtimeScan?.sourceOrder ?? Infinity) - (b.runtimeScan?.sourceOrder ?? Infinity))
+    : conditional;
+  const pending = order && maxPasses > 0 ? new Set(conditional.filter(e =>
+    e.runtimeScan?.sourceOrder !== undefined && !e.exclude_recursion && !e.vectorized).map(e => e.uid)) : undefined;
+  const batch = pending ? new Set(conditional.filter(e => e.runtimeScan?.sourceOrder === undefined).map(e => e.uid)) : undefined;
+  const discover = (entry: WorldBookEntry) => {
+    if (!order || entry.runtimeScan?.sourceOrder === undefined) return;
+    order.set(entry.id, order.size);
+    if (!pending) return;
+    pending.delete(entry.uid);
+    if (pending.size && entry.content && !entry.prevent_recursion && !entry.vectorized) {
+      matcher.scanChunk(entry.content, state, pending, { kind: "recursive_entry", entryId: entry.id });
+    }
+  };
   let recursionPassesUsed = 0;
-  let newContent = constants
-    .filter((entry) => entry.content && !entry.prevent_recursion && !entry.vectorized)
-    .map((entry) => ({ entryId: entry.id, content: entry.content }));
+  // An empty ordered row can still request a new pass for previously unsuccessful rolls.
+  const propagates = (entry: WorldBookEntry) => !entry.prevent_recursion && !entry.vectorized &&
+    (entry.content.length > 0 || entry.runtimeScan?.sourceOrder !== undefined);
+  const passesProbability = (entry: WorldBookEntry) => {
+    if (!entry.use_probability) return true;
+    if (entry.runtimeScan?.sourceOrder === undefined) return entry.probability >= 100 || random() * 100 < entry.probability;
+    if (!hasSourceProbability(entry)) return true;
+    // Consume all rolls in source order even when an earlier gate failed.
+    let passed = true;
+    for (const chance of entry.runtimeScan.probabilities ?? [entry.probability]) {
+      if (random() * 100 > chance || chance <= 0) passed = false;
+    }
+    return passed;
+  };
+  let newContent = activated.filter(propagates);
+  const admit = (entry: WorldBookEntry, pass: number) => {
+    activated.push(entry);
+    activatedUids.add(entry.uid);
+    activationProvenanceById.set(entry.id, entry.constant ? { origin: "constant" } : keywordProvenance(entry, pass, state));
+    firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
+    triggeredBooks.add(entry.world_book_id);
+    if (order) discover(entry);
+    if (propagates(entry)) newContent.push(entry);
+  };
 
   for (let pass = 0; pass <= maxPasses; pass++) {
+    const scanNative = pass === 0 || newContent.some(chunk => chunk.content.length > 0);
     if (pass > 0) {
       if (newContent.length === 0) break;
       for (const chunk of newContent) {
-        matcher.scanChunk(chunk.content, state, undefined, {
+        const scope = chunk.runtimeScan?.sourceOrder !== undefined ? batch : undefined;
+        if (!chunk.content || scope?.size === 0) continue;
+        matcher.scanChunk(chunk.content, state, scope, {
           kind: "recursive_entry",
-          entryId: chunk.entryId,
+          entryId: chunk.id,
         });
       }
       newContent = [];
@@ -815,18 +921,27 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
 
     let activatedThisPass = false;
 
-    for (const entry of conditional) {
+    for (const entry of rows) {
+      if (!scanNative && entry.runtimeScan?.sourceOrder === undefined) continue;
+      if (entry.constant) {
+        if (activatedUids.has(entry.uid)) {
+          if (pass === 0) discover(entry);
+        } else if (passesProbability(entry)) {
+          admit(entry, pass);
+          activatedThisPass = true;
+        }
+        continue;
+      }
       if (activatedUids.has(entry.uid)) continue;
       if (blockedByCooldown.has(entry.uid)) continue;
       if (pass === 0 && entry.delay_until_recursion) continue;
-      // "Non-recursable" — exclude_recursion means the entry cannot be
-      // activated by a recursion pass (pass > 0). It can still activate on
-      // pass 0 from the raw chat messages.
-      if (pass > 0 && entry.exclude_recursion) continue;
+      // A chat-only source row can retry its original match without seeing recursive text.
+      const retryChatMatch = pass > 0 && entry.exclude_recursion;
+      if (retryChatMatch && !(hasSourceProbability(entry) && matchedThisTurn.has(entry.uid))) continue;
       if (pass > 0 && entry.vectorized) continue;
       if (entry.key.length === 0) continue;
 
-      if (!matcher.shouldActivate(entry, state)) continue;
+      if (!retryChatMatch && !matcher.shouldActivate(entry, state)) continue;
 
       const entryState = getOrInitState(wiState, entry);
       matchedThisTurn.add(entry.uid);
@@ -837,25 +952,14 @@ function runAhoCorasickPasses(args: AhoCorasickPassArgs): number {
       }
       if (entry.delay > 0 && entryState.delayCount < entry.delay) continue;
 
-      if (entry.use_probability && entry.probability < 100) {
-        if (random() * 100 >= entry.probability) continue;
-      }
+      if (!passesProbability(entry)) continue;
 
       entryState.active = true;
       entryState.delayCount = 0;
       if (entry.sticky > 0) entryState.stickyLeft = entry.sticky;
 
-      activated.push(entry);
-      activatedUids.add(entry.uid);
-      activationProvenanceById.set(entry.id, keywordProvenance(entry, pass, state));
-      firstTriggeredForBookById.set(entry.id, !triggeredBooks.has(entry.world_book_id));
-      triggeredBooks.add(entry.world_book_id);
+      admit(entry, pass);
       activatedThisPass = true;
-      // "Prevent Further Recursion" — activated entry's content is not fed
-      // back into the scanner for subsequent recursion passes.
-      if (entry.content && !entry.prevent_recursion && !entry.vectorized) {
-        newContent.push({ entryId: entry.id, content: entry.content });
-      }
     }
 
     if (activatedThisPass && pass > 0) recursionPassesUsed = pass;

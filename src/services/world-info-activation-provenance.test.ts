@@ -1,8 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import type { Message } from "../types/message";
 import type { WorldBookEntry } from "../types/world-book";
-import { activateWorldInfo, type WiState } from "./world-info-activation.service";
+import { activateWorldInfo, createWorldInfoActivationScanCache, primeWorldInfoActivationScanCache, type WiState } from "./world-info-activation.service";
 import { WorldInfoMatcher, makeScanState } from "./world-info-matcher.service";
 
 function entry(partial: Partial<WorldBookEntry>): WorldBookEntry {
@@ -76,6 +76,266 @@ function message(id: string, index: number, content: string): Message {
 }
 
 describe("world-info admission provenance", () => {
+  test("keeps native batch discovery distinct from source-ordered admission and isolates cached results", () => {
+    const first = entry({ id: "a", uid: "a", key: ["dragon"], content: "phoenix" });
+    const recursive = entry({ id: "b", uid: "b", key: ["phoenix"], content: "nest" });
+    const last = entry({ id: "c", uid: "c", key: ["dragon"], content: "other" });
+    const run = (order: string, maxRecursionPasses = 3, maxActivatedEntries = 0) => activateWorldInfo({
+      entries: [last, recursive, first].map(row => order
+        ? { ...row, runtimeScan: { sourceOrder: order.indexOf(row.id) } } : row),
+      messages: [message("m", 1, "dragon")], chatTurn: 1, wiState: {}, settings: { maxRecursionPasses, maxActivatedEntries },
+    });
+    const baseline = run("");
+    expect(baseline.activationOrderById).toBeUndefined();
+    const forward = run("abc");
+    expect(baseline.activatedEntries.map(e => e.id)).toEqual(["c", "a", "b"]);
+    expect(forward.activatedEntries.map(e => e.id)).toEqual(["a", "b", "c"]);
+    expect(baseline.activationProvenanceById.get("b")).toMatchObject({ origin: "keyword", activationPass: 1 });
+    const samePass = new Map(baseline.activationProvenanceById);
+    const match = samePass.get("b");
+    if (match?.origin !== "keyword") throw new Error("Missing recursive match");
+    samePass.set("b", { ...match, activationPass: 0 });
+    expect(forward.activationProvenanceById).toEqual(samePass);
+    expect([...forward.activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+    forward.activationOrderById!.clear();
+    expect([...run("abc").activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+    expect([...run("bac").activationOrderById!.keys()]).toEqual(["a", "c", "b"]);
+    expect([...run("bac", 0).activationOrderById!.keys()]).toEqual(["a", "c"]);
+    const capped = run("abc", 3, 1);
+    expect(run("", 3, 1).activatedEntries.map(e => e.id)).toEqual(["c"]);
+    expect(capped.activatedEntries.map(e => e.id)).toEqual(["a"]);
+    expect([...capped.activationOrderById!.keys()]).toEqual(["a"]);
+  });
+
+  test("forward chains see each source-ordered match immediately with or without an unrelated exclusion", () => {
+    const ids = ["dragon", "phoenix", "castle", "bridge", "island"];
+    const rows = ids.map((id, sourceOrder) => entry({
+      id, uid: id, key: [id], content: ids[sourceOrder + 1] ?? "storm", runtimeScan: { sourceOrder },
+    }));
+    const unused = entry({ id: "unused", uid: "unused", key: ["missing"],
+      runtimeScan: { sourceOrder: 5, excludedGroups: [{ keys: ["other"] }] } });
+    const run = (entries: WorldBookEntry[], maxRecursionPasses = 3) => activateWorldInfo({
+      entries, messages: [message("m", 1, "dragon")], chatTurn: 1, wiState: {}, settings: { maxRecursionPasses },
+    });
+    for (const entries of [rows, [...rows, unused]]) {
+      expect([...run(entries).activationOrderById!.keys()]).toEqual(ids);
+      expect([...run(entries, 0).activationOrderById!.keys()]).toEqual(["dragon"]);
+      expect([...run(entries, 1).activationOrderById!.keys()]).toEqual(ids);
+    }
+    const native = rows.map(row => entry({ id: row.id, uid: row.uid, key: row.key, content: row.content }));
+    expect(run(native).activatedEntries.map(e => e.id)).toEqual(ids.slice(0, 4));
+    expect(run(native, 0).activatedEntries.map(e => e.id)).toEqual(["dragon"]);
+    const reverse = rows.map((row, index) => ({ ...row, runtimeScan: { sourceOrder: ids.length - index } }));
+    expect([...run(reverse, 1).activationOrderById!.keys()]).toEqual(ids.slice(0, 2));
+  });
+
+  test("earlier owned results can exclude later matches without retroactively removing an activated row", () => {
+    const run = (order: string, constant: boolean, excludeRecursion = false, maxRecursionPasses = 3) => {
+      const seed = entry({ id: "a", uid: "a", constant, key: ["dragon"], content: "moon" });
+      const target = entry({ id: "b", uid: "b", key: ["dragon"], content: "phoenix", exclude_recursion: excludeRecursion });
+      const follow = entry({ id: "c", uid: "c", key: ["phoenix"] });
+      const rows = [follow, target, seed].map(row => ({ ...row, runtimeScan: {
+        sourceOrder: order.indexOf(row.id), literalMode: "risu" as const,
+        ...(row === target ? { excludedGroups: [{ keys: ["moon"] }] } : {}),
+      } }));
+      return activateWorldInfo({ entries: rows, messages: [message("m", 1, "dragon")], chatTurn: 1,
+        wiState: {}, settings: { maxRecursionPasses } });
+    };
+    for (const constant of [true, false]) {
+      expect(run("abc", constant).activatedEntries.map(e => e.id)).toEqual(["a"]);
+      expect([...run("bac", constant).activationOrderById!.keys()]).toEqual(["b", "a", "c"]);
+      expect([...run("abc", constant, true).activationOrderById!.keys()]).toEqual(["a", "b", "c"]);
+      expect([...run("abc", constant, false, 0).activationOrderById!.keys()]).toEqual(["a", "b"]);
+    }
+  });
+
+  test("keeps exclusions local to each cached view and preserves native recursion in a mixed book", () => {
+    const owned = entry({ id: "owned", uid: "owned", key: ["dragon"], runtimeScan: {
+      sourceOrder: 1, literalMode: "risu", excludedGroups: [{ keys: ["moon"] }],
+    } });
+    const native = entry({ id: "native", uid: "native", key: ["moon"] });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, content: "moon", runtimeScan: { sourceOrder: 0 } });
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("m", 1, "dragon")];
+    const run = (entries: WorldBookEntry[]) =>
+      activateWorldInfo({ entries, messages, scanCache, chatTurn: 1, wiState: {} });
+    primeWorldInfoActivationScanCache(scanCache, [[owned, native, seed], [owned]]);
+    const mixed = run([owned, native, seed]);
+    expect(mixed.activationProvenanceById.has("owned")).toBe(false);
+    expect(mixed.activationProvenanceById.get("native")).toMatchObject({ origin: "keyword", activationPass: 1 });
+    expect(run([owned]).activationProvenanceById.get("owned")).toMatchObject({
+      matchedPrimaryKeys: ["dragon"], matchedSecondaryKeys: [], exactMatch: { configuredPattern: "dragon" },
+    });
+    expect(run([owned, seed]).activationProvenanceById.has("owned")).toBe(false);
+  });
+
+  test("source-ordered rows compete by priority and discovery while native constants remain protected", () => {
+    const owned = (id: string, sourceOrder: number, constant: boolean, content: string, order: number, priority = 1) =>
+      entry({ id, uid: id, constant, key: ["dragon"], content, priority, order_value: order, runtimeScan: { sourceOrder } });
+    const big = owned("big", 0, true, "too large", 0, 100);
+    const first = owned("first", 1, false, "ABCD", 50);
+    const other = owned("other", 2, true, "EFGH", 2);
+    const native = entry({ id: "native", uid: "native", constant: true, content: "1" });
+    const run = (rows: WorldBookEntry[], maxTokenBudget: number, sourceTokenBudget?: number, maxActivatedEntries = 0) =>
+      activateWorldInfo({ entries: rows, messages: [message("m", 1, "dragon")], chatTurn: 1,
+        wiState: {}, settings: { maxTokenBudget, maxActivatedEntries }, sourceTokenBudget,
+      }).activatedEntries.map(e => e.id);
+    expect(run([other, first, big], 1)).toEqual(["first"]);
+    expect(run([other, first, big, native], 2)).toEqual(["native", "first"]);
+    expect(run([other, first, big], 0, 1)).toEqual(["first"]);
+    expect(run([other, first, big], 0, 0)).toEqual([]);
+    expect(run([other, first, big], 0, 5)).toEqual(["big", "first", "other"]);
+    expect(run([other, first, big], 0, 1)).toEqual(["first"]);
+    expect(run([other, first, big, native], 0, 0)).toEqual(["native"]);
+    expect(run([native, { ...big, runtimeScan: undefined }], 1)).toEqual(["big", "native"]);
+    const high = { ...first, priority: 30 };
+    const middle = { ...other, priority: 20 };
+    const low = owned("low", 3, false, "LAST", 100, 10);
+    expect(run([low, middle, high], 0, 1, 2)).toEqual(["first"]);
+    expect(run([low, middle, high], 1, undefined, 2)).toEqual(["first"]);
+    expect(run([low, middle, high, native], 2, 1, 3)).toEqual(["native", "first"]);
+    expect(run([low, middle, high], 0, 1, 1)).toEqual(["other"]);
+    expect(run([other, first, { ...low, priority: 1 }], 0, 1, 2)).toEqual(["first"]);
+  });
+
+  test("consecutive previews see renamed source-ordered injection targets", () => {
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("rename", 1, "dragon")];
+    const run = (comment: string) => activateWorldInfo({
+      entries: [entry({ id: "target", uid: "target", constant: true, comment, runtimeScan: { sourceOrder: 0 } })],
+      messages, scanCache, wiState: {}, chatTurn: 1,
+    }).activatedEntries[0]?.comment;
+    expect(run("original")).toBe("original");
+    expect(run("renamed")).toBe("renamed");
+    expect(run("original")).toBe("original");
+  });
+
+  test("source-ordered probabilities roll again after preview while native results stay cached", () => {
+    const scanCache = createWorldInfoActivationScanCache();
+    const messages = [message("chance", 1, "dragon")];
+    const run = (owned: boolean) => activateWorldInfo({
+      entries: [entry({ id: "chance", uid: "chance", key: ["dragon"], use_probability: true, probability: 20,
+        ...(owned ? { runtimeScan: { sourceOrder: 0 } } : {}) })],
+      messages, scanCache, wiState: {}, chatTurn: 1, settings: { maxRecursionPasses: 0 },
+    }).activatedEntries.length;
+    const roll = spyOn(Math, "random").mockReturnValue(0.1);
+    try {
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(1);
+      roll.mockReturnValue(0.9);
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(run(true)).toBe(1);
+      roll.mockReturnValue(0.2);
+      expect(run(true)).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(5);
+    } finally {
+      roll.mockRestore();
+    }
+  });
+
+  test("source rolls retry only when another admitted entry requests a recursive pass", () => {
+    const chance = entry({ id: "chance", uid: "chance", constant: true, content: "phoenix",
+      use_probability: true, probability: 20, runtimeScan: { sourceOrder: 0 } });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, content: "fire", runtimeScan: { sourceOrder: 1 } });
+    const tail = entry({ id: "tail", uid: "tail", key: ["phoenix"], runtimeScan: { sourceOrder: 2 } });
+    const run = (row: WorldBookEntry, control: WorldBookEntry, maxRecursionPasses = 3) => {
+      const values = [0.8, 0.1];
+      let rolls = 0;
+      const result = activateWorldInfo({
+        entries: [row, control, tail], messages: [message("chat", 1, "dragon")], chatTurn: 1, wiState: {},
+        settings: { maxRecursionPasses }, random: () => values[rolls++] ?? 0.9,
+      });
+      return { rows: [...result.activationOrderById!.keys()], origin: result.activationProvenanceById.get(row.id)?.origin, rolls };
+    };
+    const retry = { rows: ["seed", "chance", "tail"], origin: "constant" as const, rolls: 2 };
+    expect(run(chance, seed)).toEqual(retry);
+    expect(run(chance, { ...seed, content: "" })).toEqual(retry);
+    const noRetry = { rows: ["seed"], origin: undefined, rolls: 1 };
+    expect(run(chance, seed, 0)).toEqual(noRetry);
+    expect(run(chance, { ...seed, prevent_recursion: true })).toEqual(noRetry);
+    const chatOnly = { ...chance, constant: false, key: ["dragon"], exclude_recursion: true };
+    expect(run(chatOnly, seed)).toEqual({ ...retry, origin: "keyword" });
+    expect(run({ ...chatOnly, key: ["fire"] }, seed)).toEqual({ ...noRetry, rolls: 0 });
+    const native = { ...chatOnly, exclude_recursion: false, runtimeScan: undefined };
+    expect(run(native, { ...seed, content: "" }).rolls).toBe(1);
+    expect(run({ ...chatOnly, key: ["fire"] }, { ...seed, runtimeScan: undefined }).rolls).toBe(0);
+  });
+
+  test("a preview cannot settle a source constant probability for the next request", () => {
+    const row = entry({ id: "coin", uid: "coin", constant: true, use_probability: true, probability: 20 });
+    const run = (owned: boolean) => activateWorldInfo({
+      entries: [owned ? { ...row, runtimeScan: { sourceOrder: 0 } } : row],
+      messages: [], wiState: {}, chatTurn: 0,
+    }).activatedEntries.length;
+    const roll = spyOn(Math, "random").mockReturnValue(0.9);
+    try {
+      expect(run(false)).toBe(1);
+      expect(run(true)).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(run(true)).toBe(1);
+      roll.mockReturnValue(0.2);
+      expect(run(true)).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(3);
+    } finally {
+      roll.mockRestore();
+    }
+  });
+
+  test("ordered probability checks all run on each eligible pass, including the final gate", () => {
+    const card = entry({ id: "card", uid: "card", key: ["dragon"], use_probability: true, probability: 100,
+      runtimeScan: { sourceOrder: 0, probabilities: [20, 100] } });
+    const seed = entry({ id: "seed", uid: "seed", constant: true, runtimeScan: { sourceOrder: 1 } });
+    const run = (row: WorldBookEntry, rolls: number[], retry = false) => {
+      let count = 0;
+      const result = activateWorldInfo({
+        entries: retry ? [row, seed] : [row], messages: [message("chat", 1, "dragon")], chatTurn: 1, wiState: {},
+        random: () => rolls[count++] ?? 0.9,
+      });
+      return { admitted: result.activationOrderById!.has(row.id), count };
+    };
+    for (const constant of [false, true]) {
+      const row = { ...card, constant };
+      expect(run(row, [0.8, 0.1])).toEqual({ admitted: false, count: 2 });
+      expect(run(row, [0.8, 0.1, 0.1, 0.8], true)).toEqual({ admitted: true, count: 4 });
+      const both = { ...row, probability: 40, runtimeScan: { sourceOrder: 0, probabilities: [20, 40] } };
+      expect(run(both, [0.1, 0.8])).toEqual({ admitted: false, count: 2 });
+      expect(run(both, [0.2, 0.4])).toEqual({ admitted: true, count: 2 });
+      expect(run({ ...both, use_probability: false }, [0.9, 0.9])).toEqual({ admitted: true, count: 0 });
+    }
+    const roll = spyOn(Math, "random").mockReturnValue(0.8);
+    const preview = () => activateWorldInfo({ entries: [card], messages: [message("chat", 1, "dragon")],
+      chatTurn: 1, wiState: {} }).activatedEntries.length;
+    try {
+      expect(preview()).toBe(0);
+      roll.mockReturnValue(0.1);
+      expect(preview()).toBe(1);
+      expect(roll).toHaveBeenCalledTimes(4);
+    } finally {
+      roll.mockRestore();
+    }
+  });
+
+  test("reports successful activations before applying the budget and without extra probability rolls", () => {
+    const winner = entry({ id: "hit", uid: "hit", key: ["dragon"], content: "oversized".repeat(30) });
+    const skipped = entry({ id: "skip", uid: "skip", key: ["dragon"], use_probability: true, probability: 10 });
+    const miss = entry({ id: "miss", uid: "miss", key: ["absent"] });
+    const base = { entries: [winner, skipped, miss], messages: [message("m", 1, "dragon")], chatTurn: 1,
+      settings: { maxTokenBudget: 4, maxRecursionPasses: 0 } };
+    let rolls = 0;
+    const matchedIds = new Set<string>();
+    const result = activateWorldInfo({ ...base, wiState: {}, matchedIds, random: () => { rolls++; return 0.9; } });
+    expect(result.activatedEntries).toEqual([]);
+    expect([...matchedIds]).toEqual(["hit"]);
+    expect(rolls).toBe(1);
+    const request = { ...base, entries: [winner] };
+    activateWorldInfo({ ...request, wiState: {} });
+    const again = new Set<string>();
+    activateWorldInfo({ ...request, wiState: {}, matchedIds: again });
+    expect([...again]).toEqual(["hit"]);
+  });
+
   test("captures constants and exact keyword message locators without content", () => {
     const constant = entry({ id: "constant", uid: "constant", constant: true, content: "always" });
     const keyword = entry({ id: "keyword", uid: "keyword", key: ["dragon"], content: "secret lore" });

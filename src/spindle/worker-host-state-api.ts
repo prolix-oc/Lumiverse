@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { PERMISSION_DENIED_PREFIX, type ActivePresetDTO } from "lumiverse-spindle-types";
 import * as chatsSvc from "../services/chats.service";
 import * as settingsSvc from "../services/settings.service";
@@ -386,12 +387,30 @@ export class WorkerHostStateApi {
     }
   }
 
-  private handlePresetsUpdate(requestId: string, presetId: string, input: UpdatePresetInput, userId?: string): void {
+  private handlePresetsUpdate(requestId: string, presetId: string, input: UpdatePresetInput & { preserve_block_links?: boolean }, userId?: string): void {
     try {
       const resolvedUserId = this.resolvePresetUserOrThrow(userId);
-      const requestedInput = input || {};
+      const requestedInput = { ...input };
       if (requestedInput.expected_cache_revision === undefined) {
         throw new Error("Preset revision is required for preset updates");
+      }
+      if (input.preserve_block_links && Array.isArray(input.prompt_order)) {
+        const existing = presetsSvc.getPreset(resolvedUserId, presetId);
+        // A stale request must still receive the normal revision conflict below.
+        if (existing && existing.cache_revision === input.expected_cache_revision) {
+          const byId = new Map(existing.prompt_order.map(block => [block.id, block]));
+          requestedInput.prompt_order = input.prompt_order.map(block => {
+            const previous = byId.get(block.id);
+            if (!previous) return block;
+            if (previous.stashId) {
+              // A migration must never propagate a rewrite to the other linked presets.
+              const { stashId, placementBinding, ...editable } = previous;
+              if (!isDeepStrictEqual(block, editable)) throw new Error("Cannot migrate a changed shared block");
+              return previous;
+            }
+            return previous.placementBinding ? { ...block, placementBinding: previous.placementBinding } : block;
+          });
+        }
       }
       const preset = presetsSvc.updatePreset(resolvedUserId, presetId, requestedInput);
       if (!preset) throw new Error("Preset not found");

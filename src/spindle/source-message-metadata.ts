@@ -121,6 +121,10 @@ export function projectSourceMessageMetadata<T extends object>(
   delete projected[INTERNAL_SOURCE_MESSAGE_ID_KEY];
   delete projected[INTERNAL_SOURCE_MESSAGE_INDEX_KEY];
   delete projected.__isChatHistory;
+  delete projected.__isHistoryPrefix;
+  delete projected.__isHistoryItem;
+  delete projected.__isHistoryGreeting;
+  delete projected.__historyNameAdded;
   delete projected.sourceMessageId;
   delete projected.sourceIndexInChat;
   delete projected.sourceMessageMetadata;
