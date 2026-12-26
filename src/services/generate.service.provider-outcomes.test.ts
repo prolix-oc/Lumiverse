@@ -599,6 +599,35 @@ test("live and dry-run interceptors receive the resolved preset id and its inter
   } finally { remove(); }
 });
 
+test("interceptors are told whether a generation is a dry run and can match on it", async () => {
+  const calls: Array<{ match: string; isDryRun: unknown; dryRun: unknown }> = [];
+  const removers = [undefined, false, true].map((isDryRun) => interceptorPipeline.register({
+    extensionId: "dry-run-match-test", priority: 200, ...(isDryRun === undefined ? {} : { match: { isDryRun } }),
+    handler: async (messages, context: any) => {
+      calls.push({ match: String(isDryRun), isDryRun: context.isDryRun, dryRun: context.dryRun });
+      return { messages };
+    },
+  }));
+  try {
+    await run("openai", [{ choices: [{ delta: { content: "Hi." }, finish_reason: "stop" }] }]);
+    expect(calls).toEqual([
+      { match: "undefined", isDryRun: false, dryRun: false },
+      { match: "false", isDryRun: false, dryRun: false },
+    ]);
+
+    calls.length = 0;
+    const connection = await connections.createConnection(userId, { name: "Dry match", provider: "openai", model: "test-model", api_url: "https://example.test" });
+    const chat = chats.createChat(userId, { character_id: null, name: "Dry match", metadata: { temporary: true } });
+    chats.createMessage(chat.id, { is_user: true, name: "User", content: "Hello." }, userId);
+    const preset = presets.createPreset(userId, { name: "Dry match", provider: "openai", prompt_order: [] });
+    await dryRunGeneration({ userId, chat_id: chat.id, connection_id: connection.id, preset_id: preset.id });
+    expect(calls).toEqual([
+      { match: "undefined", isDryRun: true, dryRun: true },
+      { match: "true", isDryRun: true, dryRun: true },
+    ]);
+  } finally { for (const remove of removers) remove(); }
+});
+
 test("takeover and context replacement cannot retarget a generation already started", async () => {
   let removeReplacement: (() => void) | undefined;
   const removeHandler = contextHandlerChain.register({ extensionId: "takeover", priority: 200, handler: async (ctx: any) => {
