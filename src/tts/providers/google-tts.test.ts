@@ -73,6 +73,11 @@ describe("Gemini 3.8 speech style metadata", () => {
     expect(body.generationConfig).not.toHaveProperty("speech_metadata");
   });
 
+  test.each(["voice_abc123def456", "voicekey_abc123"])("sends the custom voice %s in the field Google documents for it", (voice) => {
+    const body = buildGeminiTtsBody({ text: "Hello.", model: "gemini-3.8-flash-tts", voice, parameters: {} });
+    expect(body.generationConfig.speech_config.voice_config).toEqual({ voice });
+  });
+
   test("custom speech style replaces the default and trims surrounding whitespace", () => {
     const body = buildGeminiTtsBody({
       text: "Hello.", model: "gemini-3.8-flash-tts", voice: "Puck",
@@ -136,6 +141,89 @@ describe("Google TTS providers", () => {
       expect(voices.find((v) => v.id === "Kore")?.gender).toBe("feminine");
     }
     expect(GOOGLE_TTS_VOICES.length).toBe((await studio.listVoices("", "")).length);
+  });
+
+  test("AI Studio lists the project's custom voices ahead of the prebuilt ones", async () => {
+    const calls: Array<{ url: URL; key: string | null }> = [];
+    (globalThis as any).fetch = async (input: any, init?: RequestInit) => {
+      calls.push({ url: new URL(String(input)), key: new Headers(init?.headers).get("x-goog-api-key") });
+      return new Response(JSON.stringify({ voices: [
+        { id: "voice_lantern1", type: "prompted", display_name: "Lantern keeper", gender: "female", language_code: "en-GB", description: "Low and even." },
+        { id: "voice_mine2", type: "replicated" },
+        { type: "prompted", display_name: "No ID" },
+      ] }));
+    };
+    const voices = await studio.listVoices("k", "");
+    expect(voices.slice(0, 2)).toEqual([
+      { id: "voice_lantern1", name: "Lantern keeper", language: "en-GB", gender: "female", description: "Low and even." },
+      { id: "voice_mine2", name: "voice_mine2", language: undefined, gender: undefined, description: undefined },
+    ]);
+    expect(voices.slice(2)).toEqual(GOOGLE_TTS_VOICES);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url.origin + calls[0].url.pathname).toBe("https://generativelanguage.googleapis.com/v1beta/voices");
+    expect(calls[0].url.searchParams.getAll("type")).toEqual(["prompted", "replicated"]);
+    expect(calls[0].url.search).not.toContain("key=");
+    expect(calls[0].key).toBe("k");
+  });
+
+  test.each([
+    ["A cheerful baker in her fifties. She talks fast and laughs at her own jokes.", "A cheerful baker in her fifties."],
+    ["  An old ferryman,\n slow and hoarse  ", "An old ferryman, slow and hoarse"],
+    ["落ち着いた女性の声。ゆっくり話す。", "落ち着いた女性の声。"],
+    ["", undefined],
+  ])("describes a designed voice by the first sentence it was designed from: %s", async (input, description) => {
+    (globalThis as any).fetch = async () => new Response(JSON.stringify({ voices: [
+      { id: "voice_a", type: "prompted", prompted: { input } },
+      { id: "voice_b", type: "prompted", description: "Set by hand.", prompted: { input } },
+    ] }));
+    const [designed, described] = await studio.listVoices("k", "");
+    expect(designed.description).toBe(description);
+    expect(described.description).toBe("Set by hand.");
+  });
+
+  test.each([
+    ["a refused key", async () => new Response("nope", { status: 403 })],
+    ["no connection", async () => { throw new TypeError("network down"); }],
+    ["a project with no custom voices", async () => new Response("{}")],
+  ])("AI Studio keeps the prebuilt voices with %s", async (_name, reply) => {
+    (globalThis as any).fetch = reply;
+    expect(await studio.listVoices("k", "")).toEqual(GOOGLE_TTS_VOICES);
+  });
+
+  test("Vertex lists the project's custom voices in the connection's region", async () => {
+    const keyPair = await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"],
+    );
+    const pkcs8 = Buffer.from(await crypto.subtle.exportKey("pkcs8", keyPair.privateKey)).toString("base64");
+    const sa = JSON.stringify({
+      project_id: "demo-project", client_email: "voices@demo.test",
+      private_key: `-----BEGIN PRIVATE KEY-----\n${pkcs8}\n-----END PRIVATE KEY-----`,
+    });
+    let listed: URL | undefined;
+    (globalThis as any).fetch = async (input: any, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.hostname === "oauth2.googleapis.com") return new Response(JSON.stringify({ access_token: "vertex-token", expires_in: 3600 }));
+      listed = url;
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer vertex-token");
+      return new Response(JSON.stringify({ voices: [
+        { id: "voice_harbor3", type: "VOICE_TYPE_PROMPTED", displayName: "Harbor", gender: "male", languageCode: "en-US" },
+        { id: "Puck", type: "VOICE_TYPE_PREBUILT", displayName: "Puck" },
+      ] }));
+    };
+    const voices = await vertex.listVoices(sa, "https://us-aiplatform.googleapis.com");
+    expect(voices[0]).toEqual({ id: "voice_harbor3", name: "Harbor", language: "en-US", gender: "male", description: undefined });
+    expect(voices.slice(1)).toEqual(GOOGLE_TTS_VOICES);
+    expect(listed!.pathname).toBe("/v1/projects/demo-project/locations/us/voices:list");
+    expect(await vertex.listVoices("not-json", "")).toEqual(GOOGLE_TTS_VOICES);
+  });
+
+  test("AI Studio asks Google for no voices without a key", async () => {
+    let calls = 0;
+    (globalThis as any).fetch = async () => { calls++; return new Response("{}"); };
+    expect(await studio.listVoices("", "")).toEqual(GOOGLE_TTS_VOICES);
+    expect(calls).toBe(0);
   });
 
   test("AI Studio posts key, model route, voice config, and wraps PCM as WAV", async () => {

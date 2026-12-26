@@ -17,6 +17,8 @@ interface ModelComboboxProps {
   disabled?: boolean
   placeholder?: string
   autoRefreshOnFocus?: boolean
+  /** `models` holds built-in options standing in for a list that has not been fetched. */
+  showingFallback?: boolean
   refreshKey?: string
   emptyMessage?: string
   loadingMessage?: string
@@ -34,6 +36,7 @@ export default function ModelCombobox({
   disabled,
   placeholder,
   autoRefreshOnFocus = false,
+  showingFallback = false,
   refreshKey,
   emptyMessage: emptyMessageProp,
   loadingMessage: loadingMessageProp,
@@ -75,11 +78,11 @@ export default function ModelCombobox({
   const handleFocus = useCallback(() => {
     if (disabled) return
     setOpen(true)
-    if (autoRefreshOnFocus && onRefresh && !autoRefreshedRef.current && models.length === 0) {
+    if (autoRefreshOnFocus && onRefresh && !autoRefreshedRef.current && (models.length === 0 || showingFallback)) {
       autoRefreshedRef.current = true
       onRefresh()
     }
-  }, [autoRefreshOnFocus, disabled, models.length, onRefresh])
+  }, [autoRefreshOnFocus, disabled, models.length, onRefresh, showingFallback])
 
   const handleRefresh = useCallback(() => {
     if (!onRefresh) return
