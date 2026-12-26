@@ -19,6 +19,10 @@ import {
   putSharpSettings,
 } from "../services/sharp-settings.service";
 import {
+  MAX_MIN_AGE_MINUTES,
+  type ImageCleanupOptions,
+} from "../services/image-cleanup.service";
+import {
   discardImageProcessingQueue,
   getImageProcessingQueueSnapshot,
   recoverImageProcessingQueue,
@@ -99,6 +103,98 @@ app.post("/sharp/queue/recover", (c) => {
 app.post("/sharp/queue/discard", (c) => {
   discardImageProcessingQueue();
   return c.json(getImageProcessingQueueSnapshot());
+});
+
+// ── Image storage cleanup ──────────────────────────────────────────────────
+
+function parseImageCleanupBody(body: unknown): {
+  ok: true;
+  options: Omit<ImageCleanupOptions, "dataDir" | "userId">;
+} | { ok: false; error: string } {
+  if (body == null) return { ok: true, options: {} };
+  if (typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, error: "Request body must be a JSON object" };
+  }
+  const raw = body as Record<string, unknown>;
+  const options: Omit<ImageCleanupOptions, "dataDir" | "userId"> = {};
+
+  if (raw.minAgeMinutes !== undefined) {
+    if (
+      typeof raw.minAgeMinutes !== "number"
+      || !Number.isFinite(raw.minAgeMinutes)
+      || raw.minAgeMinutes < 0
+      || raw.minAgeMinutes > MAX_MIN_AGE_MINUTES
+    ) {
+      return { ok: false, error: `minAgeMinutes must be a number between 0 and ${MAX_MIN_AGE_MINUTES}` };
+    }
+    options.minAgeMinutes = Math.floor(raw.minAgeMinutes);
+  }
+
+  if (raw.includeExtensionOwned !== undefined) {
+    if (typeof raw.includeExtensionOwned !== "boolean") {
+      return { ok: false, error: "includeExtensionOwned must be a boolean" };
+    }
+    options.includeExtensionOwned = raw.includeExtensionOwned;
+  }
+
+  if (raw.extensionOwners !== undefined) {
+    if (!Array.isArray(raw.extensionOwners) || !raw.extensionOwners.every((item) => typeof item === "string")) {
+      return { ok: false, error: "extensionOwners must be an array of strings" };
+    }
+    options.extensionOwners = raw.extensionOwners;
+  }
+
+  if (raw.includeUntrackedFiles !== undefined) {
+    if (typeof raw.includeUntrackedFiles !== "boolean") {
+      return { ok: false, error: "includeUntrackedFiles must be a boolean" };
+    }
+    options.includeUntrackedFiles = raw.includeUntrackedFiles;
+  }
+
+  if (raw.includeStaleThumbnails !== undefined) {
+    if (typeof raw.includeStaleThumbnails !== "boolean") {
+      return { ok: false, error: "includeStaleThumbnails must be a boolean" };
+    }
+    options.includeStaleThumbnails = raw.includeStaleThumbnails;
+  }
+
+  if (raw.includeDbRows !== undefined) {
+    if (typeof raw.includeDbRows !== "boolean") {
+      return { ok: false, error: "includeDbRows must be a boolean" };
+    }
+    options.includeDbRows = raw.includeDbRows;
+  }
+
+  return { ok: true, options };
+}
+
+app.post("/images/cleanup/scan", async (c) => {
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = parseImageCleanupBody(raw);
+  if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+
+  try {
+    return c.json(await operatorService.scanOrphanImages(parsed.options));
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) throw err;
+    return c.json({ error: err instanceof Error ? err.message : "Failed to scan image storage" }, 500);
+  }
+});
+
+app.post("/images/cleanup/apply", async (c) => {
+  const raw = await c.req.json().catch(() => ({}));
+  const parsed = parseImageCleanupBody(raw);
+  if (!parsed.ok) return c.json({ error: parsed.error }, 400);
+
+  try {
+    return c.json(await operatorService.applyOrphanImageCleanup(parsed.options));
+  } catch (err) {
+    if (isDatabaseUnavailable(err)) throw err;
+    if (err instanceof OperationConflictError) {
+      return c.json({ error: err.message }, 409);
+    }
+    return c.json({ error: err instanceof Error ? err.message : "Failed to clean up images" }, 500);
+  }
 });
 
 app.get("/dns", (c) => {

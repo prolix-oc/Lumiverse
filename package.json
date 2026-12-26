@@ -97,6 +97,7 @@
     "migrate:st": "bun run scripts/migrate-sillytavern.ts",
     "release": "bash scripts/release.sh",
     "backfill-thumbnails": "bun run scripts/backfill-thumbnails.ts",
+    "cleanup-images": "bun run scripts/cleanup-orphan-images.ts",
     "bench:mmap": "bun run scripts/bench-mmap.ts",
     "milvus:maintenance": "bun run scripts/milvus-maintenance.ts",
     "bench:milvus": "bun run scripts/bench-milvus.ts",
