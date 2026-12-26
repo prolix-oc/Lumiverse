@@ -165,7 +165,7 @@ Vertex AI provides Gemini plus managed partner and open models from Model Garden
 1. Create a service account in your GCP project with the **Vertex AI User** role and download the JSON key.
 2. Create a connection with provider set to **Google Vertex AI**.
 3. Upload the **service account JSON** file.
-4. Pick a **Region** (e.g. `us-central1`, `europe-west4`) in the Vertex metadata section, or leave it on `global` for the global endpoint.
+4. Leave **Region** on `global`, where new connections start, or pick a specific one (e.g. `us-central1`, `europe-west4`) in the Vertex metadata section if the model you use is available there.
 5. Enable each partner/open model on its Model Garden model card and accept any required terms.
 6. Refresh the model field to populate managed models from the Model Garden publisher catalogs.
 
