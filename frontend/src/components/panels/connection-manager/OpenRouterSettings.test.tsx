@@ -190,10 +190,7 @@ test('OpenRouter sign-in keeps the selected folder for the created connection', 
   const created: ConnectionProfile[] = []
   await mount(<Form providers={[]} initialProvider="openrouter" onSave={() => {}} onCancel={() => {}} onOAuthCreated={profile => created.push(profile)} />)
   const input = host.querySelector<HTMLInputElement>(`input[placeholder="${panels.connectionForm.connectionName}"]`)!
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(input, 'OAuth connection')
-    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-  })
+  await setInput(input, 'OAuth connection')
   const folder = field(panels.connections.folder)
   await act(async () => folder.querySelector<HTMLButtonElement>('button')!.click())
   await act(async () => [...folder.querySelectorAll('button')].find(button => button.textContent?.trim() === 'Cloud')!.click())
@@ -218,10 +215,7 @@ test('reasoning replay and bounded continuation are opt-in and saved with the co
   await act(async () => checkbox(panels.openRouterSettings.autoContinue).click())
   const budget = host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.continuationMaxTokens}"]`)!
   expect(budget.value).toBe('262144')
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(budget, '65536')
-    budget.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
-  })
+  await setInput(budget, '65536')
   await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === panels.connectionForm.save)!.click())
   expect(saves[0].metadata?.openrouter).toEqual({
     provider_routing: { only: ['google-vertex'] }, replay_encrypted_reasoning: true,
