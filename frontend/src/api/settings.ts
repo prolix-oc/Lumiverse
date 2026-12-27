@@ -9,8 +9,9 @@ interface SettingRow {
 
 export const settingsApi = {
   /** GET /settings — returns all settings as an array of { key, value, updated_at } */
-  getAll() {
-    return shareRead('settings', () => get<SettingRow[]>('/settings'))
+  getAll({ fresh = false } = {}) {
+    const read = () => get<SettingRow[]>('/settings')
+    return fresh ? read() : shareRead('settings', read)
   },
 
   /** GET /settings/:key — get a single setting */

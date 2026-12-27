@@ -246,9 +246,6 @@ const LEGACY_SETTINGS_KEY_RENAMES: Readonly<Record<string, string>> = Object.fre
   chatSheldDisplayMode: 'chatDisplayMode',
 })
 const LEGACY_ENTER_TO_SEND_SETTING_KEY = 'chatSheldEnterToSend'
-let lastCommittedSettingsKeys = new Set<string>()
-// Keys whose own SETTINGS_UPDATED arrived while their save was still in flight.
-let echoedInFlightSettingsKeys = new Set<string>()
 type SettingsTraceData = Record<string, unknown>
 
 function portraitDockTraceSummary(value: unknown): Record<string, unknown> | undefined {
@@ -322,14 +319,13 @@ export function setSettingsPersistenceScope(userId: string | null): void {
 
 let organizationWriter: ReturnType<typeof createOrganizationWriter> | undefined
 let organizationWriterGeneration = -1
-let deferredOrganizationReload = false
+let deferredSettingsReload: (() => void) | undefined
 let settingsSelectionAbort: AbortController | null = null
 const settingsLoadGeneration = createSettingsLoadGenerationGuard()
 
 function persistBatch(batch: Record<string, any>): Promise<void> {
   const generation = persistenceGeneration
   flushInFlight = true
-  echoedInFlightSettingsKeys = new Set()
   traceSettings('persistBatch:start', {
     generation,
     keys: Object.keys(batch),
@@ -337,12 +333,6 @@ function persistBatch(batch: Record<string, any>): Promise<void> {
   })
   const request = settingsApi.putMany(batch).then(() => {
     if (generation === persistenceGeneration) {
-      // The server emits SETTINGS_UPDATED before it answers the PUT, so the echo
-      // has usually been here already. Expecting it again would drop the next
-      // change from another client instead.
-      lastCommittedSettingsKeys = new Set(
-        Object.keys(batch).filter((key) => !echoedInFlightSettingsKeys.has(key)),
-      )
       clearPendingSettings(batch)
       if (Object.prototype.hasOwnProperty.call(batch, 'imageGeneration')) {
         clearPendingImageGenerationPatch()
@@ -350,7 +340,6 @@ function persistBatch(batch: Record<string, any>): Promise<void> {
       traceSettings('persistBatch:committed', {
         generation,
         keys: Object.keys(batch),
-        ownUpdateKeys: [...lastCommittedSettingsKeys],
       })
     }
   }).catch((err) => {
@@ -370,6 +359,7 @@ function persistBatch(batch: Record<string, any>): Promise<void> {
       activeFlushPromise = null
       activeFlushBatch = null
     }
+    reloadDeferredSettings()
   })
 
   activeFlushPromise = request
@@ -640,6 +630,7 @@ export function flushSettingsNow(): Promise<void> {
 
 
   if (dirtyKeys.size === 0) {
+    reloadDeferredSettings()
     return activeFlushPromise ?? Promise.resolve()
   }
 
@@ -653,47 +644,26 @@ export function hasUnsavedSettings(): boolean {
   return !!organizationWriter?.pending || dirtyKeys.size > 0 || flushInFlight || activeFlushPromise !== null
 }
 
-export function consumeOwnSettingsUpdate(payload: unknown): boolean {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false
-  const event = payload as { key?: unknown; keys?: unknown }
-  const keys = typeof event.key === 'string'
-    ? [event.key]
-    : Array.isArray(event.keys) && event.keys.every((key): key is string => typeof key === 'string')
-      ? event.keys
-      : []
-  if (keys.length === 0 || !keys.every(key => lastCommittedSettingsKeys.has(key))) return false
-  for (const key of keys) lastCommittedSettingsKeys.delete(key)
-  return true
+/** Refresh once the local writes that could be overwritten by hydration have settled. */
+function reloadDeferredSettings(): void {
+  if (hasUnsavedSettings()) return
+  const reload = deferredSettingsReload
+  deferredSettingsReload = undefined
+  reload?.()
 }
 
-/** Whether a SETTINGS_UPDATED event requires a settings reload in this tab. */
-export function shouldReloadSettingsAfterUpdate(payload: unknown): boolean {
+export function reconcileSettingsUpdate(payload: unknown, reload: () => void): void {
   // This navigation bookmark is not hydrated by loadSettings. Other clients
   // still receive its event; it never justifies reloading all settings/presets.
   const keys = settingsUpdateKeys(payload)
-  if (keys.length > 0 && keys.every((key) => key === 'activeChatId')) return false
-  if (organizationWriter?.pending) deferredOrganizationReload = true
-  const unsaved = hasUnsavedSettings()
-  if (flushInFlight && activeFlushBatch) {
-    for (const key of keys) {
-      if (Object.prototype.hasOwnProperty.call(activeFlushBatch, key)) echoedInFlightSettingsKeys.add(key)
-    }
-  }
-  const ownUpdate = consumeOwnSettingsUpdate(payload)
-  const reload = !unsaved && !ownUpdate
-  traceSettings('serverUpdate:decision', {
-    keys: settingsUpdateKeys(payload),
-    unsaved,
-    ownUpdate,
-    reload,
-    dirtyKeys: [...dirtyKeys.keys()],
-    flushInFlight,
-    ownUpdateKeysRemaining: [...lastCommittedSettingsKeys],
-  })
-  return reload
+  if (keys.length > 0 && keys.every((key) => key === 'activeChatId')) return
+  // Events carry no writer identity. A same-key event can be a newer edit
+  // from a different client even while our PUT is waiting for its response.
+  deferredSettingsReload = reload
+  reloadDeferredSettings()
 }
 
-export function settingsUpdateKeys(payload: unknown): string[] {
+function settingsUpdateKeys(payload: unknown): string[] {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return []
   const event = payload as { key?: unknown; keys?: unknown }
   if (typeof event.key === 'string') return [event.key]
@@ -734,15 +704,13 @@ export function resetSettingsPersistence(): void {
   }
   organizationWriter?.dispose()
   organizationWriter = undefined
-  deferredOrganizationReload = false
+  deferredSettingsReload = undefined
   persistenceGeneration += 1
   settingsLoadGeneration.begin()
   dirtyKeys.clear()
   flushInFlight = false
   activeFlushPromise = null
   activeFlushBatch = null
-  lastCommittedSettingsKeys.clear()
-  echoedInFlightSettingsKeys.clear()
   persistenceScope = null
   setDeviceThemeControlsScope(null)
 }
@@ -1081,9 +1049,7 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
             return getApi<Record<string, unknown>>('/connections/organization')
           },
           settled: () => {
-            if (generation !== persistenceGeneration || !deferredOrganizationReload) return
-            deferredOrganizationReload = false
-            void get().loadSettings()
+            if (generation === persistenceGeneration) reloadDeferredSettings()
           },
         })
       }
@@ -1438,8 +1404,10 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
     await flushSettingsNow()
   },
 
-  loadSettings: async () => {
-    if (organizationWriter?.pending) deferredOrganizationReload = true
+  loadSettings: async ({ fresh = false } = {}) => {
+    if (organizationWriter?.pending) {
+      deferredSettingsReload = () => { void get().loadSettings({ fresh: true }) }
+    }
     const loadGeneration = settingsLoadGeneration.begin()
     const isCurrentLoad = () => settingsLoadGeneration.isCurrent(loadGeneration)
     settingsSelectionAbort?.abort()
@@ -1456,7 +1424,7 @@ export const createSettingsSlice: StateCreator<AppStore, [], [], SettingsSlice> 
     })
     try {
       selection = beginActiveLoomPresetSelection({ signal: selectionAbort.signal, fromSavedSettings: true })
-      const rows = await settingsApi.getAll()
+      const rows = await settingsApi.getAll({ fresh })
       traceSettings('loadSettings:rows', {
         loadGeneration,
         current: isCurrentLoad(),

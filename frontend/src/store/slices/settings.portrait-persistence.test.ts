@@ -10,10 +10,9 @@ import {
   DEVICE_ENTER_TO_SEND_STORAGE_KEY,
   canPersistPortraitDockInitialization,
   flushSettingsNow,
-  persistKey,
+  reconcileSettingsUpdate,
   resetSettingsPersistence,
   setSettingsPersistenceScope,
-  shouldReloadSettingsAfterUpdate,
 } from './settings'
 
 const original = { getAll: settingsApi.getAll, putMany: settingsApi.putMany }
@@ -236,51 +235,50 @@ describe('portrait dock persistence', () => {
     expect(rows.get(privateKey)).toEqual(saved)
   })
 
-  test('consumes one matching own websocket echo and reloads for the next or unrelated event', async () => {
+  test('refreshes for a same-key event after a save completes', async () => {
     const first = store()
     const saved = { ...first.portraitDockSettings, open: true }
     const privateKey = 'spindle:lumiverse_suite:portrait_dock:portraitDockSettings'
-    database(new Map())
+    const rows = new Map<string, unknown>([['uiLanguage', 'en']])
+    database(rows)
     first.setSetting('portraitDockSettings', saved)
     await flushSettingsNow()
 
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['portraitDockSettings', privateKey] })).toBe(false)
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['portraitDockSettings', privateKey] })).toBe(true)
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['theme'] })).toBe(true)
+    const remote = { ...saved, open: false, dockSide: 'left' as const }
+    rows.set('portraitDockSettings', remote)
+    rows.set(privateKey, remote)
+    let loading: Promise<void> | undefined
+    reconcileSettingsUpdate({ keys: ['portraitDockSettings', privateKey] }, () => { loading = first.loadSettings() })
+    expect(loading).toBeDefined()
+    await loading
+    expect(first.portraitDockSettings).toEqual(remote)
   })
 
-  test('reloads for the next event when the own echo arrived before the save was answered', async () => {
-    database(new Map())
-    const save = settingsApi.putMany
-    const duringSave: boolean[] = []
-    settingsApi.putMany = async values => {
-      const rows = await save(values)
-      // The server emits the event before it answers the request.
-      duringSave.push(shouldReloadSettingsAfterUpdate({ keys: Object.keys(values) }))
-      return rows
-    }
-    persistKey('activeLoomPresetId', 'preset-a')
-    await flushSettingsNow()
-
-    expect(duringSave).toEqual([false])
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['activeLoomPresetId'] })).toBe(true)
-  })
-
-  test('still expects the echo of a key that was not announced during the save', async () => {
+  test('coalesces invalidations during a save and reads the latest remote edit after commit', async () => {
     const first = store()
-    database(new Map())
+    const rows = new Map<string, unknown>([['uiLanguage', 'en']])
+    database(rows)
     const save = settingsApi.putMany
-    settingsApi.putMany = async values => {
-      const rows = await save(values)
-      shouldReloadSettingsAfterUpdate({ keys: ['activeLoomPresetId'] })
-      return rows
+    let loads = 0
+    let loading: Promise<void> | undefined
+    const reload = () => {
+      loads += 1
+      loading = first.loadSettings()
     }
-    persistKey('activeLoomPresetId', 'preset-a')
+    settingsApi.putMany = async values => {
+      const committed = await save(values)
+      reconcileSettingsUpdate({ keys: Object.keys(values) }, reload)
+      rows.set('showComposerFormattingBar', false)
+      reconcileSettingsUpdate({ keys: ['showComposerFormattingBar'] }, reload)
+      expect(loads).toBe(0)
+      expect(first.showComposerFormattingBar).toBe(true)
+      return committed
+    }
     first.setSetting('showComposerFormattingBar', true)
     await flushSettingsNow()
-
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['showComposerFormattingBar'] })).toBe(false)
-    expect(shouldReloadSettingsAfterUpdate({ keys: ['showComposerFormattingBar'] })).toBe(true)
+    expect(loads).toBe(1)
+    await loading
+    expect(first.showComposerFormattingBar).toBe(false)
   })
 
   test('delayed hydration keeps persisted portrait state when automatic initialization is guarded', async () => {
