@@ -114,7 +114,8 @@ export default function VoicePicker({
     if (!activeConnection) return []
     const dynamicVoices = voicesByConnection[activeConnection.id]?.voices ?? []
     const staticVoices = provider?.capabilities?.staticVoices ?? []
-    const merged = dynamicVoices.length > 0 ? dynamicVoices : staticVoices
+    const modelSpecific = activeConnection.provider === 'openrouter_tts' && !!activeConnection.model?.trim()
+    const merged = dynamicVoices.length > 0 || modelSpecific ? dynamicVoices : staticVoices
     const options = merged.map((v) => ({
       value: v.id,
       label: getTtsVoiceLabel(v),
