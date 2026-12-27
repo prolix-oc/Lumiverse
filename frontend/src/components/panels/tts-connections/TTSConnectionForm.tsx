@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { FormField, TextInput, TextArea, Select, Button } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
 import ModelCombobox from '@/components/panels/connection-manager/ModelCombobox'
-import { VERTEX_REGIONS } from '@/components/panels/connection-manager/vertexConstants'
+import { DEFAULT_VERTEX_REGION, VERTEX_REGIONS } from '@/components/panels/connection-manager/vertexConstants'
 import { ttsConnectionsApi } from '@/api/tts-connections'
 import { isQwenTtsProvider, QWEN_LANGUAGE_OPTIONS } from '@/lib/qwenTts'
 import { getTtsVoiceLabel, getTtsVoiceSublabel } from '@/lib/ttsVoiceLabels'
@@ -41,7 +41,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   const isVertex = provider === 'google_vertex_tts'
   const isGoogle = isVertex || provider === 'google_tts'
   const googleUseStreaming = defaultParameters.use_streaming_endpoint !== false
-  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || 'us-central1')
+  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || DEFAULT_VERTEX_REGION)
   const [saFileName, setSaFileName] = useState<string | null>(profile?.metadata?.sa_file_name || null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 

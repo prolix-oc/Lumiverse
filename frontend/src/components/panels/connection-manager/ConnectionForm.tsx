@@ -1,6 +1,6 @@
 import { saveConnectionFolder } from '@/hooks/useConnectionLibrary'
 import ConnectionFolderField, { useConnectionFolderDraft } from '@/components/panels/connection-manager/ConnectionFolderField'
-import { VERTEX_REGIONS } from './vertexConstants'
+import { DEFAULT_VERTEX_REGION, VERTEX_REGIONS } from './vertexConstants'
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { FormField, TextInput, Select, Button } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
@@ -139,7 +139,7 @@ export default function ConnectionForm({ providers, profile, initialProvider, on
   const [rouletteConnectionIds, setRouletteConnectionIds] = useState<string[]>(() => parseRouletteConnectionIds(profile))
 
   // Vertex AI specific state
-  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || 'us-central1')
+  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || DEFAULT_VERTEX_REGION)
   const [saFileName, setSaFileName] = useState<string | null>(profile?.metadata?.sa_file_name || null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 

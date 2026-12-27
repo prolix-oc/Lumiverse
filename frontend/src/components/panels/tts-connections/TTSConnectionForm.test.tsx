@@ -413,6 +413,46 @@ test('hides speech style for older Gemini models', async () => {
   expect(container.querySelector('textarea[aria-label="ttsConnectionForm.geminiSpeechStyle"]')).toBeNull()
 })
 
+test('starts a new Google Vertex TTS connection in the global region', async () => {
+  saved = []
+  await render(
+    <Form
+      providers={providers.filter((p) => p.id === 'google_vertex_tts')}
+      onSave={(input) => saved.push(input)}
+      onCancel={() => {}}
+    />
+  )
+
+  const selects = Array.from(container.querySelectorAll('select')) as HTMLSelectElement[]
+  const regionSelect = selects.find((s) => Array.from(s.options).some((o) => o.value === 'us-central1'))
+  expect(regionSelect?.value).toBe('global')
+
+  const nameInput = container.querySelector('input[type="text"]') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'New Vertex Voice')
+    nameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => /save|create/i.test(b.textContent || ''))
+  await act(async () => { saveBtn?.click() })
+  expect(saved[0]?.metadata?.vertex_region).toBe('global')
+})
+
+test('keeps a saved us-central1 region on an existing Google Vertex TTS connection', async () => {
+  saved = []
+  await render(
+    <Form
+      providers={providers}
+      profile={ttsProfile({ metadata: { vertex_region: 'us-central1' } })}
+      onSave={(input) => saved.push(input)}
+      onCancel={() => {}}
+    />
+  )
+
+  const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('save'))
+  await act(async () => { saveBtn?.click() })
+  expect(saved[0]?.metadata?.vertex_region).toBe('us-central1')
+})
+
 test('allows disabling streaming for Google Vertex TTS', async () => {
   saved = []
   await render(
