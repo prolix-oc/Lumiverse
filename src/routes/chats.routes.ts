@@ -156,6 +156,7 @@ async function runDisplayPreprocessItem(
     // coalesced preprocess request is pending. Macro-looking suffixes remain
     // gated client-side, and any applicable processor disables the fast path.
     incrementalRawAppendSafe: processed.incrementalRawAppendSafe,
+    depthIndependent: processed.depthIndependent,
   };
 }
 

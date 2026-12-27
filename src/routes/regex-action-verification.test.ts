@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { Hono } from "hono";
 import { join } from "node:path";
 import { closeDatabase, getDb, initDatabase } from "../db/connection";
@@ -47,6 +47,28 @@ function fixture(content: string, options: { preset?: boolean; captures?: boolea
 }
 type Fixture = ReturnType<typeof fixture>;
 const json = (body: unknown) => ({ method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+test("display regex loads conversation bodies only for history readers", async () => {
+  const f = fixture("choice");
+  chats.createMessage(f.chat.id, { name: "Assistant", is_user: false, content: "Later reply" }, user);
+  const history = spyOn(chats, "getMessages");
+  cleanups.push(() => history.mockRestore());
+  const context = { chat_id: f.chat.id, message_id: f.message.id, is_user: false, depth: 1, role: "assistant" };
+  const apply = async (replacement: string) => {
+    const response = await app.request("/regex-scripts/apply", json({
+      scripts: [{ ...f.script, actions: [], substitute_macros: "after", replace_string: replacement }],
+      content: "choice", preprocessed: true, context,
+    }));
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+
+  expect(await apply("Rendered choice")).toMatchObject({ result: "Rendered choice", depth_independent: true });
+  expect(history).not.toHaveBeenCalled();
+  expect(await apply("{{lastMessage}}")).toMatchObject({ result: "Later reply", depth_independent: false });
+  expect(history).toHaveBeenCalledTimes(1);
+});
+
 async function render(f: Fixture, rawContent = f.message.content, honorPreset = true) {
   const pre = await app.request(`http://localhost/${f.chat.id}/display-preprocess`, json({
     messageId: f.message.id, rawContent, role: "assistant", messageIndex: 0, swipeIndex: 0,

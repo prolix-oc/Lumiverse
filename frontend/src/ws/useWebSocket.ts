@@ -46,6 +46,7 @@ import {
   invalidateDisplayRegexCacheForMessage,
   invalidateDisplayRegexCacheForVars,
   invalidateDisplayRegexCacheForPresetHistory,
+  invalidateDisplayPreprocessCache,
 } from '@/hooks/useDisplayRegex'
 import { selectedPresetHistorySignature } from '@/lib/preset-history'
 import { triggerTTSAutoPlay } from '@/hooks/useTTSAutoPlay'
@@ -654,6 +655,7 @@ export function useWebSocket() {
       // back to true (socket open → CONNECTED with role → pong received).
       wsClient.on(WS_OPEN, () => {
         invalidateDisplayRegexCacheForPresetHistory()
+        invalidateDisplayPreprocessCache()
         notifyDeletionReconnect()
         store.getState().setWsConnected(true)
         // Push the current extension drawer-tab snapshot so the backend's
@@ -1627,6 +1629,7 @@ export function useWebSocket() {
       }),
 
       // Spindle extension events
+      wsClient.on(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, invalidateDisplayPreprocessCache),
       wsClient.on(EventType.SPINDLE_EXTENSION_LOADED, () => {
         syncExtensions()
         // Extension may have registered new tools — refresh council tool list

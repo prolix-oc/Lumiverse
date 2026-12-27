@@ -39,6 +39,7 @@ import { applyRegexTrimStrings } from "../utils/regex-trim";
 import { readPromptActivation, validatePromptActivation } from "../utils/regex-prompt-activation";
 import { activationPatternForValidation, resolveActivationFindPattern, type ActivationInputSnapshot } from "../utils/regex-activation-inputs";
 import type { PromptBlock } from "../types/preset";
+import { contentHasMacroHints } from "./vectorization-content.service";
 
 const REGEX_SCRIPT_TIMEOUT_MS = 500;
 const REGEX_SLOW_WARNING_MS = 5_000;
@@ -73,10 +74,16 @@ interface RegexPerformanceReportResult {
   cleared: boolean;
 }
 
+interface RegexFingerprint {
+  touchedVars: Set<string>;
+  cacheable: boolean;
+  usesMacroContext?: boolean;
+}
+
 interface ApplyRegexScriptOptions {
   source?: RegexPerformanceSource;
   onPerformanceIssue?: (issue: RegexPerformanceIssue) => void;
-  outFingerprint?: { touchedVars: Set<string>; cacheable: boolean };
+  outFingerprint?: RegexFingerprint;
   outMutationInfo?: { modified: boolean; modifiedByUnowned: boolean };
   previousContent?: string;
 }
@@ -1485,13 +1492,19 @@ function rebuildFromMatches(
  * Resolve macros in a regex find pattern based on the substitute_macros mode.
  * The result stays as plain regex source, so `$` is not escaped here.
  */
-function foldFingerprint(
-  acc: { touchedVars: Set<string>; cacheable: boolean } | undefined,
-  result: { touchedVars: ReadonlySet<string>; cacheable: boolean },
-): void {
-  if (!acc) return;
-  for (const v of result.touchedVars) acc.touchedVars.add(v);
-  if (!result.cacheable) acc.cacheable = false;
+async function evaluateRegexMacros(
+  input: string,
+  env: MacroEnv,
+  fingerprint: RegexFingerprint | undefined,
+  options: EvaluateOptions | undefined,
+): Promise<string> {
+  if (fingerprint && contentHasMacroHints(input)) fingerprint.usesMacroContext = true;
+  const result = await evaluate(input, env, registry, options);
+  if (fingerprint) {
+    for (const variable of result.touchedVars) fingerprint.touchedVars.add(variable);
+    if (!result.cacheable) fingerprint.cacheable = false;
+  }
+  return result.text;
 }
 
 function macroOptionsForRegexScript(script: RegexScript): EvaluateOptions | undefined {
@@ -1508,13 +1521,11 @@ async function resolveFindMacros(
   findRegex: string,
   mode: RegexScript["substitute_macros"],
   macroEnv: MacroEnv,
-  outFingerprint?: { touchedVars: Set<string>; cacheable: boolean },
+  outFingerprint?: RegexFingerprint,
   macroOptions?: EvaluateOptions,
 ): Promise<string> {
   if (mode === "none") return findRegex;
-  const result = await evaluate(findRegex, macroEnv, registry, macroOptions);
-  foldFingerprint(outFingerprint, result);
-  return result.text;
+  return evaluateRegexMacros(findRegex, macroEnv, outFingerprint, macroOptions);
 }
 
 /**
@@ -1527,14 +1538,12 @@ async function resolveReplacementMacros(
   replaceString: string,
   mode: RegexScript["substitute_macros"],
   macroEnv: MacroEnv,
-  outFingerprint?: { touchedVars: Set<string>; cacheable: boolean },
+  outFingerprint?: RegexFingerprint,
   macroOptions?: EvaluateOptions,
 ): Promise<string> {
   if (mode === "none" || mode === "find") return replaceString;
 
-  const result = await evaluate(replaceString, macroEnv, registry, macroOptions);
-  foldFingerprint(outFingerprint, result);
-  const resolved = result.text;
+  const resolved = await evaluateRegexMacros(replaceString, macroEnv, outFingerprint, macroOptions);
 
   if (mode === "escaped") {
     // Escape $ so regex replacement doesn't interpret $1, $&, etc.
@@ -1687,13 +1696,8 @@ export async function applyRegexScripts(
           REGEX_SCRIPT_TIMEOUT_MS,
         );
         if (matches.length > 0) {
-          const replacements = await Promise.all(
-            matches.map(async ({ replacement }) => {
-              const evalResult = await evaluate(replacement, macroEnv, registry, macroOptions);
-              foldFingerprint(options?.outFingerprint, evalResult);
-              return evalResult.text;
-            }),
-          );
+          const replacements = await Promise.all(matches.map(({ replacement }) =>
+            evaluateRegexMacros(replacement, macroEnv, options?.outFingerprint, macroOptions)));
           result = rebuildFromMatches(
             result,
             matches,
@@ -1718,9 +1722,7 @@ export async function applyRegexScripts(
             ? decorateRegexActionReplacements(replacements, actionMatches, actionCapture.unpack, script.id)
             : replacements,
         );
-        const evalResult = await evaluate(substituted, macroEnv, registry, macroOptions);
-        foldFingerprint(options?.outFingerprint, evalResult);
-        result = evalResult.text;
+        result = await evaluateRegexMacros(substituted, macroEnv, options?.outFingerprint, macroOptions);
       } else {
         // "none" or "escaped" mode: resolve macros first (if applicable), then
         // run the actual replace inside the sandbox.
@@ -1885,9 +1887,7 @@ async function resolveRepeatedMatchReplacement(
       match.namedGroups,
     );
     if (macroEnv) {
-      const evaluated = await evaluate(replacement, macroEnv, registry, macroOptions);
-      foldFingerprint(options?.outFingerprint, evaluated);
-      replacement = evaluated.text;
+      replacement = await evaluateRegexMacros(replacement, macroEnv, options?.outFingerprint, macroOptions);
     }
   } else {
     const preResolved = resolvedTemplates?.resolvedReplacements?.get(script.id);

@@ -219,6 +219,7 @@ app.post("/apply", async (c) => {
     result: applied.result,
     touched_vars: Array.from(applied.touchedVars),
     cacheable: applied.cacheable,
+    depth_independent: applied.depthIndependent,
     timed_out_script_ids: Array.from(applied.timedOutScriptIds),
   });
 });

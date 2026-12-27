@@ -20,11 +20,39 @@ describe('display regex no-match gate', () => {
   test('uncertain syntax falls through and native case folding is preserved', () => {
     expect(cannotMatchRegex('foo', 'foo|barENDING', '')).toBe(false)
     expect(cannotMatchRegex('', '(ENDING)?', '')).toBe(false)
-    expect(cannotMatchRegex('', 'ENDING*', '')).toBe(false)
+    expect(cannotMatchRegex('ENDIN', 'ENDING*', '')).toBe(false)
+    expect(cannotMatchRegex('', '(?:ENDING)*', '')).toBe(false)
     expect(cannotMatchRegex('foo', '[a-z]ENDING', 'v')).toBe(false)
     expect(cannotMatchRegex('ending', 'ENDING', 'i')).toBe(false)
     expect(cannotMatchRegex('\u212aELVIN', 'KELVIN', 'iu')).toBe(false)
     expect(cannotMatchRegex('\u212aELVIN', 'KELVIN', 'i')).toBe(true)
+  })
+
+  test('requires the packet marker in a leading positive lookbehind', () => {
+    const pattern = String.raw`(?<=\[READY:ao3\](?:(?!\[/READY\])[\s\S])*?)\{"name":"([^"]+)"\}`
+    const record = '{"name":"Mira"}'
+    const html = '<style>.card { color: blue; }</style>' + record
+    expect(cannotMatchRegex(html, pattern, 'g')).toBe(true)
+    expect(cannotMatchRegex(html + '[READY:ao3]' + record, pattern, 'g')).toBe(false)
+    expect(cannotMatchRegex('[ready:AO3]' + record, pattern, 'gi')).toBe(false)
+    expect(cannotMatchRegex(record, pattern + '|\\{"name":"Mira"\\}', 'g')).toBe(false)
+    expect(cannotMatchRegex(record, String.raw`(?<=\[READY:ao3\]|)\{"name":"Mira"\}`, 'g')).toBe(false)
+    expect(cannotMatchRegex('footer', '(?:HEADER)?footer', 'g')).toBe(false)
+    expect(cannotMatchRegex('[NOTE]Mira', '(?:[a-z]+)?\\[NOTE\\]Mira', 'g')).toBe(false)
+  })
+
+  test('preserves alternative branches after legacy identity escapes', () => {
+    const cases = [
+      [String.raw`head\u{0|1}Z`, 'headu{0'],
+      [String.raw`head\x1|Z`, 'headx1'],
+      [String.raw`head\c|Z`, String.raw`head\c`],
+      [String.raw`head\k<x|y>Z`, 'headk<x'],
+      [String.raw`head\p{a|b}Z`, 'headp{a'],
+    ]
+    for (const [pattern, input] of cases) {
+      expect(new RegExp(pattern).test(input)).toBe(true)
+      expect(cannotMatchRegex(input, pattern, '')).toBe(false)
+    }
   })
 
   test('space cleanup scripts skip frames without their required character', () => {
