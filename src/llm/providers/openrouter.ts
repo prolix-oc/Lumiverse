@@ -41,6 +41,8 @@ export interface OpenRouterProviderRouting {
   only?: string[];
   quantizations?: string[];
   sort?: string;
+  max_prompt_price?: number;
+  max_completion_price?: number;
 }
 
 /** OpenRouter plugin configuration. */
@@ -265,6 +267,9 @@ export class OpenRouterProvider extends OpenAICompatibleProvider {
       if (routing.only?.length) providerObj.only = routing.only;
       if (routing.quantizations?.length) providerObj.quantizations = routing.quantizations;
       if (routing.sort) providerObj.sort = routing.sort;
+      if (routing.max_prompt_price !== undefined || routing.max_completion_price !== undefined) {
+        providerObj.max_price = { prompt: routing.max_prompt_price, completion: routing.max_completion_price };
+      }
       if (Object.keys(providerObj).length > 0) body.provider = providerObj;
     }
 

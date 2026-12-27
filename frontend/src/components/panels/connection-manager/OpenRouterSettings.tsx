@@ -332,6 +332,30 @@ export default function OpenRouterSettings({ connectionId, model = '', connectio
               placeholder={t('openRouterSettings.quantizationsPlaceholder')}
             />
           </FormField>
+          <FormField label={t('openRouterSettings.maxPromptPrice')} hint={t('openRouterSettings.maxPromptPriceHint')}>
+            <TextInput
+              type="number" min={0} step={0.0001}
+              aria-label={t('openRouterSettings.maxPromptPrice')}
+              value={routing.max_prompt_price !== undefined ? String(routing.max_prompt_price) : ''}
+              inputMode="decimal"
+              onChange={(value) => {
+                const price = Number(value)
+                updateRouting({ max_prompt_price: value !== '' ? price : undefined })
+              }}
+            />
+          </FormField>
+          <FormField label={t('openRouterSettings.maxCompletionPrice')} hint={t('openRouterSettings.maxCompletionPriceHint')}>
+            <TextInput
+              type="number" min={0} step={0.0001}
+              aria-label={t('openRouterSettings.maxCompletionPrice')}
+              value={routing.max_completion_price !== undefined ? String(routing.max_completion_price) : ''}
+              inputMode="decimal"
+              onChange={(value) => {
+                const price = Number(value)
+                updateRouting({ max_completion_price: value !== '' ? price : undefined })
+              }}
+            />
+          </FormField>
         </div>
       )}
 
