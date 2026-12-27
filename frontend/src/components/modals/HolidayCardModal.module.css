@@ -20,7 +20,7 @@
   overflow: hidden;
   background:
     radial-gradient(ellipse 68% 58% at 50% 42%, rgba(74, 46, 108, 0.44) 0%, rgba(16, 11, 28, 0.9) 62%, rgba(8, 6, 16, 0.95) 100%);
-  backdrop-filter: blur(10px) saturate(1.15);
+  backdrop-filter: blur(10px) saturate(1.15) var(--lcs-liquid-filter, );
   color: #f8f2e8;
 }
 
@@ -744,7 +744,7 @@
   background: rgba(24, 17, 38, 0.82);
   border: 1px solid rgba(236, 200, 126, 0.3);
   box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
-  backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px) var(--lcs-liquid-filter, );
   max-width: 100%;
   flex-wrap: wrap;
   justify-content: center;
