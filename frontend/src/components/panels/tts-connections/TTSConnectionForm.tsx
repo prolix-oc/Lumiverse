@@ -30,6 +30,7 @@ interface Props {
 export default function TTSConnectionForm({ providers, profile, onSave, onCancel }: Props) {
   const folder = useConnectionFolderDraft('tts', profile?.id)
   const { t } = useTranslation('panels')
+  const { t: translateGender } = useTranslation('shared', { keyPrefix: 'voiceLibrary' })
   const [name, setName] = useState(profile?.name || '')
   const [provider, setProvider] = useState(profile?.provider || providers[0]?.id || 'openai_tts')
   const [apiKey, setApiKey] = useState('')
@@ -115,12 +116,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   const voiceLabels = useMemo(() => {
     return Object.fromEntries(
       voiceOptions.map((option) => {
-        const label = getTtsVoiceLabel(option)
+        const label = getTtsVoiceLabel(option, translateGender)
         const sublabel = getTtsVoiceSublabel(option)
         return [option.id, sublabel ? `${label} — ${sublabel}` : label]
       }).filter(([id, label]) => label !== id) // a voice known only by its id is shown once
     )
-  }, [voiceOptions])
+  }, [voiceOptions, translateGender])
 
   // Handle service account JSON file upload
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
