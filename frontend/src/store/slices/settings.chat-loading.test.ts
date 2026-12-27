@@ -1,12 +1,15 @@
-import { afterEach, expect, test } from 'bun:test'
-import { resetSettingsPersistence, shouldReloadSettingsAfterUpdate } from './settings'
+import { afterEach, expect, mock, test } from 'bun:test'
+import { reconcileSettingsUpdate, resetSettingsPersistence } from './settings'
 
 afterEach(resetSettingsPersistence)
 
 test('navigation bookmarks skip full settings hydration while account updates still reload', () => {
-  expect(shouldReloadSettingsAfterUpdate({ key: 'activeChatId', value: 'chat' })).toBe(false)
-  expect(shouldReloadSettingsAfterUpdate({ keys: ['activeChatId'] })).toBe(false)
-  expect(shouldReloadSettingsAfterUpdate({ key: 'activePersonaId', value: 'persona' })).toBe(true)
-  expect(shouldReloadSettingsAfterUpdate({ keys: ['activeChatId', 'activePersonaId'] })).toBe(true)
-  expect(shouldReloadSettingsAfterUpdate({})).toBe(true)
+  const reload = mock(() => {})
+  reconcileSettingsUpdate({ key: 'activeChatId', value: 'chat' }, reload)
+  reconcileSettingsUpdate({ keys: ['activeChatId'] }, reload)
+  expect(reload).toHaveBeenCalledTimes(0)
+  reconcileSettingsUpdate({ key: 'activePersonaId', value: 'persona' }, reload)
+  reconcileSettingsUpdate({ keys: ['activeChatId', 'activePersonaId'] }, reload)
+  reconcileSettingsUpdate({}, reload)
+  expect(reload).toHaveBeenCalledTimes(3)
 })

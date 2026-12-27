@@ -24,7 +24,7 @@ import {
   type ProviderRegistryChangedPayload,
   type ProviderRegistryProjection,
 } from './provider-registry-projection'
-import { hasUnsavedSettings, settingsUpdateKeys, shouldReloadSettingsAfterUpdate } from '@/store/slices/settings'
+import { hasUnsavedSettings, reconcileSettingsUpdate } from '@/store/slices/settings'
 import { routeBackendMessage, routeFrontendProcessEvent, loadFrontendExtension } from '@/lib/spindle/loader'
 import { applyMessageTagRuntimeCapabilityChange } from '@/lib/spindle/message-tag-runtime-readiness'
 import { applyHostAction, type HostActionRuntime } from '@/lib/spindle/host-actions'
@@ -1494,14 +1494,9 @@ export function useWebSocket() {
         store.getState().reconcileChatHeads().catch(() => { /* best-effort */ })
       }),
 
-      // Re-sync settings when another tab (or the old page's keepalive flush)
-      // writes to the settings table. Skip if this tab has pending writes to
-      // avoid overwriting in-flight local changes with stale DB values.
+      // Read after the event so an older GET cannot supply a stale snapshot.
       wsClient.on(EventType.SETTINGS_UPDATED, (payload: unknown) => {
-        const reload = shouldReloadSettingsAfterUpdate(payload)
-        if (reload) {
-          store.getState().loadSettings()
-        }
+        reconcileSettingsUpdate(payload, () => { void store.getState().loadSettings({ fresh: true }) })
       }),
 
       wsClient.on(EventType.USER_IMPORT_COMPLETE, (payload: { jobId: string }) => {

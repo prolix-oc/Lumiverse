@@ -2,7 +2,7 @@ import { applyOrganizationEdits } from '../../../../src/shared/connection-organi
 import { afterEach, expect, test } from 'bun:test'
 import { settingsApi } from '@/api/settings'
 import type { AppStore, SettingsSlice } from '@/types/store'
-import { createSettingsSlice, flushSettingsNow, resetSettingsPersistence, shouldReloadSettingsAfterUpdate } from './settings'
+import { createSettingsSlice, flushSettingsNow, reconcileSettingsUpdate, resetSettingsPersistence } from './settings'
 
 const originalFetch = globalThis.fetch
 const original = { getAll: settingsApi.getAll, putMany: settingsApi.putMany }
@@ -112,7 +112,8 @@ test('a remote folder seen while writing is refreshed after the queue drains', a
   app.setSetting('connectionLibraries', next)
   const remote = { ...next, tts: library }
   settingsApi.getAll = async () => [{ key: 'connectionLibraries', value: remote, updated_at: 1 }]
-  expect(shouldReloadSettingsAfterUpdate({ keys: ['connectionLibraries'] })).toBe(false)
+  reconcileSettingsUpdate({ keys: ['connectionLibraries'] }, () => { void app.loadSettings() })
+  expect(app.connectionLibraries).toEqual(next)
   finishPost(Response.json({ connectionLibraries: next, connectionsOrder: {}, recentConnections: {} }))
   await flushSettingsNow(); await Bun.sleep(0)
   expect(app.connectionLibraries).toEqual(remote)
