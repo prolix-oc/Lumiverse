@@ -3,7 +3,7 @@ import type { TtsVoiceListOptions } from "../provider";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { OpenAICompatibleTtsProvider } from "./openai-compatible-tts";
 import { GEMINI_TTS_SPEECH_STYLE_PARAMETER, resolveGeminiTtsSpeechStyle, wrapPcmInWav } from "./google-tts-shared";
-import { fetchProviderJson } from "../../utils/provider-errors";
+import { fetchProviderJson, ProviderRequestError } from "../../utils/provider-errors";
 
 /**
  * OpenRouter Text-to-Speech.
@@ -21,6 +21,14 @@ import { fetchProviderJson } from "../../utils/provider-errors";
  *
  * @see https://openrouter.ai/docs/guides/overview/multimodal/tts
  */
+interface OpenRouterSpeechCapabilities {
+  output_modalities?: Array<{ type: string; supported_parameters?: { voice?: { values?: unknown } } }>;
+}
+
+interface OpenRouterSpeechModel extends OpenRouterSpeechCapabilities {
+  endpoints?: OpenRouterSpeechCapabilities[];
+}
+
 export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
   readonly name = "openrouter_tts";
   readonly displayName = "OpenRouter TTS";
@@ -157,26 +165,39 @@ export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
    * the list is empty rather than filled with another model's voices.
    */
   override async listVoices(
-    apiKey: string,
+    _apiKey: string,
     apiUrl: string,
     options?: TtsVoiceListOptions,
   ): Promise<TtsVoice[]> {
     const model = options?.model?.trim();
-    if (!model) return this.capabilities.staticVoices || [];
+    const fallback = this.capabilities.staticVoices || [];
+    if (!model) return fallback;
+    const slug = /^([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._:-]*)$/i.exec(model);
+    if (!slug) return fallback;
 
-    const data = await fetchProviderJson<any>(
-      this.displayName,
-      "voice listing",
-      `${this.baseUrl(apiUrl)}/audio/speech/models`,
-      { headers: this.headers(apiKey) },
-    );
-    const entry = (Array.isArray(data?.data) ? data.data : []).find((m: any) => m?.id === model);
-    if (!entry) return this.capabilities.staticVoices || [];
+    let entry: OpenRouterSpeechModel;
+    try {
+      entry = await fetchProviderJson<OpenRouterSpeechModel>(
+        this.displayName,
+        "voice listing",
+        `${this.baseUrl(apiUrl)}/audio/speech/models/${slug[1]}/${encodeURIComponent(slug[2]!)}`,
+        { signal: AbortSignal.timeout(10_000) },
+      );
+    } catch (error) {
+      if (error instanceof ProviderRequestError && error.status === 404) return fallback;
+      throw error;
+    }
 
-    const outputs = Array.isArray(entry.output_modalities) ? entry.output_modalities : [];
-    const values = outputs.find((o: any) => o?.type === "speech")?.supported_parameters?.voice?.values;
-    return (Array.isArray(values) ? values : [])
-      .filter((id: unknown): id is string => typeof id === "string" && id.trim().length > 0)
-      .map((id: string) => ({ id, name: id }));
+    const endpoints = Array.isArray(entry?.endpoints) ? entry.endpoints : [];
+    const voices = new Set<string>();
+    for (const source of [entry, ...endpoints]) {
+      if (!Array.isArray(source?.output_modalities)) continue;
+      const values = source.output_modalities.find((output) => output?.type === "speech")?.supported_parameters?.voice?.values;
+      if (!Array.isArray(values)) continue;
+      for (const voice of values) {
+        if (typeof voice === "string" && voice.trim()) voices.add(voice);
+      }
+    }
+    return Array.from(voices, (id) => ({ id, name: id }));
   }
 }

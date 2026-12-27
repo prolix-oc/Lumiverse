@@ -71,7 +71,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
       : capabilities?.parameters?.speech_style?.default || ''
   const isQwen = isQwenTtsProvider(provider)
   const isOpenVox = provider === 'openvox_tts'
-  // Each OpenRouter model has its own voices, so the curated list never stands in for them.
+  // Each OpenRouter model has its own voices. The server determines when the curated list applies.
   const isOpenRouter = provider === 'openrouter_tts'
   const fishDictionaryInvalid = provider === 'fish_audio' && !!fishDictionaryError(defaultParameters)
   const qwenLanguage = typeof defaultParameters.language === 'string'
@@ -102,12 +102,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   }, [modelOptions])
 
   const voiceOptions = useMemo(() => {
-    const options = voices.length > 0 || isOpenRouter ? voices : capabilities?.staticVoices || []
-    if (voice && !options.some((option) => option.id === voice)) {
+    const options = voices.length > 0 || (isOpenRouter && model.trim()) ? voices : capabilities?.staticVoices || []
+    if (voice && !isOpenRouter && !options.some((option) => option.id === voice)) {
       return [{ id: voice, name: voice }, ...options]
     }
     return options
-  }, [voices, isOpenRouter, capabilities?.staticVoices, voice])
+  }, [voices, isOpenRouter, model, capabilities?.staticVoices, voice])
 
   const voiceIds = useMemo(() => voiceOptions.map((option) => option.id), [voiceOptions])
 
@@ -194,7 +194,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
           api_url: isVertex ? undefined : (apiUrl.trim() || undefined),
           metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
           api_key: apiKey.trim() || undefined,
-          model: model.trim() || undefined,
+          model: isOpenRouter ? model.trim() : model.trim() || undefined,
         },
         { signal: controller.signal },
       )
@@ -209,7 +209,14 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         setVoicesLoading(false)
       }
     }
-  }, [apiKey, apiUrl, isVertex, model, profile?.id, profile?.metadata, provider, vertexRegion])
+  }, [apiKey, apiUrl, isOpenRouter, isVertex, model, profile?.id, profile?.metadata, provider, vertexRegion])
+
+  const handleProviderChange = useCallback((nextProvider: string) => {
+    cancelVoicesRequest()
+    setVoicesLoading(false)
+    setVoices([])
+    setProvider(nextProvider)
+  }, [cancelVoicesRequest])
 
   const handleModelChange = useCallback((nextModel: string) => {
     setModel(nextModel)
@@ -364,7 +371,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
       <ConnectionFolderField kind="tts" {...folder} />
 
       <FormField label={t('ttsConnectionForm.provider')}>
-        <Select value={provider} onChange={setProvider} options={providerOptions} />
+        <Select value={provider} onChange={handleProviderChange} options={providerOptions} />
       </FormField>
 
       {isVertex ? (
