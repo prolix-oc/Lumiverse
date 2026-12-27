@@ -1,4 +1,5 @@
-import type { TtsProvider } from "../provider";
+import { isGemini38Tts } from "../../shared/gemini-model";
+import type { TtsProvider, TtsVoiceListOptions } from "../provider";
 import type { TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
@@ -14,6 +15,7 @@ import {
   buildGeminiTtsBody,
   extractGeminiTtsAudio,
   fetchCustomGeminiVoices,
+  isCustomGeminiVoice,
   isTtsModelId,
   streamGeminiTtsAudio,
 } from "./google-tts-shared";
@@ -42,6 +44,17 @@ export class GoogleVertexTtsProvider implements TtsProvider {
     defaultFormat: "wav",
   };
 
+  private requireCustomVoiceRegion(voice: string, location: string): void {
+    if (location === "global" || !isCustomGeminiVoice(voice)) return;
+    throw new ProviderRequestError({
+      provider: this.displayName,
+      operation: "tts synthesis",
+      detail: "Custom Gemini voices require a Vertex TTS connection with the global region",
+      status: 400,
+      retryable: false,
+    });
+  }
+
   private resolveProject(apiKey: string, apiUrl: string): { projectId: string; location: string; host: string } {
     const sa = parseServiceAccount(apiKey);
     let location = "global";
@@ -66,6 +79,7 @@ export class GoogleVertexTtsProvider implements TtsProvider {
     }
     const sa = parseServiceAccount(apiKey);
     const { projectId, location, host } = this.resolveProject(apiKey, apiUrl);
+    this.requireCustomVoiceRegion(request.voice, location);
     const accessToken = await getAccessToken(sa);
     const url = `${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${request.model}:generateContent`;
     const res = await fetch(url, {
@@ -98,6 +112,7 @@ export class GoogleVertexTtsProvider implements TtsProvider {
     }
     const sa = parseServiceAccount(apiKey);
     const { projectId, location, host } = this.resolveProject(apiKey, apiUrl);
+    this.requireCustomVoiceRegion(request.voice, location);
     const accessToken = await getAccessToken(sa);
     const url = `${host}/v1/projects/${projectId}/locations/${location}/publishers/google/models/${request.model}:streamGenerateContent?alt=sse`;
     const res = await fetch(url, {
@@ -160,15 +175,17 @@ export class GoogleVertexTtsProvider implements TtsProvider {
     }
   }
 
-  async listVoices(apiKey: string, apiUrl: string): Promise<TtsVoice[]> {
+  async listVoices(apiKey: string, apiUrl: string, options?: TtsVoiceListOptions): Promise<TtsVoice[]> {
     const prebuilt = this.capabilities.staticVoices || [];
-    if (!apiKey) return prebuilt;
+    if (!apiKey || (options?.model && !isGemini38Tts(options.model))) return prebuilt;
     try {
       const { projectId, location, host } = this.resolveProject(apiKey, apiUrl);
+      if (location !== "global") return prebuilt;
       const accessToken = await getAccessToken(parseServiceAccount(apiKey));
       const custom = await fetchCustomGeminiVoices(
-        `${host}/v1/projects/${projectId}/locations/${location}/voices:list?type=prompted&type=replicated&pageSize=1000`,
+        `${host}/v1beta1/projects/${encodeURIComponent(projectId)}/locations/${location}/voices`,
         { Authorization: `Bearer ${accessToken}` },
+        "vertex",
       );
       return [...custom, ...prebuilt];
     } catch {

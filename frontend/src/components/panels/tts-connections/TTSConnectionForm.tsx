@@ -1,5 +1,6 @@
 import ConnectionFolderField, { useConnectionFolderDraft } from '@/components/panels/connection-manager/ConnectionFolderField'
 import { lazy, Suspense, useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { isGemini38Tts } from '../../../../../src/shared/gemini-model'
 import { useTranslation } from 'react-i18next'
 import { FormField, TextInput, TextArea, Select, Button } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
@@ -63,7 +64,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   }), [profile?.id, provider, apiUrl, apiKey])
   useEffect(() => { setLibraryOpen(false) }, [provider, profile?.id])
   const supportsGeminiSpeechStyle = (isGoogle || provider === 'openrouter_tts')
-    && /(?:^|\/)gemini-3\.8-flash(?:-lite)?-tts(?:$|[-:])/i.test(model.trim())
+    && isGemini38Tts(model)
   const geminiSpeechStyle = typeof defaultParameters.speech_style === 'string'
     ? defaultParameters.speech_style
     : typeof defaultParameters.instructions === 'string'
@@ -230,12 +231,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         delete updated.language
         return updated
       })
-    } else if (isOpenRouter && nextModel !== model) {
+    } else if ((isGoogle || isOpenRouter) && nextModel !== model) {
       cancelVoicesRequest()
       setVoicesLoading(false)
       setVoices([])
     }
-  }, [cancelVoicesRequest, isOpenVox, isOpenRouter, model])
+  }, [cancelVoicesRequest, isGoogle, isOpenVox, isOpenRouter, model])
 
   const handleVoiceChange = useCallback((nextVoice: string) => {
     setVoice(nextVoice)
@@ -462,7 +463,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
           loading={voicesLoading}
           onRefresh={capabilities?.voiceListStyle === 'dynamic' ? fetchVoices : undefined}
           autoRefreshOnFocus={capabilities?.voiceListStyle === 'dynamic'}
-          showingFallback={isGoogle && voices.length === 0 && !!(profile?.id || apiKey.trim())}
+          showingFallback={isGoogle && (!model.trim() || isGemini38Tts(model)) && (!isVertex || vertexRegion === 'global') && voices.length === 0 && !!(profile?.id || apiKey.trim())}
           refreshKey={`${provider}:${profile?.id || ''}:${model}:voices`}
           disabled={isOpenVox && !model.trim()}
           appearance="standard"

@@ -166,6 +166,25 @@ describe("Google TTS providers", () => {
     expect(calls[0].key).toBe("k");
   });
 
+  test("keeps only the prebuilt voices when the selected model predates custom voices", async () => {
+    let called = false;
+    (globalThis as any).fetch = async () => { called = true; return Response.json({ voices: [] }); };
+    expect(await studio.listVoices("key", "", { model: "gemini-3.1-flash-tts-preview" })).toEqual(GOOGLE_TTS_VOICES);
+    expect(called).toBe(false);
+  });
+
+  test("follows custom voice pages and ignores duplicate and prebuilt IDs", async () => {
+    (globalThis as any).fetch = async (input: RequestInfo | URL) => {
+      const page = new URL(String(input)).searchParams.get("page_token");
+      return Response.json(page === "page-two"
+        ? { voices: [{ id: "voice_cedar" }, { id: "voice_willow" }, { id: "Puck" }] }
+        : { voices: [{ id: "voice_cedar" }], next_page_token: "page-two" });
+    };
+    const voices = await studio.listVoices("key", "");
+    expect(voices.slice(0, 2).map((voice) => voice.id)).toEqual(["voice_cedar", "voice_willow"]);
+    expect(voices.slice(2)).toEqual(GOOGLE_TTS_VOICES);
+  });
+
   test.each([
     ["A cheerful baker in her fifties. She talks fast and laughs at her own jokes.", "A cheerful baker in her fifties."],
     ["  An old ferryman,\n slow and hoarse  ", "An old ferryman, slow and hoarse"],
@@ -190,7 +209,7 @@ describe("Google TTS providers", () => {
     expect(await studio.listVoices("k", "")).toEqual(GOOGLE_TTS_VOICES);
   });
 
-  test("Vertex lists the project's custom voices in the connection's region", async () => {
+  test("Vertex lists project voices from the global beta endpoint and keeps prebuilt voices in regional connections", async () => {
     const keyPair = await crypto.subtle.generateKey(
       { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
       true,
@@ -212,10 +231,16 @@ describe("Google TTS providers", () => {
         { id: "Puck", type: "VOICE_TYPE_PREBUILT", displayName: "Puck" },
       ] }));
     };
-    const voices = await vertex.listVoices(sa, "https://us-aiplatform.googleapis.com");
+    expect(await vertex.listVoices(sa, "https://us-aiplatform.googleapis.com")).toEqual(GOOGLE_TTS_VOICES);
+    expect(listed).toBeUndefined();
+    const voices = await vertex.listVoices(sa, "https://aiplatform.googleapis.com");
     expect(voices[0]).toEqual({ id: "voice_harbor3", name: "Harbor", language: "en-US", gender: "male", description: undefined });
     expect(voices.slice(1)).toEqual(GOOGLE_TTS_VOICES);
-    expect(listed!.pathname).toBe("/v1/projects/demo-project/locations/us/voices:list");
+    expect(listed!.pathname).toBe("/v1beta1/projects/demo-project/locations/global/voices");
+    expect(listed!.searchParams.get("pageSize")).toBe("50");
+    await expect(vertex.synthesize(sa, "https://us-aiplatform.googleapis.com", {
+      text: "Hello", model: "gemini-3.8-flash-tts", voice: "voice_harbor3", parameters: {},
+    })).rejects.toThrow("require a Vertex TTS connection with the global region");
     expect(await vertex.listVoices("not-json", "")).toEqual(GOOGLE_TTS_VOICES);
   });
 

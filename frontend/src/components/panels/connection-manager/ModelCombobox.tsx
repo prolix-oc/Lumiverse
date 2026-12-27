@@ -78,11 +78,11 @@ export default function ModelCombobox({
   const handleFocus = useCallback(() => {
     if (disabled) return
     setOpen(true)
-    if (autoRefreshOnFocus && onRefresh && !autoRefreshedRef.current && (models.length === 0 || showingFallback)) {
+    if (autoRefreshOnFocus && onRefresh && !loading && !autoRefreshedRef.current && (models.length === 0 || showingFallback)) {
       autoRefreshedRef.current = true
       onRefresh()
     }
-  }, [autoRefreshOnFocus, disabled, models.length, onRefresh, showingFallback])
+  }, [autoRefreshOnFocus, disabled, loading, models.length, onRefresh, showingFallback])
 
   const handleRefresh = useCallback(() => {
     if (!onRefresh) return

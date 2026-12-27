@@ -1,4 +1,5 @@
-import type { TtsProvider } from "../provider";
+import { isGemini38Tts } from "../../shared/gemini-model";
+import type { TtsProvider, TtsVoiceListOptions } from "../provider";
 import type { TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
@@ -127,13 +128,14 @@ export class GoogleTtsProvider implements TtsProvider {
     }
   }
 
-  async listVoices(apiKey: string, apiUrl: string): Promise<TtsVoice[]> {
+  async listVoices(apiKey: string, apiUrl: string, options?: TtsVoiceListOptions): Promise<TtsVoice[]> {
     const prebuilt = this.capabilities.staticVoices || [];
-    if (!apiKey) return prebuilt;
+    if (!apiKey || (options?.model && !isGemini38Tts(options.model))) return prebuilt;
     try {
       const custom = await fetchCustomGeminiVoices(
-        `${this.baseUrl(apiUrl)}/v1beta/voices?type=prompted&type=replicated&page_size=1000`,
+        `${this.baseUrl(apiUrl)}/v1beta/voices`,
         { "x-goog-api-key": apiKey },
+        "studio",
       );
       return [...custom, ...prebuilt];
     } catch {

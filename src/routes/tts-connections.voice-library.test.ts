@@ -83,6 +83,16 @@ test("saved credentials stay scoped to their owner and endpoint", async () => {
   expect(requests).toHaveLength(1);
 });
 
+test("Google voice previews require separate credentials for a changed API URL", async () => {
+  const profile = await svc.createConnection("alice", { name: "Google", provider: "google_tts", api_key: "test-key" });
+  const response = await app().request("/voices/preview", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "google_tts", connection_id: profile.id, api_url: apiUrl }),
+  });
+  expect(await response.json()).toMatchObject({ error: "Enter an API key to browse a different endpoint" });
+  expect(requests).toHaveLength(0);
+});
+
 test("missing keys and unsupported libraries never call the upstream API", async () => {
   expect(await (await browse({ provider: "elevenlabs", api_url: apiUrl })).json()).toMatchObject({ error: "No API key", has_more: false });
   expect(await (await browse({ provider: "google_tts", api_url: apiUrl, api_key: "test-key" })).json()).toMatchObject({ error: "This provider does not have a voice library" });

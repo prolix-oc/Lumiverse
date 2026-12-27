@@ -1,6 +1,9 @@
 import { afterEach, beforeAll, expect, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
+import { createInstance } from 'i18next'
+import { I18nextProvider, initReactI18next } from 'react-i18next'
+import shared from '@/i18n/locales/en/shared.json'
 import type { Root, createRoot as CreateRoot } from 'react-dom/client'
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
@@ -14,8 +17,10 @@ Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.
 let createRoot: typeof CreateRoot
 let ModelCombobox: typeof import('./ModelCombobox').default
 let root: Root | undefined
+const i18n = createInstance()
 
 beforeAll(async () => {
+  await i18n.use(initReactI18next).init({ lng: 'en', resources: { en: { shared } }, interpolation: { escapeValue: false } })
   ;({ createRoot } = await import('react-dom/client'))
   ModelCombobox = (await import('./ModelCombobox')).default
 })
@@ -35,15 +40,17 @@ test.each([
   const container = document.body.appendChild(document.createElement('div'))
   root = createRoot(container)
   await act(async () => root!.render(
-    <ModelCombobox
-      value=""
-      onChange={() => {}}
-      models={models}
-      loading={false}
-      onRefresh={() => { calls++ }}
-      autoRefreshOnFocus
-      showingFallback={showingFallback}
-    />
+    <I18nextProvider i18n={i18n}>
+      <ModelCombobox
+        value=""
+        onChange={() => {}}
+        models={models}
+        loading={false}
+        onRefresh={() => { calls++ }}
+        autoRefreshOnFocus
+        showingFallback={showingFallback}
+      />
+    </I18nextProvider>
   ))
   const input = container.querySelector('input')!
   for (let i = 0; i < 2; i++) {
