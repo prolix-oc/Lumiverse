@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root, createRoot as CreateRoot } from 'react-dom/client'
 import type { CreateTtsConnectionInput, TtsConnectionProfile, TtsProviderInfo } from '@/types/api'
+import sharedEnglish from '@/i18n/locales/en/shared.json'
 import { FishAudioTtsProvider } from '../../../../../src/tts/providers/fish-audio'
 
 const modelComboboxProps: Array<Record<string, any>> = []
@@ -47,6 +48,7 @@ dom.window.matchMedia = () => ({
   dispatchEvent: () => false,
 }) as any
 
+const translateGender = (key: 'female' | 'male' | 'neutral') => sharedEnglish.voiceLibrary[key]
 const t = (key: string, opts?: any) => opts?.file ? `${key}${opts.file}` : key
 // Folder save/cancel behavior is exercised with real managers in the browser test.
 mock.module('@/components/panels/connection-manager/ConnectionFolderField', () => ({
@@ -55,7 +57,7 @@ mock.module('@/components/panels/connection-manager/ConnectionFolderField', () =
 }))
 mock.module('@/hooks/useConnectionLibrary', () => ({ saveConnectionFolder: () => {} }))
 mock.module('react-i18next', () => ({
-  useTranslation: () => ({ t }),
+  useTranslation: (_namespace: string, options?: { keyPrefix?: string }) => ({ t: options?.keyPrefix === 'voiceLibrary' ? translateGender : t }),
   Trans: ({ children }: { children?: unknown }) => children ?? null,
   I18nextProvider: ({ children }: { children?: unknown }) => children ?? null,
   initReactI18next: { type: '3rdParty', init() {} },

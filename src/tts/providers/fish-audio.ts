@@ -14,6 +14,8 @@ export const FISH_AUDIO_MODELS: Array<{ id: string; label: string }> = [
   { id: "drama-3-preview", label: "Drama 3 (Preview)" },
 ];
 
+const GENDER_TAGS = new Set(["female", "male", "neutral"]);
+
 export const FISH_AUDIO_SAMPLE_RATES: Record<string, number[]> = {
   wav: [8000, 16000, 24000, 32000, 44100],
   pcm: [8000, 16000, 24000, 32000, 44100],
@@ -303,6 +305,17 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   return body;
 }
 
+/** Fish has no gender field; voices carry it as a tag. Tags that disagree give none. */
+function genderFromTags(tags: unknown): string | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  const found = tags
+    .filter((tag): tag is string => typeof tag === "string")
+    .map((tag) => tag.trim().toLowerCase())
+    .filter((tag) => GENDER_TAGS.has(tag));
+  const gender = found[0];
+  return found.every((tag) => tag === gender) ? gender : undefined;
+}
+
 export class FishAudioTtsProvider implements TtsProvider {
   readonly name = "fish_audio";
   readonly displayName = "Fish Audio";
@@ -489,6 +502,7 @@ export class FishAudioTtsProvider implements TtsProvider {
           name: item.title || item.name || id,
           description: item.description || undefined,
           language: Array.isArray(item.languages) && item.languages[0] ? item.languages[0] : undefined,
+          gender: genderFromTags(item.tags),
         });
       }
       return voices.length > 0 ? voices : (this.capabilities.staticVoices || []);

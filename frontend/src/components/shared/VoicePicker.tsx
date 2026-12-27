@@ -52,6 +52,7 @@ export default function VoicePicker({
   portal,
 }: VoicePickerProps) {
   const { t } = useTranslation('shared', { keyPrefix: 'voicePicker' })
+  const { t: translateGender } = useTranslation('shared', { keyPrefix: 'voiceLibrary' })
   const resolvedClearLabel = clearLabel ?? t('useDefault')
   const resolvedAriaLabel = ariaLabel ?? t('ariaLabel')
   const ttsProfiles = useStore((s) => s.ttsProfiles)
@@ -118,7 +119,7 @@ export default function VoicePicker({
     const merged = dynamicVoices.length > 0 || modelSpecific ? dynamicVoices : staticVoices
     const options = merged.map((v) => ({
       value: v.id,
-      label: getTtsVoiceLabel(v),
+      label: getTtsVoiceLabel(v, translateGender),
       sublabel: getTtsVoiceSublabel(v),
     }))
     // Preserve a manually-typed voice id that isn't in the list.
@@ -126,7 +127,7 @@ export default function VoicePicker({
       options.unshift({ value: value.voice, label: value.voice, sublabel: undefined })
     }
     return options
-  }, [activeConnection, voicesByConnection, provider, value?.voice])
+  }, [activeConnection, voicesByConnection, provider, translateGender, value?.voice])
 
   const handleConnectionChange = (next: string) => {
     if (!next) {
