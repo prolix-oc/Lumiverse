@@ -156,7 +156,7 @@ Character events require `characters`. Persona events require `personas`.
 | Event | Payload |
 |-------|---------|
 | `SETTINGS_UPDATED` | `{ key: 'activeChatId', value: string \| null }` |
-| `PRESET_CHANGED` | `{ presetId }` |
+| `PRESET_CHANGED` | `{ id, preset }` when a preset is created or updated |
 | `CONNECTION_PROFILE_LOADED` | `{ connectionId }` |
 | `MAIN_API_CHANGED` | `{ provider }` |
 | `WORLD_INFO_ACTIVATED` | `{ entries }` |

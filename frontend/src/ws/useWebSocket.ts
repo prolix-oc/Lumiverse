@@ -34,7 +34,7 @@ import { multiplayerApi } from '@/api/multiplayer'
 import { imageGenApi } from '@/api/image-gen'
 import { generateApi } from '@/api/generate'
 import { operatorApi } from '@/api/operator'
-import { presetsApi } from '@/api/presets'
+import { refreshLoomRegistry } from '@/lib/loom/preset-registry'
 import { refreshAppDataAfterImport } from '@/hooks/useAppInit'
 import { refreshCachedCharacters } from '@/hooks/useCharacterCatalog'
 import { readAccountEpoch } from '@/lib/shared-read'
@@ -453,25 +453,6 @@ function sendDrawerTabRegistrySnapshot(drawerTabs: ReadonlyArray<{
       keywords: t.keywords,
     })),
   })
-}
-
-async function refreshLoomRegistry() {
-  const epoch = readAccountEpoch()
-  const result = await presetsApi.listRegistryAll({ provider: 'loom' })
-  if (epoch !== readAccountEpoch()) return
-  useStore.getState().setLoomRegistry(Object.fromEntries(
-    result.data.map((preset) => [
-      preset.id,
-      {
-        name: preset.name,
-        blockCount: preset.block_count,
-        coverUrl: preset.cover_url ?? null,
-        updatedAt: preset.updated_at,
-        cacheRevision: preset.cache_revision,
-        isDefault: false,
-      },
-    ]),
-  ))
 }
 
 export function useWebSocket() {
@@ -2025,17 +2006,6 @@ export function useWebSocket() {
       wsClient.on(EventType.LUMIHUB_INSTALL_COMPLETED, (payload: { characterId: string; characterName: string; type?: string }) => {
         toast.success(i18n.t('common.toast.lumiHubInstalled', { name: payload.characterName }), { title: i18n.t('common.toast.lumiHubTitle') })
         if (payload.type === 'preset') {
-          const state = store.getState()
-          state.setLoomRegistry({
-            ...state.loomRegistry,
-            [payload.characterId]: {
-              name: payload.characterName,
-              blockCount: 0,
-              coverUrl: null,
-              updatedAt: Math.floor(Date.now() / 1000),
-              isDefault: false,
-            },
-          })
           refreshLoomRegistry().catch((err) => {
             console.warn('[LumiHub] Failed to refresh Loom preset registry:', err)
           })
