@@ -127,9 +127,9 @@ describe("buildFishAudioBody", () => {
     expect(buildFishAudioBody({ text: "Hello", model: "s1", voice: "", parameters: { voice_direction: "warm" } }).text).toBe("Hello");
   });
 
-  test("sends a voice direction to S3 Pro and leaves out S2 loudness normalization", () => {
+  test("sends a voice direction to S3 Pro and omits loudness normalization and unused sampling", () => {
     expect(buildFishAudioBody({ text: "Hello", model: "s3-pro", voice: "", parameters: {
-      normalize_loudness: false, voice_direction: "warm and measured", speed: 1.1,
+      normalize_loudness: false, voice_direction: "warm and measured", speed: 1.1, temperature: 0.4, top_p: 0.4, repetition_penalty: 1.5,
     } })).toEqual({ text: "[warm and measured] Hello", format: "mp3", prosody: { speed: 1.1, volume: 0 } });
   });
 

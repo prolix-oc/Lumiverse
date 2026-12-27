@@ -1,3 +1,4 @@
+import { DEFAULT_FISH_AUDIO_MODEL, FISH_EXPRESSIVE_MODELS, FISH_S2_MODELS, supportsFishAudioParameter } from "../../shared/fish-audio-models";
 import type { TtsProvider } from "../provider";
 import type { TtsParameterSchemaMap, TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
@@ -13,12 +14,6 @@ export const FISH_AUDIO_MODELS: Array<{ id: string; label: string }> = [
   { id: "drama-3-preview", label: "Drama 3 (Preview)" },
 ];
 
-const S2_MODELS = ["s2-pro", "s2.1-pro", "s2.1-pro-free"];
-const S3_MODELS = ["s3-pro", "s3-pro-free"];
-const EXPRESSIVE_MODELS = [...S3_MODELS, ...S2_MODELS, "drama-3-preview"];
-// Fish answers a custom speed or volume on these with a 400.
-const FIXED_PROSODY_MODELS = ["s3-pro-free", "s2.1-pro-free"];
-
 export const FISH_AUDIO_SAMPLE_RATES: Record<string, number[]> = {
   wav: [8000, 16000, 24000, 32000, 44100],
   pcm: [8000, 16000, 24000, 32000, 44100],
@@ -33,7 +28,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
     label: "Voice direction",
     description: "Describe the delivery in plain language, such as warm, measured, or barely holding back laughter. Inline directions can refine individual lines.",
     group: "delivery",
-    models: EXPRESSIVE_MODELS,
+    models: FISH_EXPRESSIVE_MODELS,
   },
   format: {
     type: "select" as const,
@@ -120,7 +115,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
     label: "Normalize loudness",
     description: "Keep perceived volume consistent between generated passages.",
     group: "delivery",
-    models: S2_MODELS,
+    models: FISH_S2_MODELS,
   },
   temperature: {
     type: "number" as const,
@@ -226,7 +221,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
 
 export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   const p = request.parameters || {};
-  const model = request.model?.trim() || "s2.1-pro";
+  const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
   const format = request.outputFormat || p.format || "mp3";
   const invalid = (detail: string): never => {
     throw new ProviderRequestError({
@@ -242,7 +237,7 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   const values: Record<string, any> = {};
   for (const [key, schema] of Object.entries(FISH_AUDIO_PARAMETERS)) {
     const value = p[key];
-    if (value == null || value === "") continue;
+    if (value == null || value === "" || !supportsFishAudioParameter(model, key)) continue;
     if (schema.models && !schema.models.includes(model)) continue;
     if (schema.formats && !schema.formats.includes(format)) continue;
     if (schema.type === "number" || schema.type === "integer") {
@@ -280,9 +275,8 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
     if (values[key] != null) body[key] = Number(values[key]);
   }
   if (body.sample_rate != null && !FISH_AUDIO_SAMPLE_RATES[format]!.includes(body.sample_rate)) invalid("Unsupported sample rate for the selected format");
-  const fixedProsody = FIXED_PROSODY_MODELS.includes(model);
-  const speed = fixedProsody ? 1 : values.speed ?? 1;
-  const volume = fixedProsody ? 0 : values.volume ?? 0;
+  const speed = values.speed ?? 1;
+  const volume = values.volume ?? 0;
   if (speed !== 1 || volume !== 0 || values.normalize_loudness != null) {
     body.prosody = { speed, volume };
     if (values.normalize_loudness != null) body.prosody.normalize_loudness = values.normalize_loudness;
@@ -366,7 +360,7 @@ export class FishAudioTtsProvider implements TtsProvider {
     }
 
     const body = buildFishAudioBody(request);
-    const model = request.model?.trim() || "s2.1-pro";
+    const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
 
     const res = await fetch(`${this.baseUrl(apiUrl)}/v1/tts`, {
       method: "POST",
@@ -403,7 +397,7 @@ export class FishAudioTtsProvider implements TtsProvider {
     }
 
     const body = buildFishAudioBody(request);
-    const model = request.model?.trim() || "s2.1-pro";
+    const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
 
     const res = await fetch(`${this.baseUrl(apiUrl)}/v1/tts`, {
       method: "POST",

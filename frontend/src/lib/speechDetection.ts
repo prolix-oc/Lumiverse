@@ -1,3 +1,5 @@
+import { FISH_EXPRESSIVE_MODELS, FISH_S3_MODELS } from '../../../src/shared/fish-audio-models'
+
 import type { SpeechDetectionRules } from '@/types/store'
 
 export type SegmentType = 'asterisked' | 'quoted' | 'undecorated'
@@ -141,10 +143,8 @@ export interface TtsTextOptions {
   stripFishDirections?: boolean
 }
 
-const FISH_S3_MODELS = ['s3-pro', 's3-pro-free']
-
 function usesFishDirections(model?: string): boolean {
-  return [...FISH_S3_MODELS, 's2-pro', 's2.1-pro', 's2.1-pro-free', 'drama-3-preview'].includes(model || '')
+  return !!model && FISH_EXPRESSIVE_MODELS.includes(model)
 }
 
 /** S3 Pro and Drama act on paired delivery tags such as `<whisper>`. */

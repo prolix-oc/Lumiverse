@@ -14,6 +14,7 @@
  *      WAV shards) can still play and persist in the correct order.
  */
 
+import { DEFAULT_FISH_AUDIO_MODEL } from '../../../src/shared/fish-audio-models'
 import { useStore } from '@/store'
 import { ttsApi } from '@/api/tts'
 import { audioApi } from '@/api/audio'
@@ -43,7 +44,7 @@ interface PlanItem {
 function voiceTextOptions(voice: VoiceRef | null, profiles: TtsConnectionProfile[]): TtsTextOptions {
   const profile = profiles.find((candidate) => candidate.id === voice?.connectionId)
   return {
-    fishModel: profile?.provider === 'fish_audio' ? profile.model.trim() || 's2.1-pro' : undefined,
+    fishModel: profile?.provider === 'fish_audio' ? profile.model.trim() || DEFAULT_FISH_AUDIO_MODEL : undefined,
     preserveAudioCues: !!profile && (
       profile.provider === 'google_tts'
       || profile.provider === 'google_vertex_tts'
