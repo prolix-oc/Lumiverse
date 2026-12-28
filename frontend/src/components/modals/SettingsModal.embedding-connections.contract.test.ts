@@ -30,4 +30,17 @@ describe('dedicated embedding connections contract', () => {
     expect(settingsSource).toContain('<option value="mistral">Mistral</option>')
     expect(settingsSource).toContain('<option value="cohere">Cohere</option>')
   })
+
+  test('offers Google AI Studio in Embeddings settings and dedicated connections', async () => {
+    const { GOOGLE_EMBEDDING_DEFAULTS, listEmbeddingDrivers } = await import('@/api/embeddings')
+    expect(GOOGLE_EMBEDDING_DEFAULTS).toEqual({
+      name: 'Google AI Studio',
+      api_url: 'https://generativelanguage.googleapis.com/v1beta',
+      model: 'gemini-embedding-2',
+    })
+    expect(listEmbeddingDrivers().some((entry) => entry.id === 'google')).toBe(true)
+    expect(settingsSource).toContain('<option value="google">{GOOGLE_EMBEDDING_DEFAULTS.name}</option>')
+    expect(settingsSource).toContain('google: GOOGLE_EMBEDDING_DEFAULTS')
+    expect(connectionFormSource).toContain('google: GOOGLE_EMBEDDING_DEFAULTS')
+  })
 })

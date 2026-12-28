@@ -17,6 +17,12 @@ export const EMBEDDING_ERROR_CODES = {
   FALLBACK_EXHAUSTED: 'embedding_fallback_exhausted',
 } as const
 
+export const GOOGLE_EMBEDDING_DEFAULTS = {
+  name: 'Google AI Studio',
+  api_url: 'https://generativelanguage.googleapis.com/v1beta',
+  model: 'gemini-embedding-2',
+} as const
+
 export interface EmbeddingConnectionProfile {
   id: string
   name?: string
@@ -234,6 +240,7 @@ const BUILTIN_EMBEDDING_DRIVERS: EmbeddingDriverOption[] = [
   'bananabread',
   'nanogpt',
   'nvidia-nim',
+  'google',
   'google_vertex',
 ].map((id) => ({ id, kind: 'embedding', name: id, source: 'builtin', status: 'ok' }))
 
