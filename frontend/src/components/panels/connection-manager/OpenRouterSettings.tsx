@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink, RefreshCw, LogIn, Zap, Settings2, ChevronRight } from 'lucide-react'
-import { FormField, Select, Button, TextInput } from '@/components/shared/FormComponents'
+import { FormField, Select, Button, TextInput, DecimalInput } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
 import { buildOpenRouterOAuthCallbackUrl, openrouterApi, type OpenRouterCreditsInfo, type OpenRouterConnectionSettings, type OpenRouterProviderEntry } from '@/api/openrouter'
 import { Spinner } from '@/components/shared/Spinner'
@@ -333,26 +333,22 @@ export default function OpenRouterSettings({ connectionId, model = '', connectio
             />
           </FormField>
           <FormField label={t('openRouterSettings.maxPromptPrice')} hint={t('openRouterSettings.maxPromptPriceHint')}>
-            <TextInput
-              type="number" min={0} step={0.0001}
+            <DecimalInput
+              min={0} step={0.0001} minPrecision={2}
               aria-label={t('openRouterSettings.maxPromptPrice')}
-              value={routing.max_prompt_price !== undefined ? String(routing.max_prompt_price) : ''}
-              inputMode="decimal"
+              value={routing.max_prompt_price}
               onChange={(value) => {
-                const price = Number(value)
-                updateRouting({ max_prompt_price: value !== '' ? price : undefined })
+                updateRouting({ max_prompt_price: value })
               }}
             />
           </FormField>
           <FormField label={t('openRouterSettings.maxCompletionPrice')} hint={t('openRouterSettings.maxCompletionPriceHint')}>
-            <TextInput
-              type="number" min={0} step={0.0001}
+            <DecimalInput
+              min={0} step={0.0001} minPrecision={2}
               aria-label={t('openRouterSettings.maxCompletionPrice')}
-              value={routing.max_completion_price !== undefined ? String(routing.max_completion_price) : ''}
-              inputMode="decimal"
+              value={routing.max_completion_price}
               onChange={(value) => {
-                const price = Number(value)
-                updateRouting({ max_completion_price: value !== '' ? price : undefined })
+                updateRouting({ max_completion_price: value })
               }}
             />
           </FormField>

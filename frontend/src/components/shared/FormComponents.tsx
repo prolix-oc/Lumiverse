@@ -1,4 +1,4 @@
-import { useState, useEffect, type ReactNode } from 'react'
+import { useState, useEffect, type ReactNode, useRef, useCallback } from 'react'
 import clsx from 'clsx'
 import { ChevronDown, ChevronRight, Image as ImageIcon } from 'lucide-react'
 import { useAdaptiveImagePosition } from '@/hooks/useAdaptiveImagePosition'
@@ -86,6 +86,100 @@ export function TextInput({ value, onChange, placeholder, className, autoFocus, 
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
       autoFocus={autoFocus}
+      {...props}
+    />
+  )
+}
+
+interface DecimalInputProps {
+  value: number | undefined
+  min?: number
+  max?: number
+  step?: number
+  minPrecision?: number
+  placeholder?: string
+  className?: string
+  onChange: (value: number | undefined) => void
+  [key: string]: any
+}
+export function DecimalInput({
+  value,
+  onChange,
+  placeholder,
+  className,
+  min,
+  max,
+  step,
+  minPrecision,
+  ...props
+}: DecimalInputProps) {
+  const formatValue = useCallback(
+    (val: number | undefined) => {
+      if (val === undefined || !Number.isFinite(val)) return ''
+
+      const precision = Math.max(minPrecision ?? 0, String(val).split('.')[1]?.length ?? 0)
+      return val.toFixed(precision)
+    },
+    [minPrecision],
+  )
+
+  const [localInput, setLocalInput] = useState(formatValue(value))
+  const inputDebounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+
+  useEffect(() => {
+    if (!inputDebounceRef.current) setLocalInput(formatValue(value))
+  }, [value, formatValue])
+
+  const commitInput = useCallback(
+    (val: string) => {
+      inputDebounceRef.current = undefined
+      const num = Number(val)
+      if (val === '' || !Number.isFinite(num)) onChange(undefined)
+      else onChange(num)
+    },
+    [onChange],
+  )
+
+  const handleInputChange = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const raw = e.target.value
+      setLocalInput(raw)
+      if (inputDebounceRef.current) clearTimeout(inputDebounceRef.current)
+      inputDebounceRef.current = setTimeout(() => commitInput(raw), 1000)
+    },
+    [commitInput],
+  )
+
+  const handleInputBlur = useCallback(
+    (e: React.FocusEvent<HTMLInputElement>) => {
+      if (inputDebounceRef.current) clearTimeout(inputDebounceRef.current)
+
+      const raw = e.target.value
+      commitInput(raw)
+    },
+    [commitInput],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (inputDebounceRef.current) {
+        clearTimeout(inputDebounceRef.current)
+      }
+    }
+  }, [])
+
+  return (
+    <input
+      type="number"
+      inputMode="decimal"
+      value={localInput}
+      onChange={handleInputChange}
+      onBlur={handleInputBlur}
+      className={clsx(styles.input, className)}
+      min={min}
+      max={max}
+      step={step}
+      placeholder={placeholder}
       {...props}
     />
   )
