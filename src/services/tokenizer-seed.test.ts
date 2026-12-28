@@ -35,6 +35,27 @@ beforeEach(() => {
 afterEach(() => closeDatabase());
 
 describe("built-in tokenizer defaults", () => {
+  test.each([
+    ["gemini-4-argon", "gemma-4"],
+    ["google/gemini-4-carbon:exacto", "gemma-4"],
+    ["models/Gemini-4-Hydrogen", "gemma-4"],
+    ["publishers/google/models/gemini-4-neon-preview", "gemma-4"],
+    ["gemini-helium", "gemma-4"],
+    ["~google/gemini-helium-latest", "gemma-4"],
+    ["~google/gemini-carbon-latest", "gemma-4"],
+    ["~google/gemini-neon-latest", "gemma-4"],
+    ["gemini-hydrogen-latest", "gemma-4"],
+    ["~google/gemini-pro-latest", "gemma-4"],
+    ["~google/gemini-flash-latest", "gemma-4"],
+    ["google/gemma-4-31b-it:free", "gemma-4"],
+    ["google/gemini-3.8-flash", "gemma-3"],
+    ["gemini-flash-latest", "gemma-3"],
+    ["google/gemma-3-27b-it", "gemma-3"],
+    ["gemini-40-example", "gemma-3"],
+  ])("resolves %s to %s", (modelId, tokenizerId) => {
+    expect(getTokenizerIdForModel(modelId)).toBe(tokenizerId);
+  });
+
   test("seeds and resolves the current MiMo and MiniMax Hugging Face tokenizers", () => {
     expect(getConfig("mimo-v2-5")?.config.url).toBe(
       "https://huggingface.co/XiaomiMiMo/MiMo-V2.5/resolve/main/tokenizer.json",

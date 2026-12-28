@@ -258,6 +258,10 @@ const BUILT_IN_PATTERNS = [
   { id: "pat-openai-o200k", tokenizer_id: "openai-o200k", pattern: "(?:^|[/:.])(?:gpt-4o|gpt-[5-9]|o[1-9]|chatgpt-)", priority: 100 },
   { id: "pat-openai-cl100k", tokenizer_id: "openai-cl100k", pattern: "(?:^|[/:.])gpt-(?:4(?!o)|3\\.5)", priority: 90 },
   { id: "pat-claude", tokenizer_id: "claude", pattern: "(?:^|[/:.])claude-", priority: 80 },
+  // Gemini 4 includes Helium, whose model ID omits the version number.
+  { id: "pat-gemini-4", tokenizer_id: "gemma-4", pattern: "(?:^|[/:.])gemini-(?:4|helium|(?:carbon|hydrogen|neon)-latest)(?=$|[-.:@])", priority: 85 },
+  // OpenRouter's rolling Pro and Flash aliases currently resolve to Carbon and Helium.
+  { id: "pat-gemini-4-openrouter-aliases", tokenizer_id: "gemma-4", pattern: "(?:^|[/:.])~google/gemini-(?:pro|flash)-latest(?=$|[:@])", priority: 85 },
   { id: "pat-gemini", tokenizer_id: "gemma-3", pattern: "(?:^|[/:.])(?:gemini-|gemma-)", priority: 80 },
   // Covers bare ids (`kimi-k2`, `kimi-k2.5`), Moonshot native (`kimi-latest`),
   // and OpenRouter-prefixed (`moonshotai/kimi-k2.5`).
