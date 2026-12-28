@@ -6,8 +6,8 @@ Decision models answer structured questions about text or JSON: choose an option
 
 1. Open **Connections → Decision Models**.
 2. Select **New Connection** and give it a name.
-3. Choose **OpenRouter**, **NanoGPT**, **TypeSafe**, **Inception**, or **NVIDIA NIM**. You can enter that provider's API key or use **Sign in with OpenRouter** / **Sign in with NanoGPT** with the provider's default API URL.
-4. Select a model from the model picker or enter its exact ID. OpenRouter suggests `~typesafe/jev-latest`, NanoGPT suggests `typesafe/jev-latest`, TypeSafe suggests `jev-latest`, Inception suggests `mercury-decide`, and NVIDIA NIM suggests `nvidia/nemotron-3.5-decision-8b`.
+3. Choose **OpenRouter**, **NanoGPT**, **TypeSafe**, **Inception**, **NVIDIA NIM**, **Google Gemini**, or **OpenAI**. You can enter that provider's API key or use **Sign in with OpenRouter** / **Sign in with NanoGPT** with the provider's default API URL.
+4. Select a model from the model picker or enter its exact ID. OpenRouter suggests `~typesafe/jev-latest`, NanoGPT suggests `typesafe/jev-latest`, TypeSafe suggests `jev-latest`, Inception suggests `mercury-decide`, and NVIDIA NIM suggests `nvidia/nemotron-3.5-decision-8b`. See the Gemini and OpenAI defaults below.
 5. Enable **Set as default** if extensions should use this connection when they do not select one explicitly, then save or sign in. Sign-in creates the connection after you authorize it and stores the key securely. Cancelling before authorization creates no connection.
 
 To replace a key on an existing OpenRouter or NanoGPT connection, edit it and use **Sign in**. Save any provider or API URL changes first. After signing in, save any other edits you made to the connection.
@@ -19,6 +19,10 @@ Saved model IDs remain available even when the provider's model picker no longer
 Inception uses its native `/v1/decisions` endpoint with your Inception API key. Its model picker lists catalog entries that declare `decisions` endpoint support, excluding Mercury chat models. Lumiverse supports Choice, Score and Noul questions; the image-assets and Box API remains specific to TypeSafe.
 
 NVIDIA NIM uses `/v1/systemone` and lists models that advertise that endpoint. For the free Nemotron 3.5 Decision 8B developer preview, leave the API URL blank. NVIDIA applies rate limits and requires an API key with preview access. Generate a key on the [NVIDIA Build model page](https://build.nvidia.com/nvidia/nemotron-3.5-decision-8b).
+
+**Google Gemini** uses a Google AI Studio API key and the Gemini Decisions API. Lumiverse suggests `gemini-decision-2` and also supports `gemini-decision-1`. For a custom proxy that mirrors the Gemini endpoint, use a base URL such as `https://proxy.example/v1beta`. See the [Gemini Decisions API guide](https://aistudio.google.com/docs/decisions-api).
+
+**OpenAI** uses an OpenAI API key and suggests `gpt-6-luna` for its Decisions API. See the [OpenAI Decisions API guide](https://developers.openai.com/api/docs/guides/decisions).
 
 ## Check the connection
 
