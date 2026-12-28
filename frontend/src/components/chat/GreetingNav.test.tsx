@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, expect, mock, test } from 'bun:test'
-import { act, type ReactNode } from 'react'
+import { afterEach, beforeEach, expect, mock, spyOn, test } from 'bun:test'
+import { act, useLayoutEffect, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { JSDOM } from 'jsdom'
 import type { Character, Message } from '@/types/api'
@@ -11,6 +11,7 @@ const state = {
   groupCharacterIds: [],
   totalChatLength: 1,
   characters: [character],
+  updateCharacter: (_id: string, loaded: Character) => { state.characters = [loaded, ...state.characters] },
 }
 mock.module('@/store', () => ({ useStore: (select: (s: typeof state) => unknown) => select(state) }))
 mock.module('react-router', () => ({ useNavigate: () => () => {} }))
@@ -26,12 +27,14 @@ Object.assign(globalThis, { window: dom.window, document: dom.window.document, H
   Element: dom.window.Element, Node: dom.window.Node, IS_REACT_ACT_ENVIRONMENT: true })
 Object.defineProperty(globalThis, 'navigator', { configurable: true, value: dom.window.navigator })
 const { default: GreetingNav } = await import('./GreetingNav')
+const { charactersApi } = await import('@/api/characters')
 let host: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
   state.activeCharacterId = character.id
   state.isGroupChat = false
+  state.characters = [character]
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -41,14 +44,18 @@ afterEach(() => {
   host.remove()
 })
 
-async function activeGreeting(content: string, index?: unknown, group = false) {
-  state.isGroupChat = group
-  if (group) state.activeCharacterId = 'different-speaker'
-  const message: Message = {
+function openingMessage(content: string, index?: unknown): Message {
+  return {
     id: 'opening', chat_id: 'chat', index_in_chat: 0, is_user: false, name: 'Speaker', content,
     send_date: 0, swipe_id: 0, swipes: [content], swipe_dates: [0], parent_message_id: null, branch_id: null, created_at: 0,
     extra: { greeting: true, greeting_character_id: character.id, greeting_index: index },
   }
+}
+
+async function activeGreeting(content: string, index?: unknown, group = false) {
+  state.isGroupChat = group
+  if (group) state.activeCharacterId = 'different-speaker'
+  const message = openingMessage(content, index)
   await act(async () => { root.render(<GreetingNav message={message} chatId="chat" />) })
   await act(async () => { host.querySelector<HTMLButtonElement>('button')!.click() })
   return Array.from(host.querySelectorAll('button'))
@@ -76,4 +83,49 @@ test('does not mark an edited or removed source as active', async () => {
 })
 test('matches current content if greeting order or source changed', async () => {
   expect(await activeGreeting('Repeated', 2)).toEqual(['greetingPicker.greetingNumber:4'])
+})
+
+// Layout effects run in the commit itself, before the passive effects and the
+// paint: what stands here is the height the virtual list measures first.
+async function mountRow() {
+  let first: string | null | undefined
+  function Row() {
+    useLayoutEffect(() => { first = host.querySelector('button')?.textContent ?? null }, [])
+    return <GreetingNav message={openingMessage('Opening', 0)} chatId="chat" />
+  }
+  await act(async () => { root.render(<Row />) })
+  return first
+}
+async function remountRow() {
+  act(() => root.unmount())
+  root = createRoot(host)
+  return mountRow()
+}
+
+test('has the button in the first commit of every mount', async () => {
+  expect(await mountRow()).toBe('greetingNav.label5')
+  expect(await remountRow()).toBe('greetingNav.label5')
+})
+test('keeps a fetched character for the next mount', async () => {
+  state.characters = []
+  const get = spyOn(charactersApi, 'get').mockResolvedValue(character)
+  try {
+    expect(await mountRow()).toBeNull()
+    expect(await remountRow()).toBe('greetingNav.label5')
+    expect(get).toHaveBeenCalledTimes(1)
+  } finally {
+    get.mockRestore()
+  }
+})
+test('a mounted button follows an edited character', async () => {
+  const render = () => act(async () => {
+    root.render(<GreetingNav message={openingMessage('Opening', 0)} chatId="chat" />)
+  })
+  await render()
+  const button = host.querySelector('button')
+  expect(button?.textContent).toBe('greetingNav.label5')
+  state.characters = [{ ...character, alternate_greetings: ['New'] }]
+  await render()
+  expect(host.querySelector('button')).toBe(button)
+  expect(button?.textContent).toBe('greetingNav.label2')
 })
