@@ -707,8 +707,8 @@ export const memoryCortexApi = {
     }),
 
   // Entities
-  getEntities: (chatId: string, status?: string) =>
-    get<{ data: CortexEntity[]; total: number }>(`${BASE}/chats/${chatId}/entities`, status ? { status } : undefined),
+  getEntities: (chatId: string, status?: string, signal?: AbortSignal) =>
+    get<{ data: CortexEntity[]; total: number }>(`${BASE}/chats/${chatId}/entities`, status ? { status } : undefined, { signal }),
   updateEntity: (chatId: string, entityId: string, data: Partial<CortexEntity>) =>
     put<CortexEntity>(`${BASE}/chats/${chatId}/entities/${entityId}`, data),
   deleteEntity: (chatId: string, entityId: string) =>
@@ -737,8 +737,8 @@ export const memoryCortexApi = {
   ) => put<{ success: boolean }>(`${BASE}/chats/${chatId}/colors/${colorId}`, patch),
 
   // Relations
-  getRelations: (chatId: string) =>
-    get<{ data: CortexRelation[]; total: number }>(`${BASE}/chats/${chatId}/relations`),
+  getRelations: (chatId: string, signal?: AbortSignal) =>
+    get<{ data: CortexRelation[]; total: number }>(`${BASE}/chats/${chatId}/relations`, undefined, { signal }),
   getAllRelations: (chatId: string) =>
     get<{ data: CortexRelation[]; total: number }>(`${BASE}/chats/${chatId}/relations/all`),
   createRelation: (chatId: string, data: CreateRelationInput) =>
