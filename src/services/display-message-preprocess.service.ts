@@ -2,6 +2,7 @@ import type { DisplayMessageSource } from "../types/message";
 import type { MessagePresetContext } from "../types/preset-context";
 import { messageContentProcessorChain } from "../spindle/message-content-processor";
 import { resolveDisplayMessageBody, type DisplayRenderContext } from "./chat-macro-render.service";
+import { contentHasMacroHints } from "./vectorization-content.service";
 
 /** The body stage shared by native display and server-side action verification. */
 export async function preprocessDisplayMessage(input: {
@@ -41,5 +42,10 @@ export async function preprocessDisplayMessage(input: {
     hasContentProcessor ? undefined : input.context,
     fingerprint,
   );
-  return { content, incrementalRawAppendSafe: !hasContentProcessor, ...fingerprint };
+  return {
+    content,
+    incrementalRawAppendSafe: !hasContentProcessor,
+    depthIndependent: !hasContentProcessor && !contentHasMacroHints(input.content),
+    ...fingerprint,
+  };
 }

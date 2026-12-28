@@ -24,7 +24,7 @@ import {
   type ProviderRegistryChangedPayload,
   type ProviderRegistryProjection,
 } from './provider-registry-projection'
-import { hasUnsavedSettings, settingsUpdateKeys, shouldReloadSettingsAfterUpdate } from '@/store/slices/settings'
+import { hasUnsavedSettings, reconcileSettingsUpdate } from '@/store/slices/settings'
 import { routeBackendMessage, routeFrontendProcessEvent, loadFrontendExtension } from '@/lib/spindle/loader'
 import { applyMessageTagRuntimeCapabilityChange } from '@/lib/spindle/message-tag-runtime-readiness'
 import { applyHostAction, type HostActionRuntime } from '@/lib/spindle/host-actions'
@@ -34,7 +34,7 @@ import { multiplayerApi } from '@/api/multiplayer'
 import { imageGenApi } from '@/api/image-gen'
 import { generateApi } from '@/api/generate'
 import { operatorApi } from '@/api/operator'
-import { presetsApi } from '@/api/presets'
+import { refreshLoomRegistry } from '@/lib/loom/preset-registry'
 import { refreshAppDataAfterImport } from '@/hooks/useAppInit'
 import { refreshCachedCharacters } from '@/hooks/useCharacterCatalog'
 import { readAccountEpoch } from '@/lib/shared-read'
@@ -46,6 +46,7 @@ import {
   invalidateDisplayRegexCacheForMessage,
   invalidateDisplayRegexCacheForVars,
   invalidateDisplayRegexCacheForPresetHistory,
+  invalidateDisplayPreprocessCache,
 } from '@/hooks/useDisplayRegex'
 import { selectedPresetHistorySignature } from '@/lib/preset-history'
 import { triggerTTSAutoPlay } from '@/hooks/useTTSAutoPlay'
@@ -455,25 +456,6 @@ function sendDrawerTabRegistrySnapshot(drawerTabs: ReadonlyArray<{
   })
 }
 
-async function refreshLoomRegistry() {
-  const epoch = readAccountEpoch()
-  const result = await presetsApi.listRegistryAll({ provider: 'loom' })
-  if (epoch !== readAccountEpoch()) return
-  useStore.getState().setLoomRegistry(Object.fromEntries(
-    result.data.map((preset) => [
-      preset.id,
-      {
-        name: preset.name,
-        blockCount: preset.block_count,
-        coverUrl: preset.cover_url ?? null,
-        updatedAt: preset.updated_at,
-        cacheRevision: preset.cache_revision,
-        isDefault: false,
-      },
-    ]),
-  ))
-}
-
 export function useWebSocket() {
   const store = useStore
   const isAuthenticated = useStore((s) => s.isAuthenticated)
@@ -673,6 +655,7 @@ export function useWebSocket() {
       // back to true (socket open → CONNECTED with role → pong received).
       wsClient.on(WS_OPEN, () => {
         invalidateDisplayRegexCacheForPresetHistory()
+        invalidateDisplayPreprocessCache()
         notifyDeletionReconnect()
         store.getState().setWsConnected(true)
         // Push the current extension drawer-tab snapshot so the backend's
@@ -1494,14 +1477,9 @@ export function useWebSocket() {
         store.getState().reconcileChatHeads().catch(() => { /* best-effort */ })
       }),
 
-      // Re-sync settings when another tab (or the old page's keepalive flush)
-      // writes to the settings table. Skip if this tab has pending writes to
-      // avoid overwriting in-flight local changes with stale DB values.
+      // Read after the event so an older GET cannot supply a stale snapshot.
       wsClient.on(EventType.SETTINGS_UPDATED, (payload: unknown) => {
-        const reload = shouldReloadSettingsAfterUpdate(payload)
-        if (reload) {
-          store.getState().loadSettings()
-        }
+        reconcileSettingsUpdate(payload, () => { void store.getState().loadSettings({ fresh: true }) })
       }),
 
       wsClient.on(EventType.USER_IMPORT_COMPLETE, (payload: { jobId: string }) => {
@@ -1651,6 +1629,7 @@ export function useWebSocket() {
       }),
 
       // Spindle extension events
+      wsClient.on(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, invalidateDisplayPreprocessCache),
       wsClient.on(EventType.SPINDLE_EXTENSION_LOADED, () => {
         syncExtensions()
         // Extension may have registered new tools — refresh council tool list
@@ -2030,17 +2009,6 @@ export function useWebSocket() {
       wsClient.on(EventType.LUMIHUB_INSTALL_COMPLETED, (payload: { characterId: string; characterName: string; type?: string }) => {
         toast.success(i18n.t('common.toast.lumiHubInstalled', { name: payload.characterName }), { title: i18n.t('common.toast.lumiHubTitle') })
         if (payload.type === 'preset') {
-          const state = store.getState()
-          state.setLoomRegistry({
-            ...state.loomRegistry,
-            [payload.characterId]: {
-              name: payload.characterName,
-              blockCount: 0,
-              coverUrl: null,
-              updatedAt: Math.floor(Date.now() / 1000),
-              isDefault: false,
-            },
-          })
           refreshLoomRegistry().catch((err) => {
             console.warn('[LumiHub] Failed to refresh Loom preset registry:', err)
           })

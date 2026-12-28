@@ -1,6 +1,7 @@
 import type { RegexScript } from '@/types/regex'
 import { isRegexScriptQuarantined } from './evidence'
 import { canSkipDisplayRegex, getSingleCharacterLiteral } from './match-gate'
+import { hasLiteralBraces } from '../literalBraces'
 
 const MACRO_SYNTAX = /\{\{|<(?:user|bot|char)>/i
 
@@ -25,7 +26,7 @@ export function applyLiteralDisplayNormalization(content: string, scripts: reado
       || script.replace_string.length > 4
       || script.replace_string.includes('$')
       || MACRO_SYNTAX.test(script.replace_string)
-      || (script.substitute_macros !== 'none' && MACRO_SYNTAX.test(result))
+      || (script.substitute_macros !== 'none' && (MACRO_SYNTAX.test(result) || hasLiteralBraces(result)))
     ) return undefined
     const find = getSingleCharacterLiteral(script.find_regex, script.flags)
     // Under Unicode matching a lone surrogate cannot match half of a pair,
@@ -34,7 +35,7 @@ export function applyLiteralDisplayNormalization(content: string, scripts: reado
     result = result.replaceAll(find, script.replace_string)
     // A replacement can join formerly separated macro delimiters. Let the
     // isolated pipeline handle any resulting macro work in script order.
-    if (macroSensitive && MACRO_SYNTAX.test(result)) return undefined
+    if (macroSensitive && (MACRO_SYNTAX.test(result) || hasLiteralBraces(result))) return undefined
   }
   return result
 }

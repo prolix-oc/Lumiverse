@@ -60,6 +60,7 @@ describe('literal display normalization', () => {
     expect(applyLiteralDisplayNormalization('{{user}}⠀hello', [after])).toBeUndefined()
     expect(applyLiteralDisplayNormalization('{⠀{user}}', [after])).toBeUndefined()
     expect(applyLiteralDisplayNormalization('<us⠀er>', [after])).toBeUndefined()
+    expect(applyLiteralDisplayNormalization('\x00LUMIVERSE_LITERAL_BRACE_OPEN_7f37c911\x00⠀hello', [after])).toBeUndefined()
     expect(applyLiteralDisplayNormalization('{{user}}⠀hello', [cleanup])).toBe('{{user}} hello')
   })
 })

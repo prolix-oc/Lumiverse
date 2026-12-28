@@ -53,7 +53,6 @@ function buildEnvFromContext(userId: string, ctx: DisplayRegexContext): MacroEnv
   if (ctx.chat_id) {
     const chat = chatsSvc.getChat(userId, ctx.chat_id);
     if (chat) {
-      const messages = chatsSvc.getMessages(userId, ctx.chat_id);
       const isGroup = !!chat.metadata?.group;
       const groupCharacterIds =
         isGroup && Array.isArray(chat.metadata?.character_ids)
@@ -85,19 +84,38 @@ function buildEnvFromContext(userId: string, ctx: DisplayRegexContext): MacroEnv
           const c = charactersSvc.getCharacter(userId, cid);
           return c ? getEffectiveCharacterName(c) : undefined;
         });
-        const env = buildEnv({
+        const envContext = {
           userId,
           character,
           focusedCharacter,
           persona,
           chat,
-          messages,
-          generationType: "normal",
+          messages: [],
+          generationType: "normal" as const,
           connection,
           groupCharacterNames,
           targetCharacterId,
           targetCharacterName: isGroup ? getEffectiveCharacterName(character) : undefined,
-        });
+        };
+        const env = buildEnv(envContext);
+        // Display actions and ordinary replacement macros rarely need message
+        // bodies. Keep the same environment for history readers, including
+        // extension interceptors that take a snapshot of the whole context.
+        let full: MacroEnv | undefined;
+        const withHistory = () => full ??= buildEnv({ ...envContext, messages: chatsSvc.getMessages(userId, chat.id) });
+        deferProperties(env.chat, () => withHistory().chat, [
+          "lastMessage", "lastMessageName", "lastUserMessage", "lastCharMessage",
+          "lastSwipeId", "currentSwipeId", "greetingIndex",
+        ]);
+        deferProperties(env.names, () => withHistory().names, ["groupLastSpeaker"]);
+        deferProperties(env.character, () => withHistory().character, ["firstMessage"]);
+        deferProperties(env.extra, () => withHistory().extra, [
+          "messages", "presetHistory", "groupFocusedCharacter", "lastMessageTime",
+        ]);
+        const count = chatsSvc.getMessageCount(userId, chat.id);
+        env.chat.messageCount = count;
+        env.chat.lastMessageId = count - 1;
+        env.chat.firstIncludedMessageId = count > 0 ? 0 : -1;
         populateLumiaLoomContext(env, userId, chat);
         return env;
       }
@@ -161,10 +179,29 @@ function buildEnvFromContext(userId: string, ctx: DisplayRegexContext): MacroEnv
   });
 }
 
+function deferProperties<T extends object>(target: T, load: () => T, keys: readonly (keyof T)[]): void {
+  for (const key of keys) {
+    const materialize = (value: T[typeof key]) => Object.defineProperty(target, key, {
+      value, writable: true, enumerable: true, configurable: true,
+    });
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        const value = load()[key];
+        materialize(value);
+        return value;
+      },
+      set: materialize,
+    });
+  }
+}
+
 export interface ApplyDisplayRegexResult {
   result: string;
   touchedVars: ReadonlySet<string>;
   cacheable: boolean;
+  depthIndependent?: boolean;
   /** Scripts independently stopped by the backend sandbox watchdog. */
   timedOutScriptIds: ReadonlySet<string>;
 }
@@ -197,15 +234,19 @@ function getDisplayBehaviorContext(
 
 type DisplayVarEnv = MacroEnv | null | undefined;
 
-const DISPLAY_REGEX_CACHE = new Map<string, { result: string; touched: ReadonlyArray<readonly [string, string]> }>();
+const DISPLAY_REGEX_CACHE = new Map<string, {
+  result: string;
+  touched: ReadonlyArray<readonly [string, string]>;
+  depthIndependent: boolean;
+}>();
 const DISPLAY_REGEX_CACHE_MAX = 1000;
-const presetScriptDigests = new WeakMap<RegexScript[], string>();
+const scriptDigests = new WeakMap<RegexScript[], string>();
 
-function presetScriptDigest(scripts: RegexScript[]): string {
-  let digest = presetScriptDigests.get(scripts);
+function scriptDigest(scripts: RegexScript[]): string {
+  let digest = scriptDigests.get(scripts);
   if (!digest) {
     digest = createHash("sha256").update(JSON.stringify(scripts)).digest("hex");
-    presetScriptDigests.set(scripts, digest);
+    scriptDigests.set(scripts, digest);
   }
   return digest;
 }
@@ -235,18 +276,18 @@ function varStateForKey(env: DisplayVarEnv, name: string): string {
 }
 
 function displayRegexCacheKey(
-  chatId: string | undefined,
+  userId: string,
+  context: DisplayRegexContext,
   content: string,
   placement: RegexPlacement,
-  depth: number | undefined,
-  scripts: ReadonlyArray<{ id: string; updated_at: number }>,
+  scripts: RegexScript[],
   dynamicMacros: Record<string, string> | undefined,
   resolvedFind?: ReadonlyMap<string, string>,
   resolvedReplace?: ReadonlyMap<string, string>,
 ): string {
   const SEP = "\x00";
-  let k = (chatId ?? "") + SEP + content + SEP + placement + SEP + (depth ?? "") + SEP;
-  for (const s of scripts) k += s.id + ":" + s.updated_at + ";";
+  // Ad hoc scripts and edits with the same timestamp must have distinct keys.
+  let k = JSON.stringify([userId, context, placement, scriptDigest(scripts)]) + SEP + content;
   if (dynamicMacros) { k += SEP + "D"; for (const a of Object.keys(dynamicMacros).sort()) k += a + "=" + dynamicMacros[a] + ";"; }
   if (resolvedFind) { k += SEP + "F"; for (const [a, b] of resolvedFind) k += a + "=" + b + ";"; }
   if (resolvedReplace) { k += SEP + "R"; for (const [a, b] of resolvedReplace) k += a + "=" + b + ";"; }
@@ -289,7 +330,7 @@ export async function applyDisplayRegex(input: ApplyDisplayRegexInput): Promise<
   const placement: RegexPlacement = input.context.is_user ? "user_input" : "ai_output";
 
   let content = input.content;
-  const fingerprint = { touchedVars: new Set<string>(), cacheable: true };
+  const fingerprint = { touchedVars: new Set<string>(), cacheable: true, usesMacroContext: false };
   if (!input.preprocessed && input.context.chat_id) {
     const source = input.context.message_id ? chatsSvc.getMessage(input.userId, input.context.message_id) : null;
     const processed = await preprocessDisplayMessage({
@@ -326,16 +367,17 @@ export async function applyDisplayRegex(input: ApplyDisplayRegexInput): Promise<
   const noCache = !fingerprint.cacheable || !!input.actionVerificationNonce
     || input.scripts.some((script) => script.preset_id && readPromptActivation(script.metadata) && script.find_regex.includes("{{"))
     || (globalThis as { Bun?: { env?: Record<string, string | undefined> } }).Bun?.env?.LUMIVERSE_DISPLAY_REGEX_NO_CACHE === "1";
-  const cacheKey = displayRegexCacheKey(input.context.chat_id, content, placement, input.context.depth, input.scripts, dyn, input.resolvedFindPatterns, input.resolvedReplacements)
-    // Preset edits can share a one-second updated_at value; retain the exact definition identity.
-    + (input.presetContext ? `\x00P${presetScriptDigest(input.scripts)}:${presetRenderDigest(input, env)}` : "");
-  if (!noCache) {
+  const cacheKey = noCache ? undefined
+    : displayRegexCacheKey(input.userId, input.context, content, placement, input.scripts, dyn, input.resolvedFindPatterns, input.resolvedReplacements)
+      + (input.presetContext ? `\x00P${presetRenderDigest(input, env)}` : "");
+  if (cacheKey !== undefined) {
     const cached = DISPLAY_REGEX_CACHE.get(cacheKey);
     if (cached && (env ? cached.touched.every(([n, val]) => varStateForKey(env, n) === val) : cached.touched.length === 0)) {
       return {
         result: cached.result,
         touchedVars: new Set([...cached.touched.map(([n]) => n), ...fingerprint.touchedVars]),
         cacheable: true,
+        depthIndependent: cached.depthIndependent,
         timedOutScriptIds: new Set(),
       };
     }
@@ -368,9 +410,13 @@ export async function applyDisplayRegex(input: ApplyDisplayRegexInput): Promise<
       ...(behaviorContext ?? {}),
     },
   );
-  if (!noCache && fingerprint.cacheable) {
+  // The caller may reuse this result across depth changes if it also keeps
+  // the ordered eligible rules and their resolved inputs in the cache key.
+  const depthIndependent = !noCache && !hasRepeatBack && !fingerprint.usesMacroContext;
+  if (cacheKey !== undefined && fingerprint.cacheable) {
     DISPLAY_REGEX_CACHE.set(cacheKey, {
       result,
+      depthIndependent,
       touched: [...fingerprint.touchedVars].map((n) => [n, varStateForKey(env, n)] as const),
     });
     if (DISPLAY_REGEX_CACHE.size > DISPLAY_REGEX_CACHE_MAX) {
@@ -382,6 +428,7 @@ export async function applyDisplayRegex(input: ApplyDisplayRegexInput): Promise<
     result,
     touchedVars: fingerprint.touchedVars,
     cacheable: fingerprint.cacheable,
+    depthIndependent,
     timedOutScriptIds,
   };
 }

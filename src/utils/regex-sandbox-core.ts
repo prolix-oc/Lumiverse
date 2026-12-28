@@ -1,4 +1,4 @@
-import { getRegexSearchEnd } from "../shared/regex-search-window";
+import { getRegexSearchEnd, lacksRequiredRegexLiteral } from "../shared/regex-search-window";
 
 export interface RegexReplaceRequest {
   id: string;
@@ -196,11 +196,16 @@ function collectCaptureReplacements(
 }
 
 export function runRegexRequest(data: RegexRequest): unknown {
+  const re = new RegExp(data.pattern, data.flags);
+  if (lacksRequiredRegexLiteral(data.input, data.pattern, data.flags)) {
+    if (data.op === "replace") return data.input;
+    if (data.op === "test") return { result: data.input, matches: 0 };
+    return [];
+  }
   const replacement = "replacement" in data ? data.replacement : "";
   const searchEnd = getRegexSearchEnd(data.input, data.pattern, data.flags, replacement);
   const input = searchEnd === data.input.length ? data.input : data.input.slice(0, searchEnd);
   const tail = searchEnd === data.input.length ? "" : data.input.slice(searchEnd);
-  const re = new RegExp(data.pattern, data.flags);
 
   if (data.op === "replace") {
     return input.replace(re, data.replacement) + tail;

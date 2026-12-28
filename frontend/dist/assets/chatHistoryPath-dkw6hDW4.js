@@ -1,0 +1,1 @@
+function e(e,t){let n=`/chat/`+encodeURIComponent(e);return t?n+`?message=`+encodeURIComponent(t):n}export{e as t};

@@ -39,15 +39,35 @@ export function sanitizeExtensionIconSvg(iconSvg: string): string {
   }
 }
 
-export function createDynamicExtensionIcon(source: {
+type BoundIcon = ComponentType<{ size?: number; strokeWidth?: number; className?: string }>
+
+/** Extensions may change their icon as often as they like, so only the most recently used ones are kept. */
+const MAX_BOUND_ICONS = 128
+const boundIcons = new Map<string, BoundIcon>()
+
+/**
+ * The same icon always gives the same component. Callers build their entries while rendering, and React
+ * replaces the DOM node of a component it has not seen before: a button whose icon is replaced between
+ * mousedown and mouseup never receives its click.
+ */
+export function createDynamicExtensionIcon({ iconSvg, iconUrl }: {
   iconSvg?: string | null
   iconUrl?: string | null
-}): ComponentType<{ size?: number; strokeWidth?: number; className?: string }> {
-  function BoundDynamicExtensionIcon(props: { size?: number; strokeWidth?: number; className?: string }) {
-    return <DynamicExtensionIcon iconSvg={source.iconSvg} iconUrl={source.iconUrl} {...props} />
+}): BoundIcon {
+  const key = JSON.stringify([iconSvg ?? null, iconUrl ?? null])
+  let icon = boundIcons.get(key)
+  if (icon) {
+    boundIcons.delete(key)
+  } else {
+    icon = function BoundDynamicExtensionIcon(props) {
+      return <DynamicExtensionIcon iconSvg={iconSvg} iconUrl={iconUrl} {...props} />
+    }
+    icon.displayName = 'BoundDynamicExtensionIcon'
   }
-  BoundDynamicExtensionIcon.displayName = 'BoundDynamicExtensionIcon'
-  return BoundDynamicExtensionIcon
+  // A Map keeps insertion order, so the first key is the one unused for longest.
+  boundIcons.set(key, icon)
+  if (boundIcons.size > MAX_BOUND_ICONS) boundIcons.delete(boundIcons.keys().next().value!)
+  return icon
 }
 
 export function DynamicExtensionIcon({

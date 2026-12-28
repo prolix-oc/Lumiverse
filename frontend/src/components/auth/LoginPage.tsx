@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from 'react'
+import { lazy, Suspense, useState, useRef, useEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { motion, LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -10,10 +10,13 @@ import { useUiLanguage } from '@/hooks/useUiLanguage'
 import { ssoProvidersApi, type SsoLoginOption } from '@/api/sso-providers'
 import { startSsoPopup } from '@/lib/ssoPopup'
 import { isNativeIOS } from '@/lib/ios-native'
+import LumiverseSpoolLogo from '@/components/shared/LumiverseSpoolLogo'
 import styles from './LoginPage.module.css'
 import clsx from 'clsx'
 
 const LOGIN_FOCUS_RESIZED_VIEWPORT_SETTLE_DELAY = 160
+
+const HolidayCardModal = lazy(() => import('@/components/modals/HolidayCardModal'))
 
 function usesBrowserResizedKeyboardViewport(): boolean {
   const root = document.documentElement
@@ -31,6 +34,7 @@ export default function LoginPage() {
   const [ssoLoading, setSsoLoading] = useState<string | null>(null)
   const [ssoOptions, setSsoOptions] = useState<SsoLoginOption[]>([])
   const [focused, setFocused] = useState<string | null>(null)
+  const [holidayCardOpen, setHolidayCardOpen] = useState(false)
   const [subtitleKey] = useState<'subtitleGoon' | 'subtitleLoom'>(() =>
     Math.random() < 0.076 ? 'subtitleGoon' : 'subtitleLoom',
   )
@@ -176,25 +180,7 @@ export default function LoginPage() {
           transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
         >
           <div className={styles.logoIcon}>
-            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="36" height="36">
-              <g transform="rotate(-12, 32, 32)">
-                <ellipse cx="32" cy="12" rx="18" ry="6" fill="#8B5A2B" />
-                <ellipse cx="32" cy="12" rx="14" ry="4" fill="#A0522D" />
-                <rect x="14" y="12" width="36" height="40" fill="#8B5FC7" />
-                <line x1="14" y1="18" x2="50" y2="18" stroke="#7A4EB8" strokeWidth="1.5" />
-                <line x1="14" y1="24" x2="50" y2="24" stroke="#7A4EB8" strokeWidth="1.5" />
-                <line x1="14" y1="30" x2="50" y2="30" stroke="#7A4EB8" strokeWidth="1.5" />
-                <line x1="14" y1="36" x2="50" y2="36" stroke="#7A4EB8" strokeWidth="1.5" />
-                <line x1="14" y1="42" x2="50" y2="42" stroke="#7A4EB8" strokeWidth="1.5" />
-                <line x1="14" y1="48" x2="50" y2="48" stroke="#7A4EB8" strokeWidth="1.5" />
-                <rect x="14" y="12" width="8" height="40" fill="#A78BD4" opacity="0.5" />
-                <ellipse cx="32" cy="52" rx="18" ry="6" fill="#8B5A2B" />
-                <rect x="14" y="48" width="36" height="4" fill="#8B5FC7" />
-                <ellipse cx="32" cy="52" rx="14" ry="4" fill="#A0522D" />
-                <ellipse cx="32" cy="52" rx="5" ry="2" fill="#5D3A1A" />
-                <path d="M 48 35 Q 55 38 52 45 Q 49 52 56 58" fill="none" stroke="#8B5FC7" strokeWidth="2" strokeLinecap="round" />
-              </g>
-            </svg>
+            <LumiverseSpoolLogo size={36} onHolidayTrigger={() => setHolidayCardOpen(true)} />
           </div>
           <h1 className={styles.logoTitle}>{tc('appName')}</h1>
           <p className={styles.logoSubtitle}>{t(subtitleKey)}</p>
@@ -367,7 +353,13 @@ export default function LoginPage() {
         </motion.p>
       </div>
     </div>
+    {holidayCardOpen && (
+      <Suspense fallback={null}>
+        <HolidayCardModal isOpen onClose={() => setHolidayCardOpen(false)} />
+      </Suspense>
+    )}
     </MotionConfig>
+
     </LazyMotion>
   )
 }

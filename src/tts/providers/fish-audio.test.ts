@@ -20,6 +20,8 @@ describe("FishAudioTtsProvider metadata and capabilities", () => {
     expect(provider.capabilities.supportedFormats).toEqual(["mp3", "wav", "pcm", "opus"]);
     expect(provider.capabilities.modelListStyle).toBe("static");
     expect(provider.capabilities.staticModels).toEqual(FISH_AUDIO_MODELS);
+    expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s3-pro");
+    expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s3-pro-free");
     expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s2.1-pro");
     expect(FISH_AUDIO_MODELS.map((m) => m.id)).toContain("s2.1-pro-free");
   });
@@ -123,6 +125,22 @@ describe("buildFishAudioBody", () => {
       normalize_loudness: false, voice_direction: "[warm and measured]", speed: 1.1,
     } })).toEqual({ text: "[warm and measured] Hello", format: "mp3", prosody: { speed: 1.1, volume: 0 } });
     expect(buildFishAudioBody({ text: "Hello", model: "s1", voice: "", parameters: { voice_direction: "warm" } }).text).toBe("Hello");
+  });
+
+  test("sends a voice direction to S3 Pro and omits loudness normalization and unused sampling", () => {
+    expect(buildFishAudioBody({ text: "Hello", model: "s3-pro", voice: "", parameters: {
+      normalize_loudness: false, voice_direction: "warm and measured", speed: 1.1, temperature: 0.4, top_p: 0.4, repetition_penalty: 1.5,
+    } })).toEqual({ text: "[warm and measured] Hello", format: "mp3", prosody: { speed: 1.1, volume: 0 } });
+  });
+
+  test.each(["s3-pro-free", "s2.1-pro-free"])("leaves a custom speed and volume out for %s, which refuses them", (model) => {
+    expect(buildFishAudioBody({ text: "Hello", model, voice: "", parameters: { speed: 1.3, volume: 2 } }))
+      .toEqual({ text: "Hello", format: "mp3" });
+  });
+
+  test("keeps loudness normalization on the free S2 model at the default speed and volume", () => {
+    expect(buildFishAudioBody({ text: "Hello", model: "s2.1-pro-free", voice: "", parameters: { speed: 1.3, normalize_loudness: false } }).prosody)
+      .toEqual({ speed: 1, volume: 0, normalize_loudness: false });
   });
 
   test("published dictionary IDs require an explicit version", () => {
@@ -287,6 +305,18 @@ describe("FishAudioTtsProvider auth and listing", () => {
       { id: "voice-1", name: "Alice", description: "Friendly narrator", language: "en" },
       { id: "voice-2", name: "Bob", description: "Deep voice", language: "en" },
     ]);
+  });
+
+  test("listVoices reads a voice's gender from its tags", async () => {
+    (globalThis as any).fetch = async () => new Response(JSON.stringify({ items: [
+      { _id: "v1", title: "Harbor", tags: ["young", "female", "calm"] },
+      { _id: "v2", title: "Quarry", tags: [" Male "] },
+      { _id: "v3", title: "Duet", tags: ["female", "male"] },
+      { _id: "v4", title: "Untagged", tags: ["narration"] },
+      { _id: "v5", title: "No tags" },
+    ] }));
+    const voices = await provider.listVoices("key", "");
+    expect(voices.map((voice) => voice.gender)).toEqual(["female", "male", undefined, undefined, undefined]);
   });
 
   test("listVoices falls back to public models when self=true has no items", async () => {

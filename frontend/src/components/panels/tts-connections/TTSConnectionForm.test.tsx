@@ -3,6 +3,7 @@ import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import type { Root, createRoot as CreateRoot } from 'react-dom/client'
 import type { CreateTtsConnectionInput, TtsConnectionProfile, TtsProviderInfo } from '@/types/api'
+import sharedEnglish from '@/i18n/locales/en/shared.json'
 import { FishAudioTtsProvider } from '../../../../../src/tts/providers/fish-audio'
 
 const modelComboboxProps: Array<Record<string, any>> = []
@@ -47,6 +48,7 @@ dom.window.matchMedia = () => ({
   dispatchEvent: () => false,
 }) as any
 
+const translateGender = (key: 'female' | 'male' | 'neutral') => sharedEnglish.voiceLibrary[key]
 const t = (key: string, opts?: any) => opts?.file ? `${key}${opts.file}` : key
 // Folder save/cancel behavior is exercised with real managers in the browser test.
 mock.module('@/components/panels/connection-manager/ConnectionFolderField', () => ({
@@ -55,7 +57,7 @@ mock.module('@/components/panels/connection-manager/ConnectionFolderField', () =
 }))
 mock.module('@/hooks/useConnectionLibrary', () => ({ saveConnectionFolder: () => {} }))
 mock.module('react-i18next', () => ({
-  useTranslation: () => ({ t }),
+  useTranslation: (_namespace: string, options?: { keyPrefix?: string }) => ({ t: options?.keyPrefix === 'voiceLibrary' ? translateGender : t }),
   Trans: ({ children }: { children?: unknown }) => children ?? null,
   I18nextProvider: ({ children }: { children?: unknown }) => children ?? null,
   initReactI18next: { type: '3rdParty', init() {} },
@@ -198,7 +200,7 @@ test('the ElevenLabs library uses draft credentials and saves its selected voice
   await render(<Form providers={[eleven]} profile={ttsProfile({ provider: 'elevenlabs', api_url: 'https://proxy.example', voice: '', metadata: {} })} onSave={(input) => saved.push(input)} onCancel={() => {}} />)
   const key = container.querySelector<HTMLInputElement>('input[type="password"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'draft-key')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'draft-key')
     key.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   const open = [...container.querySelectorAll('button')].find((button) => button.textContent === 'shared:voicePicker.voiceLibrary')!
@@ -306,6 +308,19 @@ test('Fish model changes hide unsupported controls without losing saved settings
   expect(saved[0].default_parameters?.normalize_loudness).toBe(false)
 })
 
+test('Fish free models hide the speed and volume they refuse without losing saved values', async () => {
+  await renderFish({ speed: 1.3 }, 's3-pro-free')
+  expect(container.querySelector('textarea[aria-label="Voice direction"]')).toBeTruthy()
+  expect(container.querySelector('input[aria-label="Volume"]')).toBeNull()
+  expect(container.textContent).not.toContain('Speed')
+  const model = [...modelComboboxProps].reverse().find((props) => props.refreshKey?.endsWith(':models'))!
+  await act(async () => model.onChange('s3-pro'))
+  expect(container.querySelector('input[aria-label="Volume"]')).toBeTruthy()
+  expect(container.textContent).toContain('Speed')
+  await act(async () => saveButton().click())
+  expect(saved[0].default_parameters?.speed).toBe(1.3)
+})
+
 test('Fish settings save edited directions, toggles, and numeric inputs', async () => {
   await renderFish()
   const direction = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Voice direction"]')!
@@ -315,7 +330,7 @@ test('Fish settings save edited directions, toggles, and numeric inputs', async 
     direction.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(volume, '2.5')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(volume, '2.5')
     volume.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   const loudness = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((field) => field.closest('label')?.textContent?.includes('Normalize loudness'))!
@@ -331,7 +346,7 @@ test('Fish dictionary references require both fields and settings can reset', as
   expect(container.textContent).toContain('ttsConnectionForm.fishDictionaryIncomplete')
   const version = container.querySelector<HTMLInputElement>('input[aria-label="Dictionary version"]')!
   await act(async () => {
-    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(version, 'published-2')
+    Object.getOwnPropertyDescriptor(dom.window.window.HTMLInputElement.prototype, 'value')!.set!.call(version, 'published-2')
     version.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
   })
   expect(saveButton().disabled).toBe(false)
@@ -340,6 +355,30 @@ test('Fish dictionary references require both fields and settings can reset', as
   })
   await act(async () => saveButton().click())
   expect(saved[0].default_parameters).toEqual({ unrelated: true })
+})
+
+test('a new Google connection marks the built-in voices as a stand-in until its own are fetched', async () => {
+  previewVoicesImpl = async () => ({ voices: [{ id: 'voice_harbor3', name: 'Harbor', gender: 'male' }] } as any)
+  const kore = { id: 'Kore', name: 'Kore' }
+  await render(
+    <Form
+      providers={[{ ...providers[1], id: 'google_tts', capabilities: { ...providers[1].capabilities, voiceListStyle: 'dynamic', staticVoices: [kore] } }]}
+      onSave={() => {}}
+      onCancel={() => {}}
+    />
+  )
+  const combobox = () => [...modelComboboxProps].reverse().find((props) => props.refreshKey?.endsWith(':voices'))!
+  expect(combobox().models).toEqual(['Kore'])
+  expect(combobox().showingFallback).toBe(false) // no key yet, so nothing to ask Google
+  const key = container.querySelector<HTMLInputElement>('input[type="password"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(key, 'studio-key')
+    key.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  expect(combobox().showingFallback).toBe(true)
+  await act(async () => { await combobox().onRefresh() })
+  expect(combobox().models).toEqual(['voice_harbor3'])
+  expect(combobox().showingFallback).toBe(false)
 })
 
 test.each(['google_tts', 'google_vertex_tts'])('shows gender and tone for %s voices and saves the API voice ID', async (providerId) => {
@@ -413,6 +452,46 @@ test('hides speech style for older Gemini models', async () => {
   expect(container.querySelector('textarea[aria-label="ttsConnectionForm.geminiSpeechStyle"]')).toBeNull()
 })
 
+test('starts a new Google Vertex TTS connection in the global region', async () => {
+  saved = []
+  await render(
+    <Form
+      providers={providers.filter((p) => p.id === 'google_vertex_tts')}
+      onSave={(input) => saved.push(input)}
+      onCancel={() => {}}
+    />
+  )
+
+  const selects = Array.from(container.querySelectorAll('select')) as HTMLSelectElement[]
+  const regionSelect = selects.find((s) => Array.from(s.options).some((o) => o.value === 'us-central1'))
+  expect(regionSelect?.value).toBe('global')
+
+  const nameInput = container.querySelector('input[type="text"]') as HTMLInputElement
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(nameInput, 'New Vertex Voice')
+    nameInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+  })
+  const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => /save|create/i.test(b.textContent || ''))
+  await act(async () => { saveBtn?.click() })
+  expect(saved[0]?.metadata?.vertex_region).toBe('global')
+})
+
+test('keeps a saved us-central1 region on an existing Google Vertex TTS connection', async () => {
+  saved = []
+  await render(
+    <Form
+      providers={providers}
+      profile={ttsProfile({ metadata: { vertex_region: 'us-central1' } })}
+      onSave={(input) => saved.push(input)}
+      onCancel={() => {}}
+    />
+  )
+
+  const saveBtn = Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.includes('save'))
+  await act(async () => { saveBtn?.click() })
+  expect(saved[0]?.metadata?.vertex_region).toBe('us-central1')
+})
+
 test('allows disabling streaming for Google Vertex TTS', async () => {
   saved = []
   await render(
@@ -474,6 +553,46 @@ test('passes the selected OpenVox model when loading voices', async () => {
   const voiceCombobox = modelComboboxProps.find((props) => props.refreshKey?.endsWith(':kokoro:voices'))
   expect(voiceCombobox).toBeTruthy()
   expect(voiceCombobox.disabled).toBe(false)
+})
+
+const openRouterProvider: TtsProviderInfo = {
+  id: 'openrouter_tts',
+  name: 'OpenRouter TTS',
+  capabilities: { parameters: {}, apiKeyRequired: true, modelListStyle: 'dynamic', voiceListStyle: 'dynamic', staticVoices: [{ id: 'alloy', name: 'Alloy (OpenAI)' }], defaultUrl: 'https://openrouter.ai/api/v1', defaultFormat: 'mp3', supportsStreaming: true, supportedFormats: ['mp3', 'pcm'] },
+}
+const latestCombobox = (suffix: string) => modelComboboxProps.findLast((props) => props.refreshKey?.endsWith(suffix))!
+
+test('replaces OpenRouter voices when the model changes', async () => {
+  const published: Record<string, string[]> = { 'elevenlabs/eleven-v4': ['george'], 'google/gemini-3.8-flash-tts': ['Kore'] }
+  previewVoicesImpl = async (input) => ({ voices: (published[input.model] || []).map((id) => ({ id, name: id })) }) as any
+  await render(
+    <Form
+      providers={[openRouterProvider]}
+      profile={ttsProfile({ provider: 'openrouter_tts', model: 'elevenlabs/eleven-v4', voice: '', metadata: {} })}
+      onSave={() => {}}
+      onCancel={() => {}}
+    />
+  )
+  await act(async () => { await Promise.resolve() })
+  expect(latestCombobox(':elevenlabs/eleven-v4:voices').models).toEqual(['george'])
+  expect(latestCombobox(':elevenlabs/eleven-v4:voices').modelLabels).toEqual({})
+
+  await act(async () => { latestCombobox(':models').onChange('google/gemini-3.8-flash-tts') })
+  expect(latestCombobox(':google/gemini-3.8-flash-tts:voices').models).toEqual(['Kore'])
+
+  await act(async () => { latestCombobox(':models').onChange('fish-audio/s3-pro') })
+  expect(latestCombobox(':fish-audio/s3-pro:voices').models).toEqual([])
+})
+
+test('leaves the voice list empty on a new OpenRouter connection so opening it loads the model voices', async () => {
+  await render(<Form providers={[openRouterProvider]} onSave={() => {}} onCancel={() => {}} />)
+  await act(async () => { latestCombobox(':models').onChange('elevenlabs/eleven-v4') })
+  const voices = latestCombobox(':elevenlabs/eleven-v4:voices')
+  expect(voices.models).toEqual([])
+  expect(voices.autoRefreshOnFocus).toBe(true)
+
+  await act(async () => { await voices.onRefresh() })
+  expect(voicePreviewInputs.at(-1)).toMatchObject({ provider: 'openrouter_tts', model: 'elevenlabs/eleven-v4' })
 })
 
 test('keeps the newest OpenVox voice result when model requests finish out of order', async () => {

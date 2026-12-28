@@ -10,6 +10,7 @@ interface PipelineOutcome {
   result: string
   touchedVars: Set<string>
   cacheable: boolean
+  depthIndependent?: boolean
 }
 
 interface Identity {
@@ -200,12 +201,12 @@ async function waitForPending(content: string): Promise<void> {
   if (!pendingResults.has(content)) throw new Error(`Resolver did not start for ${content}`)
 }
 
-async function settle(content: string, result: string): Promise<void> {
+async function settle(content: string, result: string, depthIndependent?: boolean): Promise<void> {
   const resolve = pendingResults.get(content)
   if (!resolve) throw new Error(`No pending resolver for ${content}`)
   pendingResults.delete(content)
   await act(async () => {
-    resolve({ result, touchedVars: new Set(), cacheable: true })
+    resolve({ result, touchedVars: new Set(), cacheable: true, depthIndependent })
     await Promise.resolve()
   })
 }
@@ -723,6 +724,38 @@ describe('useDisplayRegex resolver lifecycle', () => {
       expect(host.querySelector('output')?.dataset.pending).toBe('false')
       expect(applyDisplayRegexTiered).not.toHaveBeenCalled()
     } finally {
+      await destroyHarness(host, root)
+    }
+  })
+
+  test('a depth-independent display survives appends until a rule becomes ineligible', async () => {
+    const { host, root } = await createHarness()
+    const originalScripts = storeState.regexScripts
+    storeState.regexScripts = originalScripts.map(script => ({ ...script, max_depth: 1 }))
+    isDisplayChatOwnedMock.mockImplementation(() => false)
+    const props = {
+      content: 'chunk source',
+      identity: { chatId: 'stable-chat', messageId: 'stable-row' },
+      isStreaming: false,
+    }
+    fetchMock.mockImplementationOnce(async () => new Response(JSON.stringify({
+      items: [{ content: props.content, depthIndependent: true }],
+    })))
+    const html = '<div>Stable card</div>'
+    try {
+      await render(root, props)
+      await settle(props.content, html, true)
+      await renderWhilePreprocessPending(root, { ...props, depth: 1 })
+      expect(readRendered(host)).toBe(html)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(applyDisplayRegexTiered).toHaveBeenCalledTimes(1)
+
+      await renderWhilePreprocessPending(root, { ...props, depth: 2 })
+      expect(readRendered(host)).toBe(props.content)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(applyDisplayRegexTiered).toHaveBeenCalledTimes(1)
+    } finally {
+      storeState.regexScripts = originalScripts
       await destroyHarness(host, root)
     }
   })

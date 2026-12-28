@@ -920,7 +920,7 @@ export interface SettingsSlice {
   applySavedTheme: (id: string) => void | Promise<void>
   /** Replace a saved theme with the complete current theme snapshot and persist it. */
   updateSavedTheme: (id: string) => Promise<void>
-  loadSettings: () => Promise<void>
+  loadSettings: (options?: { fresh?: boolean }) => Promise<void>
 }
 
 export type SettingsWriteSource =

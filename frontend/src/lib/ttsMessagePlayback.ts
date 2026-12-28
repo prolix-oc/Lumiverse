@@ -14,11 +14,12 @@
  *      WAV shards) can still play and persist in the correct order.
  */
 
+import { DEFAULT_FISH_AUDIO_MODEL } from '../../../src/shared/fish-audio-models'
 import { useStore } from '@/store'
 import { ttsApi } from '@/api/tts'
 import { audioApi } from '@/api/audio'
 import { markFreshlyAttached } from '@/lib/ttsPersistence'
-import { normalizeTtsIgnoredTags, normalizeTtsProseTags, sanitizeForTts, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
+import { normalizeTtsIgnoredTags, normalizeTtsProseTags, sanitizeForTts, usesFishDeliveryTags, parseSegments, type TtsTextOptions } from '@/lib/speechDetection'
 import { synthesizeTtsSegments, shouldUseStreamingEndpoint, type SynthesizedTtsSegment } from '@/lib/ttsSynthesis'
 import {
   resolveMessageVoices,
@@ -43,7 +44,7 @@ interface PlanItem {
 function voiceTextOptions(voice: VoiceRef | null, profiles: TtsConnectionProfile[]): TtsTextOptions {
   const profile = profiles.find((candidate) => candidate.id === voice?.connectionId)
   return {
-    fishModel: profile?.provider === 'fish_audio' ? profile.model.trim() || 's2.1-pro' : undefined,
+    fishModel: profile?.provider === 'fish_audio' ? profile.model.trim() || DEFAULT_FISH_AUDIO_MODEL : undefined,
     preserveAudioCues: !!profile && (
       profile.provider === 'google_tts'
       || profile.provider === 'google_vertex_tts'
@@ -83,7 +84,8 @@ export function planMessagePlayback(args: {
     proseTags,
     ignoredTags,
     preserveAudioCues: speechOptions.preserveAudioCues || narrationOptions.preserveAudioCues,
-    fishModel: fishModels.includes('drama-3-preview') ? 'drama-3-preview' : fishModels.find((model) => model && model !== 's1') || fishModels.find(Boolean),
+    // Parse with the model that keeps the most markup; each segment is cleaned for its own voice below.
+    fishModel: fishModels.includes('drama-3-preview') ? 'drama-3-preview' : fishModels.find(usesFishDeliveryTags) || fishModels.find((model) => model && model !== 's1') || fishModels.find(Boolean),
   }
   const cleaned = sanitizeForTts(args.messageContent, textOptions)
   if (!cleaned) return []

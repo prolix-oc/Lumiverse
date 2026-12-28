@@ -55,6 +55,10 @@ export function resolveEffectiveTtsApiUrl(profile: {
   return url;
 }
 
+function normalizeTtsEndpoint(url: string, defaultUrl: string): string {
+  return (url || defaultUrl).replace(/\/+$/, "");
+}
+
 function mergeStoredVoices(
   providerId: string,
   profile: TtsConnectionProfile | null,
@@ -376,15 +380,11 @@ export async function listConnectionVoicesPreview(
   const existing = input.connection_id ? getConnection(userId, input.connection_id) : null;
   const providerId = input.provider;
 
-  let apiKey = input.api_key;
-  if (apiKey === undefined && existing && existing.provider === providerId) {
-    apiKey = (await secretsSvc.getSecret(userId, ttsConnectionSecretKey(existing.id))) || undefined;
-  }
-
   const provider = getTtsProvider(providerId, userId);
   if (!provider) {
     return { voices: [], provider: providerId, error: `Unknown provider: ${providerId}` };
   }
+  const matchingConnection = existing?.provider === providerId ? existing : null;
 
   try {
     const metadata = input.metadata ?? existing?.metadata ?? {};
@@ -393,6 +393,19 @@ export async function listConnectionVoicesPreview(
       api_url: input.api_url ?? existing?.api_url ?? "",
       metadata,
     });
+    let apiKey = input.api_key;
+    if (apiKey === undefined && matchingConnection) {
+      const defaultUrl = provider.capabilities.defaultUrl;
+      if (providerId === "google_tts" &&
+        normalizeTtsEndpoint(effectiveUrl, defaultUrl) !== normalizeTtsEndpoint(resolveEffectiveTtsApiUrl(matchingConnection), defaultUrl)) {
+        return {
+          voices: provider.capabilities.staticVoices || [],
+          provider: providerId,
+          error: "Enter an API key to browse a different endpoint",
+        };
+      }
+      apiKey = (await secretsSvc.getSecret(userId, ttsConnectionSecretKey(matchingConnection.id))) || undefined;
+    }
     const voices = await provider.listVoices(apiKey || "", effectiveUrl, {
       model: input.model ?? existing?.model,
     });
@@ -426,8 +439,9 @@ export async function listConnectionVoiceLibrary(
     api_url: input.api_url ?? matching?.api_url ?? "",
     metadata: input.metadata ?? matching?.metadata ?? {},
   });
-  const endpoint = (url: string) => (url || provider.capabilities.defaultUrl).replace(/\/+$/, "");
-  if (matching && input.api_key === undefined && endpoint(apiUrl) !== endpoint(resolveEffectiveTtsApiUrl(matching))) {
+  const defaultUrl = provider.capabilities.defaultUrl;
+  if (matching && input.api_key === undefined &&
+    normalizeTtsEndpoint(apiUrl, defaultUrl) !== normalizeTtsEndpoint(resolveEffectiveTtsApiUrl(matching), defaultUrl)) {
     return { ...empty, error: "Enter an API key to browse a different endpoint" };
   }
 

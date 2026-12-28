@@ -629,7 +629,7 @@ export default function ViewportDrawer({ duoLayout = null }: { duoLayout?: DuoLa
         onTouchCancel={organizeMode ? undefined : tabQuickMenu.onTouchCancel}
         title={title}
       >
-        <Icon size={20} strokeWidth={1.5} />
+        <Icon size={20} strokeWidth={1.5} className={styles.tabIcon} />
         {showTabLabels && <span className={styles.tabLabel}>{shortName}</span>}
         {extensionState?.badge && <span className={styles.tabBadge}>{extensionState.badge}</span>}
         <span data-spindle-mount="drawer_tab" data-spindle-scope={`drawer-tab:${entry.id}`} style={{ display: 'contents' }} />

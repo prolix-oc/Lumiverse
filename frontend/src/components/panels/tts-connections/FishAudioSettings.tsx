@@ -1,3 +1,4 @@
+import { DEFAULT_FISH_AUDIO_MODEL, supportsFishAudioParameter } from '../../../../../src/shared/fish-audio-models'
 import { useTranslation } from 'react-i18next'
 import CollapsibleSection from '@/components/shared/CollapsibleSection'
 import { Button, FormField, Select, TextArea, TextInput } from '@/components/shared/FormComponents'
@@ -32,7 +33,7 @@ export function fishDictionaryError(values: Record<string, any>): 'incomplete' |
 /** Assemble Fish's settings from the same controls used elsewhere in the app. */
 export default function FishAudioSettings({ model, schema, values, onChange }: Props) {
   const { t } = useTranslation('panels')
-  const effectiveModel = model.trim() || 's2.1-pro'
+  const effectiveModel = model.trim() || DEFAULT_FISH_AUDIO_MODEL
   const format = values.format || schema.format?.default || 'mp3'
   const setValue = (key: string, value: any) => {
     const next = { ...values }
@@ -120,8 +121,9 @@ export default function FishAudioSettings({ model, schema, values, onChange }: P
   return (
     <div className={styles.manager}>
       {GROUPS.map((group) => {
-        const fields = Object.entries(schema).filter(([, parameter]) => (
+        const fields = Object.entries(schema).filter(([key, parameter]) => (
           parameter.group === group
+          && supportsFishAudioParameter(effectiveModel, key)
           && (!parameter.models || parameter.models.includes(effectiveModel))
           && (!parameter.formats || parameter.formats.includes(format))
         ))

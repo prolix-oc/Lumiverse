@@ -133,7 +133,7 @@ export default function VoiceLibraryModal({ connection, value, onSelect, onClose
               <article key={voice.id} className={`${cards.voiceCard} ${styles.card}`}>
                 <div className={cards.voiceInfo}>
                   <div className={cards.voiceNameRow}>
-                    <span className={cards.voiceName}>{getTtsVoiceLabel(voice)}</span>
+                    <span className={cards.voiceName}>{getTtsVoiceLabel(voice, t)}</span>
                     {value === voice.id && <span className={cards.voiceBadge}>{t('selected')}</span>}
                     {voice.rate != null && voice.rate !== 1 && <span className={cards.voiceBadge}>{t('creditMultiplier', { rate: voice.rate })}</span>}
                     {voice.liveModeration && <span className={cards.voiceBadge}>{t('liveModeration')}</span>}

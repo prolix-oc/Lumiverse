@@ -1,10 +1,11 @@
 import ConnectionFolderField, { useConnectionFolderDraft } from '@/components/panels/connection-manager/ConnectionFolderField'
 import { lazy, Suspense, useState, useCallback, useEffect, useMemo, useRef } from 'react'
+import { isGemini38Tts } from '../../../../../src/shared/gemini-model'
 import { useTranslation } from 'react-i18next'
 import { FormField, TextInput, TextArea, Select, Button } from '@/components/shared/FormComponents'
 import { Toggle } from '@/components/shared/Toggle'
 import ModelCombobox from '@/components/panels/connection-manager/ModelCombobox'
-import { VERTEX_REGIONS } from '@/components/panels/connection-manager/vertexConstants'
+import { DEFAULT_VERTEX_REGION, VERTEX_REGIONS } from '@/components/panels/connection-manager/vertexConstants'
 import { ttsConnectionsApi } from '@/api/tts-connections'
 import { isQwenTtsProvider, QWEN_LANGUAGE_OPTIONS } from '@/lib/qwenTts'
 import { getTtsVoiceLabel, getTtsVoiceSublabel } from '@/lib/ttsVoiceLabels'
@@ -29,6 +30,7 @@ interface Props {
 export default function TTSConnectionForm({ providers, profile, onSave, onCancel }: Props) {
   const folder = useConnectionFolderDraft('tts', profile?.id)
   const { t } = useTranslation('panels')
+  const { t: translateGender } = useTranslation('shared', { keyPrefix: 'voiceLibrary' })
   const [name, setName] = useState(profile?.name || '')
   const [provider, setProvider] = useState(profile?.provider || providers[0]?.id || 'openai_tts')
   const [apiKey, setApiKey] = useState('')
@@ -41,7 +43,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   const isVertex = provider === 'google_vertex_tts'
   const isGoogle = isVertex || provider === 'google_tts'
   const googleUseStreaming = defaultParameters.use_streaming_endpoint !== false
-  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || 'us-central1')
+  const [vertexRegion, setVertexRegion] = useState(profile?.metadata?.vertex_region || DEFAULT_VERTEX_REGION)
   const [saFileName, setSaFileName] = useState<string | null>(profile?.metadata?.sa_file_name || null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -63,7 +65,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   }), [profile?.id, provider, apiUrl, apiKey])
   useEffect(() => { setLibraryOpen(false) }, [provider, profile?.id])
   const supportsGeminiSpeechStyle = (isGoogle || provider === 'openrouter_tts')
-    && /(?:^|\/)gemini-3\.8-flash(?:-lite)?-tts(?:$|[-:])/i.test(model.trim())
+    && isGemini38Tts(model)
   const geminiSpeechStyle = typeof defaultParameters.speech_style === 'string'
     ? defaultParameters.speech_style
     : typeof defaultParameters.instructions === 'string'
@@ -71,6 +73,8 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
       : capabilities?.parameters?.speech_style?.default || ''
   const isQwen = isQwenTtsProvider(provider)
   const isOpenVox = provider === 'openvox_tts'
+  // Each OpenRouter model has its own voices. The server determines when the curated list applies.
+  const isOpenRouter = provider === 'openrouter_tts'
   const fishDictionaryInvalid = provider === 'fish_audio' && !!fishDictionaryError(defaultParameters)
   const qwenLanguage = typeof defaultParameters.language === 'string'
     && QWEN_LANGUAGE_OPTIONS.some((option) => option.value === defaultParameters.language)
@@ -100,24 +104,24 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
   }, [modelOptions])
 
   const voiceOptions = useMemo(() => {
-    const options = voices.length > 0 ? voices : capabilities?.staticVoices || []
-    if (voice && !options.some((option) => option.id === voice)) {
+    const options = voices.length > 0 || (isOpenRouter && model.trim()) ? voices : capabilities?.staticVoices || []
+    if (voice && !isOpenRouter && !options.some((option) => option.id === voice)) {
       return [{ id: voice, name: voice }, ...options]
     }
     return options
-  }, [voices, capabilities?.staticVoices, voice])
+  }, [voices, isOpenRouter, model, capabilities?.staticVoices, voice])
 
   const voiceIds = useMemo(() => voiceOptions.map((option) => option.id), [voiceOptions])
 
   const voiceLabels = useMemo(() => {
     return Object.fromEntries(
       voiceOptions.map((option) => {
-        const label = getTtsVoiceLabel(option)
+        const label = getTtsVoiceLabel(option, translateGender)
         const sublabel = getTtsVoiceSublabel(option)
         return [option.id, sublabel ? `${label} — ${sublabel}` : label]
-      })
+      }).filter(([id, label]) => label !== id) // a voice known only by its id is shown once
     )
-  }, [voiceOptions])
+  }, [voiceOptions, translateGender])
 
   // Handle service account JSON file upload
   const handleFileUpload = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
@@ -192,7 +196,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
           api_url: isVertex ? undefined : (apiUrl.trim() || undefined),
           metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
           api_key: apiKey.trim() || undefined,
-          model: model.trim() || undefined,
+          model: isOpenRouter ? model.trim() : model.trim() || undefined,
         },
         { signal: controller.signal },
       )
@@ -207,7 +211,14 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         setVoicesLoading(false)
       }
     }
-  }, [apiKey, apiUrl, isVertex, model, profile?.id, profile?.metadata, provider, vertexRegion])
+  }, [apiKey, apiUrl, isOpenRouter, isVertex, model, profile?.id, profile?.metadata, provider, vertexRegion])
+
+  const handleProviderChange = useCallback((nextProvider: string) => {
+    cancelVoicesRequest()
+    setVoicesLoading(false)
+    setVoices([])
+    setProvider(nextProvider)
+  }, [cancelVoicesRequest])
 
   const handleModelChange = useCallback((nextModel: string) => {
     setModel(nextModel)
@@ -221,8 +232,12 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
         delete updated.language
         return updated
       })
+    } else if ((isGoogle || isOpenRouter) && nextModel !== model) {
+      cancelVoicesRequest()
+      setVoicesLoading(false)
+      setVoices([])
     }
-  }, [cancelVoicesRequest, isOpenVox, model])
+  }, [cancelVoicesRequest, isGoogle, isOpenVox, isOpenRouter, model])
 
   const handleVoiceChange = useCallback((nextVoice: string) => {
     setVoice(nextVoice)
@@ -358,7 +373,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
       <ConnectionFolderField kind="tts" {...folder} />
 
       <FormField label={t('ttsConnectionForm.provider')}>
-        <Select value={provider} onChange={setProvider} options={providerOptions} />
+        <Select value={provider} onChange={handleProviderChange} options={providerOptions} />
       </FormField>
 
       {isVertex ? (
@@ -449,6 +464,7 @@ export default function TTSConnectionForm({ providers, profile, onSave, onCancel
           loading={voicesLoading}
           onRefresh={capabilities?.voiceListStyle === 'dynamic' ? fetchVoices : undefined}
           autoRefreshOnFocus={capabilities?.voiceListStyle === 'dynamic'}
+          showingFallback={isGoogle && (!model.trim() || isGemini38Tts(model)) && (!isVertex || vertexRegion === 'global') && voices.length === 0 && !!(profile?.id || apiKey.trim())}
           refreshKey={`${provider}:${profile?.id || ''}:${model}:voices`}
           disabled={isOpenVox && !model.trim()}
           appearance="standard"

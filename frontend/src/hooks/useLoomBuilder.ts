@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { useStore } from '@/store'
 import { markDisplayMilestone } from '@/lib/displayPerformance'
-import { readAccountEpoch } from '@/lib/shared-read'
 import { presetsApi } from '@/api/presets'
 import { connectionsApi } from '@/api/connections'
 import { ApiError } from '@/api/client'
@@ -10,6 +9,7 @@ import { toast } from '@/lib/toast'
 import i18n from '@/i18n'
 import { enqueuePresetRegexOperation } from '@/lib/presetRegexQueue'
 import { bindImportedRegexesToPreset } from '@/lib/loom/preset-regex-import'
+import { refreshLoomRegistry } from '@/lib/loom/preset-registry'
 import { flushPresetForGeneration, presetSaveCoordinator, StalePresetHydrationError } from '@/lib/loom/preset-save-coordinator'
 import { beginActiveLoomPresetSelection, transitionActiveLoomPreset } from '@/lib/loom/preset-selection-coordinator'
 import { assertRenderableLoomPreset, InvalidLoomPresetError, marshalImportedPresetForEditor, unmarshalPresetForEditor as unmarshalPreset } from '@/lib/loom/preset-validation'
@@ -255,28 +255,12 @@ export function useLoomBuilder() {
 
   // Refresh registry from API
   const refreshRegistry = useCallback(async () => {
-    const epoch = readAccountEpoch()
     try {
-      const result = await presetsApi.listRegistryAll({ provider: 'loom' })
-      if (epoch !== readAccountEpoch()) return
-      const registry = Object.fromEntries(
-        result.data.map((p) => [
-          p.id,
-          {
-            name: p.name,
-            blockCount: p.block_count,
-            coverUrl: p.cover_url ?? null,
-            updatedAt: p.updated_at,
-            cacheRevision: p.cache_revision,
-            isDefault: false,
-          },
-        ])
-      )
-      setLoomRegistry(registry)
+      await refreshLoomRegistry()
     } catch (err) {
       console.warn('[LoomBuilder] Failed to refresh registry:', err)
     }
-  }, [setLoomRegistry])
+  }, [])
 
   // Load registry on mount. The registry is kept in the store across panel
   // open/close cycles, and every mutation path below (create/delete/rename/

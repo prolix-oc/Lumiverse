@@ -1,18 +1,20 @@
+import { DEFAULT_FISH_AUDIO_MODEL, FISH_EXPRESSIVE_MODELS, FISH_S2_MODELS, supportsFishAudioParameter } from "../../shared/fish-audio-models";
 import type { TtsProvider } from "../provider";
 import type { TtsParameterSchemaMap, TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
 
 export const FISH_AUDIO_MODELS: Array<{ id: string; label: string }> = [
-  { id: "s2.1-pro", label: "Fish S2.1 Pro (Recommended)" },
+  { id: "s3-pro", label: "Fish S3 Pro (Recommended)" },
+  { id: "s3-pro-free", label: "Fish S3 Pro Free (Zero-cost tier)" },
+  { id: "s2.1-pro", label: "Fish S2.1 Pro" },
   { id: "s2.1-pro-free", label: "Fish S2.1 Pro Free (Zero-cost tier)" },
   { id: "s2-pro", label: "Fish S2 Pro" },
   { id: "s1", label: "Fish S1" },
   { id: "drama-3-preview", label: "Drama 3 (Preview)" },
 ];
 
-const S2_MODELS = ["s2-pro", "s2.1-pro", "s2.1-pro-free"];
-const EXPRESSIVE_MODELS = [...S2_MODELS, "drama-3-preview"];
+const GENDER_TAGS = new Set(["female", "male", "neutral"]);
 
 export const FISH_AUDIO_SAMPLE_RATES: Record<string, number[]> = {
   wav: [8000, 16000, 24000, 32000, 44100],
@@ -28,7 +30,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
     label: "Voice direction",
     description: "Describe the delivery in plain language, such as warm, measured, or barely holding back laughter. Inline directions can refine individual lines.",
     group: "delivery",
-    models: EXPRESSIVE_MODELS,
+    models: FISH_EXPRESSIVE_MODELS,
   },
   format: {
     type: "select" as const,
@@ -115,7 +117,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
     label: "Normalize loudness",
     description: "Keep perceived volume consistent between generated passages.",
     group: "delivery",
-    models: S2_MODELS,
+    models: FISH_S2_MODELS,
   },
   temperature: {
     type: "number" as const,
@@ -221,7 +223,7 @@ export const FISH_AUDIO_PARAMETERS: TtsParameterSchemaMap = {
 
 export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   const p = request.parameters || {};
-  const model = request.model?.trim() || "s2.1-pro";
+  const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
   const format = request.outputFormat || p.format || "mp3";
   const invalid = (detail: string): never => {
     throw new ProviderRequestError({
@@ -237,7 +239,7 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   const values: Record<string, any> = {};
   for (const [key, schema] of Object.entries(FISH_AUDIO_PARAMETERS)) {
     const value = p[key];
-    if (value == null || value === "") continue;
+    if (value == null || value === "" || !supportsFishAudioParameter(model, key)) continue;
     if (schema.models && !schema.models.includes(model)) continue;
     if (schema.formats && !schema.formats.includes(format)) continue;
     if (schema.type === "number" || schema.type === "integer") {
@@ -303,6 +305,17 @@ export function buildFishAudioBody(request: TtsRequest): Record<string, any> {
   return body;
 }
 
+/** Fish has no gender field; voices carry it as a tag. Tags that disagree give none. */
+function genderFromTags(tags: unknown): string | undefined {
+  if (!Array.isArray(tags)) return undefined;
+  const found = tags
+    .filter((tag): tag is string => typeof tag === "string")
+    .map((tag) => tag.trim().toLowerCase())
+    .filter((tag) => GENDER_TAGS.has(tag));
+  const gender = found[0];
+  return found.every((tag) => tag === gender) ? gender : undefined;
+}
+
 export class FishAudioTtsProvider implements TtsProvider {
   readonly name = "fish_audio";
   readonly displayName = "Fish Audio";
@@ -360,7 +373,7 @@ export class FishAudioTtsProvider implements TtsProvider {
     }
 
     const body = buildFishAudioBody(request);
-    const model = request.model?.trim() || "s2.1-pro";
+    const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
 
     const res = await fetch(`${this.baseUrl(apiUrl)}/v1/tts`, {
       method: "POST",
@@ -397,7 +410,7 @@ export class FishAudioTtsProvider implements TtsProvider {
     }
 
     const body = buildFishAudioBody(request);
-    const model = request.model?.trim() || "s2.1-pro";
+    const model = request.model?.trim() || DEFAULT_FISH_AUDIO_MODEL;
 
     const res = await fetch(`${this.baseUrl(apiUrl)}/v1/tts`, {
       method: "POST",
@@ -489,6 +502,7 @@ export class FishAudioTtsProvider implements TtsProvider {
           name: item.title || item.name || id,
           description: item.description || undefined,
           language: Array.isArray(item.languages) && item.languages[0] ? item.languages[0] : undefined,
+          gender: genderFromTags(item.tags),
         });
       }
       return voices.length > 0 ? voices : (this.capabilities.staticVoices || []);

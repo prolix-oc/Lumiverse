@@ -162,22 +162,27 @@ describe('regex worker client', () => {
       const promise = runRegexJobInWorker({
         op: 'apply',
         body: 'ab',
-        scripts: [workerScript('a', 'A', 'first'), workerScript('b', 'B', 'second')],
+        scripts: [
+          workerScript('a', 'A', 'first'),
+          workerScript('absent', '', 'skipped'),
+          workerScript('b', 'B', 'second'),
+        ],
       })
       const fake = spawned[0]
       const job = fake.sent[0]
       fake.respond({ type: 'progress', jobId: job.jobId, scriptIndex: 0, scriptId: 'first' })
       expect(timers[0].cancelled).toBe(true)
       fake.respond({ type: 'checkpoint', jobId: job.jobId, scriptIndex: 0, result: 'Ab', elapsedMs: 3 })
-      fake.respond({ type: 'progress', jobId: job.jobId, scriptIndex: 1, scriptId: 'second' })
+      fake.respond({ type: 'checkpoint', jobId: job.jobId, scriptIndex: 1, elapsedMs: 0 })
+      fake.respond({ type: 'progress', jobId: job.jobId, scriptIndex: 2, scriptId: 'second' })
       expect(timers[1].cancelled).toBe(true)
 
       fireTimer(2)
       fireTimer(3)
       const timeout = await promise.catch((error) => error)
       expect(timeout.scriptId).toBe('second')
-      expect(timeout.scriptIndex).toBe(1)
-      expect(timeout.completedScriptCount).toBe(1)
+      expect(timeout.scriptIndex).toBe(2)
+      expect(timeout.completedScriptCount).toBe(2)
       expect(timeout.checkpointResult).toBe('Ab')
       expect(timeout.phase).toBe('execution')
       expect(timeout.environmentCongested).toBe(false)

@@ -1,5 +1,6 @@
 import type { RegexScript } from '@/types/regex'
-import { getRequiredTerminalLiteral } from './search-window'
+import { lacksRequiredRegexLiteral } from '../../../../src/shared/regex-search-window'
+import { hasLiteralBraces } from '../literalBraces'
 
 const MACRO_SYNTAX = /\{\{|<(?:user|bot|char)>/i
 const guards = new Map<string, string | RegExp | null>()
@@ -27,8 +28,7 @@ export function cannotMatchRegex(content: string, pattern: string, flags: string
   const key = `${flags}\u0000${pattern}`
   let guard = guards.get(key)
   if (guard === undefined) {
-    // Even a short literal can avoid an entire asynchronous display pass.
-    const literal = getSingleCharacterLiteral(pattern, flags) ?? getRequiredTerminalLiteral(pattern, 1)
+    const literal = getSingleCharacterLiteral(pattern, flags)
     guard = literal
     if (literal && flags.includes('i')) {
       guard = new RegExp(literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags.includes('u') ? 'iu' : 'i')
@@ -36,7 +36,9 @@ export function cannotMatchRegex(content: string, pattern: string, flags: string
     guards.set(key, guard)
     if (guards.size > 256) guards.delete(guards.keys().next().value!)
   }
-  return guard !== null && (typeof guard === 'string' ? !content.includes(guard) : !guard.test(content))
+  return guard === null
+    ? lacksRequiredRegexLiteral(content, pattern, flags)
+    : typeof guard === 'string' ? !content.includes(guard) : !guard.test(content)
 }
 
 /** Absence of a match only permits skipping scripts with no other work. */
@@ -51,15 +53,15 @@ export function canSkipDisplayRegex(
   const matchActions = script.metadata?.match_actions
   if (Array.isArray(matchActions) && matchActions.includes('repeat_back')) return false
   if (script.trim_strings.some((trim) => trim !== '' && content.includes(trim))) return false
-  if (script.substitute_macros === 'after' && MACRO_SYNTAX.test(content)) return false
+  if (script.substitute_macros === 'after' && (MACRO_SYNTAX.test(content) || hasLiteralBraces(content))) return false
   // Before-replacement macros may have effects even when nothing matches.
   if (
     !['none', 'find', 'raw', 'after'].includes(script.substitute_macros)
-    && MACRO_SYNTAX.test(script.replace_string)
+    && (MACRO_SYNTAX.test(script.replace_string) || hasLiteralBraces(script.replace_string))
   ) return false
 
   let pattern = script.find_regex
-  if (script.substitute_macros !== 'none' && MACRO_SYNTAX.test(pattern)) {
+  if (script.substitute_macros !== 'none' && (MACRO_SYNTAX.test(pattern) || hasLiteralBraces(pattern))) {
     const resolved = resolvedFindPatterns?.get(script.id)
     if (resolved === undefined) return false
     pattern = resolved

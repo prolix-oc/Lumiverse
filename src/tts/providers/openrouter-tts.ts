@@ -1,8 +1,9 @@
 import type { TtsProviderCapabilities } from "../param-schema";
+import type { TtsVoiceListOptions } from "../provider";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { OpenAICompatibleTtsProvider } from "./openai-compatible-tts";
 import { GEMINI_TTS_SPEECH_STYLE_PARAMETER, resolveGeminiTtsSpeechStyle, wrapPcmInWav } from "./google-tts-shared";
-import { fetchProviderJson } from "../../utils/provider-errors";
+import { fetchProviderJson, ProviderRequestError } from "../../utils/provider-errors";
 
 /**
  * OpenRouter Text-to-Speech.
@@ -14,12 +15,20 @@ import { fetchProviderJson } from "../../utils/provider-errors";
  * heuristic.
  *
  * Voices are model-specific on OpenRouter (OpenAI, Gemini and Azure/MAI all use
- * different names) and there is no unified voices endpoint. We ship a curated
- * list for the popular models; the voice field is a free-text combobox so any
- * other model's voice id can be entered directly.
+ * different names). The Speech Models API publishes the voice ids of each model
+ * in its public catalog. A curated list covers models outside that catalog, and
+ * the voice field is a free-text combobox so any voice id can be entered.
  *
  * @see https://openrouter.ai/docs/guides/overview/multimodal/tts
  */
+interface OpenRouterSpeechCapabilities {
+  output_modalities?: Array<{ type: string; supported_parameters?: { voice?: { values?: unknown } } }>;
+}
+
+interface OpenRouterSpeechModel extends OpenRouterSpeechCapabilities {
+  endpoints?: OpenRouterSpeechCapabilities[];
+}
+
 export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
   readonly name = "openrouter_tts";
   readonly displayName = "OpenRouter TTS";
@@ -42,9 +51,9 @@ export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
       },
     },
     apiKeyRequired: true,
-    // Voices vary per model and there's no unified list endpoint — curated list
-    // covers the popular models, the combobox allows free-text for the rest.
-    voiceListStyle: "static",
+    // Voices vary per model and are read from the Speech Models API. The curated
+    // list is used until a model is picked, or when the catalog lacks the model.
+    voiceListStyle: "dynamic",
     staticVoices: [
       // OpenAI (openai/gpt-4o-mini-tts)
       { id: "alloy", name: "Alloy (OpenAI)" },
@@ -150,7 +159,45 @@ export class OpenRouterTtsProvider extends OpenAICompatibleTtsProvider {
     return models;
   }
 
-  override async listVoices(_apiKey: string, _apiUrl: string): Promise<TtsVoice[]> {
-    return this.capabilities.staticVoices || [];
+  /**
+   * Voice ids OpenRouter publishes for the selected model. A model listed with
+   * no voices, such as Fish Audio's, takes a voice id from its own catalog, so
+   * the list is empty rather than filled with another model's voices.
+   */
+  override async listVoices(
+    _apiKey: string,
+    apiUrl: string,
+    options?: TtsVoiceListOptions,
+  ): Promise<TtsVoice[]> {
+    const model = options?.model?.trim();
+    const fallback = this.capabilities.staticVoices || [];
+    if (!model) return fallback;
+    const slug = /^([a-z0-9][a-z0-9._-]*)\/([a-z0-9][a-z0-9._:-]*)$/i.exec(model);
+    if (!slug) return fallback;
+
+    let entry: OpenRouterSpeechModel;
+    try {
+      entry = await fetchProviderJson<OpenRouterSpeechModel>(
+        this.displayName,
+        "voice listing",
+        `${this.baseUrl(apiUrl)}/audio/speech/models/${slug[1]}/${encodeURIComponent(slug[2]!)}`,
+        { signal: AbortSignal.timeout(10_000) },
+      );
+    } catch (error) {
+      if (error instanceof ProviderRequestError && error.status === 404) return fallback;
+      throw error;
+    }
+
+    const endpoints = Array.isArray(entry?.endpoints) ? entry.endpoints : [];
+    const voices = new Set<string>();
+    for (const source of [entry, ...endpoints]) {
+      if (!Array.isArray(source?.output_modalities)) continue;
+      const values = source.output_modalities.find((output) => output?.type === "speech")?.supported_parameters?.voice?.values;
+      if (!Array.isArray(values)) continue;
+      for (const voice of values) {
+        if (typeof voice === "string" && voice.trim()) voices.add(voice);
+      }
+    }
+    return Array.from(voices, (id) => ({ id, name: id }));
   }
 }

@@ -1,4 +1,5 @@
-import type { TtsProvider } from "../provider";
+import { isGemini38Tts } from "../../shared/gemini-model";
+import type { TtsProvider, TtsVoiceListOptions } from "../provider";
 import type { TtsProviderCapabilities } from "../param-schema";
 import type { TtsRequest, TtsResponse, TtsStreamChunk, TtsVoice } from "../types";
 import { ProviderRequestError, throwProviderResponseError } from "../../utils/provider-errors";
@@ -8,13 +9,15 @@ import {
   GOOGLE_TTS_VOICES,
   buildGeminiTtsBody,
   extractGeminiTtsAudio,
+  fetchCustomGeminiVoices,
   isTtsModelId,
   streamGeminiTtsAudio,
 } from "./google-tts-shared";
 
 /**
  * Google AI Studio text-to-speech. Auth mirrors the Gemini text connection:
- * a plain API key. TTS-only model list with mapped prebuilt voices.
+ * a plain API key. TTS-only model list; the project's custom voices are listed
+ * ahead of the mapped prebuilt ones.
  */
 export class GoogleTtsProvider implements TtsProvider {
   readonly name = "google_tts";
@@ -23,7 +26,7 @@ export class GoogleTtsProvider implements TtsProvider {
   readonly capabilities: TtsProviderCapabilities = {
     parameters: { ...GOOGLE_TTS_PARAMETERS },
     apiKeyRequired: true,
-    voiceListStyle: "static",
+    voiceListStyle: "dynamic",
     staticVoices: GOOGLE_TTS_VOICES,
     modelListStyle: "dynamic",
     staticModels: GOOGLE_TTS_FALLBACK_MODELS,
@@ -125,7 +128,18 @@ export class GoogleTtsProvider implements TtsProvider {
     }
   }
 
-  async listVoices(_apiKey: string, _apiUrl: string): Promise<TtsVoice[]> {
-    return this.capabilities.staticVoices || [];
+  async listVoices(apiKey: string, apiUrl: string, options?: TtsVoiceListOptions): Promise<TtsVoice[]> {
+    const prebuilt = this.capabilities.staticVoices || [];
+    if (!apiKey || (options?.model && !isGemini38Tts(options.model))) return prebuilt;
+    try {
+      const custom = await fetchCustomGeminiVoices(
+        `${this.baseUrl(apiUrl)}/v1beta/voices`,
+        { "x-goog-api-key": apiKey },
+        "studio",
+      );
+      return [...custom, ...prebuilt];
+    } catch {
+      return prebuilt;
+    }
   }
 }

@@ -1,4 +1,5 @@
 import type { ApplyWorkerJob, ApplyWorkerResponse } from './apply.worker'
+import { WorkerRegexDefinitions } from './worker-definitions'
 
 export { DISPLAY_SLOW_REGEX_WARNING_MS as WARN_MS } from './compiler'
 
@@ -118,8 +119,12 @@ function defaultSpawnWorker(): RegexWorkerLike {
   let errorHandler: ((error: Error) => void) | null = null
   worker.onmessage = (event: MessageEvent<ApplyWorkerResponse>) => messageHandler?.(event.data)
   worker.onerror = (event) => errorHandler?.(new Error(event.message || 'worker error'))
+  const definitions = new WorkerRegexDefinitions()
   return {
-    postMessage: (message) => worker.postMessage(message),
+    postMessage: (message) => worker.postMessage({
+      ...message,
+      scripts: message.scripts.map(script => definitions.encode(script)),
+    }),
     terminate: () => worker.terminate(),
     setMessageHandler: (handler) => { messageHandler = handler },
     setErrorHandler: (handler) => { errorHandler = handler },
@@ -310,7 +315,7 @@ function handleWorkerMessage(worker: RegexWorkerLike, message: ApplyWorkerRespon
   }
   if (message.type === 'checkpoint') {
     active.completedScriptCount = message.scriptIndex + 1
-    active.checkpointResult = message.result
+    if (message.result !== undefined) active.checkpointResult = message.result
     return
   }
 
