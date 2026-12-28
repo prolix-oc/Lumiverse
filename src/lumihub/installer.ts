@@ -779,7 +779,6 @@ export async function installPreset(
         })!;
       } else {
         saved = presetsSvc.createPreset(userId, presetInput);
-        eventBus.emit(EventType.PRESET_CHANGED, { id: saved.id, preset: saved }, userId);
       }
 
       // Preset-bound regex scripts ride at the top level of a LumiHub export or

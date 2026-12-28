@@ -1,15 +1,23 @@
 import type { TtsVoice } from '@/types/api'
 
-export function getTtsVoiceLabel(voice: TtsVoice): string {
+type VoiceGender = 'female' | 'male' | 'neutral'
+
+export function getTtsVoiceLabel(voice: TtsVoice, translateGender: (gender: VoiceGender) => string): string {
   const gender = voice.gender?.trim()
-  const genderLabels: Record<string, string> = {
-    feminine: 'Female',
-    female: 'Female',
-    masculine: 'Male',
-    male: 'Male',
-    neutral: 'Neutral',
+  let label = gender
+  switch (gender?.toLowerCase()) {
+    case 'feminine':
+    case 'female':
+      label = translateGender('female')
+      break
+    case 'masculine':
+    case 'male':
+      label = translateGender('male')
+      break
+    case 'neutral':
+      label = translateGender('neutral')
+      break
   }
-  const label = gender ? genderLabels[gender.toLowerCase()] ?? gender : undefined
   return label ? `${voice.name} (${label})` : voice.name
 }
 

@@ -2150,6 +2150,11 @@ export function getMessages(userId: string, chatId: string, opts?: { light?: boo
   return rows.map(opts?.light ? rowToMessageLight : rowToMessage);
 }
 
+export function getMessageCount(userId: string, chatId: string): number {
+  const row = getMsgStmts().count.get(chatId, userId) as { count: number } | null;
+  return row?.count ?? 0;
+}
+
 /** Fill legacy attachment sizes on a freshly projected history page only.
  * Deferred thumbnail processing updates images, not the saved message JSON. */
 export async function withChatImageDimensions<T extends { data: Message[] }>(userId: string, page: T): Promise<T> {
@@ -2268,8 +2273,7 @@ export function listMessages(userId: string, chatId: string, pagination: Paginat
 
 export function listMessagesTail(userId: string, chatId: string, limit: number, opts?: { light?: boolean }): PaginatedResult<Message> {
   const stmts = getMsgStmts();
-  const countRow = stmts.count.get(chatId, userId) as { count: number } | null;
-  const total = countRow?.count ?? 0;
+  const total = getMessageCount(userId, chatId);
 
   // Fetch the last N messages by scanning the index in reverse, then reverse in memory
   const rows = stmts.tail.all(chatId, userId, limit) as any[];

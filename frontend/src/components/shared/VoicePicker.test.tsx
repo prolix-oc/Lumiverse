@@ -2,6 +2,7 @@ import { afterEach, expect, mock, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
+import sharedFrench from '@/i18n/locales/fr/shared.json'
 import type { TtsVoice, VoiceRef } from '@/types/api'
 
 const voices: TtsVoice[] = [
@@ -24,7 +25,9 @@ mock.module('@/components/modals/VoiceLibraryModal', () => ({
   default: ({ onSelect, onClose }: { onSelect: (voice: TtsVoice) => void; onClose: () => void }) => <button onClick={() => { onSelect({ id: 'community-id', name: 'Community voice' }); onClose() }}>Choose library voice</button>,
 }))
 mock.module('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: (_namespace: string, options?: { keyPrefix?: string }) => ({
+    t: (key: string) => options?.keyPrefix === 'voiceLibrary' ? sharedFrench.voiceLibrary[key as 'female' | 'male' | 'neutral'] : key,
+  }),
 }))
 
 const dom = new JSDOM('<!doctype html><html><body></body></html>', {
@@ -72,12 +75,12 @@ test.each(['static', 'fetched'])('shows gender and tone from %s voices and selec
   })
 
   const trigger = container.querySelector<HTMLButtonElement>('[aria-haspopup="listbox"]')!
-  expect(trigger.textContent).toContain('Kore (Female)')
+  expect(trigger.textContent).toContain('Kore (Féminin)')
   expect(trigger.textContent).toContain('Firm, assured delivery.')
   await act(async () => trigger.click())
 
   const options = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="option"]'))
-  const maleVoice = options.find((option) => option.textContent?.includes('Algieba (Male)'))
+  const maleVoice = options.find((option) => option.textContent?.includes('Algieba (Masculin)'))
   expect(maleVoice?.textContent).toContain('Smooth, flowing delivery.')
   expect(maleVoice?.textContent).toContain('en-US')
   await act(async () => maleVoice!.click())

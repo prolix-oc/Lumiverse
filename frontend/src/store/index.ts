@@ -80,7 +80,10 @@ export const useStore = create<AppStore>()((...a) => ({
 
 configurePresetSelectionCoordinator({
   getActivePresetId: () => useStore.getState().activeLoomPresetId,
-  setActivePresetId: (presetId) => useStore.getState().setActiveLoomPreset(presetId),
+  setActivePresetId: (presetId, persist) => {
+    if (persist) useStore.getState().setActiveLoomPreset(presetId)
+    else useStore.setState({ activeLoomPresetId: presetId })
+  },
   flushPreset: flushPresetForGeneration,
   // Recovery reports through the UI toast store. Resolve it after this store
   // exists rather than pulling that consumer back into store construction.

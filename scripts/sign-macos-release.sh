@@ -99,7 +99,7 @@ run_notarytool() {
 }
 
 notarize() {
-  local submission=$1 result="$work_dir/notary-result.plist" status id upload_exit
+  local submission=$1 result="$work_dir/notary-result.plist" id upload_exit
   local filename=${submission##*/}
   # notarytool's own timeout covers polling only. Bound the upload separately.
   echo "Uploading $filename to Apple for notarization."
@@ -113,11 +113,31 @@ notarize() {
   }
   id=$(/usr/libexec/PlistBuddy -c 'Print :id' "$result")
   echo "Waiting for Apple to notarize $filename (submission $id)."
-  if ! run_notarytool 1260000 wait "$id" --timeout 20m --output-format plist > "$result"; then
+
+  # Retry timed-out status requests against the same submission within one polling budget.
+  local deadline=$((SECONDS + 1200)) wait_errors="$work_dir/notary-wait.log"
+  local attempt remaining wait_exit status=""
+  for attempt in 1 2 3; do
+    remaining=$((deadline - SECONDS))
+    (( remaining > 0 )) || break
+    wait_exit=0
+    run_notarytool "$(((remaining + 60) * 1000))" wait "$id" --timeout "${remaining}s" --output-format plist \
+      > "$result" 2> "$wait_errors" || wait_exit=$?
+    cat "$wait_errors" >&2
+    if (( wait_exit == 0 )); then
+      status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$result") || return
+      break
+    fi
+    if (( attempt == 3 || SECONDS + 5 >= deadline )) || ! grep -Fq 'NSURLErrorDomain Code=-1001' "$wait_errors"; then
+      break
+    fi
+    echo "Retrying the $filename notarization status check (submission $id)."
+    sleep 5
+  done
+  if [[ -z "$status" ]]; then
     echo "Could not confirm notarization for $filename (submission $id)." >&2
     return 1
   fi
-  status=$(/usr/libexec/PlistBuddy -c 'Print :status' "$result")
   if [[ "$status" != Accepted ]]; then
     run_notarytool 60000 log "$id" >&2 || true
     echo "Apple notarization failed for $filename (submission $id): $status." >&2

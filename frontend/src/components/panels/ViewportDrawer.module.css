@@ -348,6 +348,11 @@
   height: 56px;
 }
 
+/* Keep the button as the pointer target if the icon or badge changes during a press. */
+.tabBtnExtension :is(.tabIcon, .tabIcon *, .tabLabel, .tabBadge) {
+  pointer-events: none;
+}
+
 .tabBtn:hover {
   background: var(--lumiverse-primary-015);
   color: var(--lumiverse-text);

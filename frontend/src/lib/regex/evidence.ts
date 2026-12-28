@@ -75,9 +75,8 @@ export function getRegexEvidenceVersion(): number {
 }
 
 export function readRegexScriptEvidence(script: RegexScript): RegexScriptEvidence {
-  const key = definitionKey(script)
   const entry = sessionEvidence.get(script.id)
-  if (entry?.definitionKey === key) return entry.evidence
+  if (entry && entry.definitionKey === definitionKey(script)) return entry.evidence
   // Reads must not overwrite a local mutation made with another snapshot.
   // Multiple message renders can still hold older versions of the same row.
   return readStoredEvidence(script)

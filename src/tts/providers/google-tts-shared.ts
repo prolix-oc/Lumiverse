@@ -1,3 +1,4 @@
+import { isGemini38Tts } from "../../shared/gemini-model";
 import type { TtsRequest, TtsStreamChunk, TtsVoice } from "../types";
 
 /** Gemini text-to-speech models. TTS-only list: no text/generation models. */
@@ -53,6 +54,52 @@ export const GOOGLE_TTS_VOICES = [
   { id: "Zubenelgenubi", name: "Zubenelgenubi", language: "en-US", gender: "masculine", description: "Casual, conversational delivery." },
 ] satisfies TtsVoice[];
 
+function optionalVoiceText(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+/** First sentence of the text a voice was designed from. */
+function designSummary(input: unknown): string | undefined {
+  const text = optionalVoiceText(input)?.slice(0, 512).replace(/\s+/g, " ");
+  return text && (/^.+?(?:[.!?](?=\s)|[。！？])/.exec(text)?.[0] ?? text);
+}
+
+/** List stored designs and replicas without walking the prebuilt voice catalog. */
+export async function fetchCustomGeminiVoices(
+  url: string,
+  headers: Record<string, string>,
+  surface: "studio" | "vertex",
+): Promise<TtsVoice[]> {
+  const endpoint = new URL(url);
+  endpoint.searchParams.append("type", "prompted");
+  endpoint.searchParams.append("type", "replicated");
+  endpoint.searchParams.set(surface === "vertex" ? "pageSize" : "page_size", "50");
+  const pageTokenParam = surface === "vertex" ? "pageToken" : "page_token";
+  const signal = AbortSignal.timeout(10_000);
+  const voices = new Map<string, TtsVoice>();
+  const seenTokens = new Set<string>();
+  while (true) {
+    const res = await fetch(endpoint, { headers, signal, redirect: "error" });
+    if (!res.ok) throw new Error(`Voice listing failed with status ${res.status}`);
+    const data = await res.json();
+    for (const voice of Array.isArray(data?.voices) ? data.voices : []) {
+      const id = optionalVoiceText(voice?.id);
+      if (!id || !isCustomGeminiVoice(id) || voices.has(id)) continue;
+      voices.set(id, {
+        id,
+        name: optionalVoiceText(voice.display_name ?? voice.displayName) ?? id,
+        language: optionalVoiceText(voice.language_code ?? voice.languageCode),
+        gender: optionalVoiceText(voice.gender),
+        description: optionalVoiceText(voice.description) ?? designSummary(voice.prompted?.input),
+      });
+    }
+    const nextToken = optionalVoiceText(data?.nextPageToken ?? data?.next_page_token);
+    if (!nextToken || seenTokens.has(nextToken)) return [...voices.values()];
+    seenTokens.add(nextToken);
+    endpoint.searchParams.set(pageTokenParam, nextToken);
+  }
+}
+
 export const DEFAULT_GEMINI_TTS_SPEECH_STYLE =
   "casual, relaxed conversation, natural pacing, understated expression";
 
@@ -65,7 +112,7 @@ export const GEMINI_TTS_SPEECH_STYLE_PARAMETER = {
 
 /** Gemini 3.8 uses per-part metadata instead of spoken prompt instructions. */
 export function resolveGeminiTtsSpeechStyle(request: Pick<TtsRequest, "model" | "parameters">): string | undefined {
-  if (!/(?:^|\/)gemini-3\.8-flash(?:-lite)?-tts(?:$|[-:])/i.test(request.model)) return undefined;
+  if (!isGemini38Tts(request.model)) return undefined;
   const configured = request.parameters.speech_style ?? request.parameters.instructions;
   return typeof configured === "string"
     ? configured.trim() || undefined
@@ -90,12 +137,17 @@ export const GOOGLE_TTS_PARAMETERS = {
   },
 };
 
+/** IDs of voices made with Voice design or Voice replication, and stateless replication keys. */
+export function isCustomGeminiVoice(voice: string): boolean {
+  return /^voice(?:key)?_/.test(voice);
+}
+
 /** Single-speaker generateContent body requesting AUDIO output. */
 export function buildGeminiTtsBody(request: TtsRequest): Record<string, any> {
   const speechConfig: Record<string, any> = {
-    voice_config: {
-      prebuilt_voice_config: { voice_name: request.voice },
-    },
+    voice_config: isCustomGeminiVoice(request.voice)
+      ? { voice: request.voice }
+      : { prebuilt_voice_config: { voice_name: request.voice } },
   };
   if (typeof request.parameters.language_code === "string" && request.parameters.language_code.trim()) {
     speechConfig.language_code = request.parameters.language_code.trim();

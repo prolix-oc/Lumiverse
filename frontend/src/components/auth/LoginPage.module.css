@@ -147,8 +147,10 @@
 }
 
 .logoIcon {
+  position: relative;
   width: 64px;
   height: 64px;
+
   display: flex;
   align-items: center;
   justify-content: center;
@@ -563,7 +565,7 @@
     border-radius: 16px;
   }
 
-  .logoIcon svg {
+  .logoIcon svg:not([data-spool-thread-overlay]) {
     width: 30px;
     height: 30px;
   }

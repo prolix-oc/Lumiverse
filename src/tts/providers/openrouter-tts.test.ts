@@ -178,3 +178,57 @@ describe("OpenRouter TTS PCM output", () => {
     await expect(provider.synthesizeStream("key", "", geminiRequest).next()).rejects.toThrow("invalid voice");
   });
 });
+
+describe("OpenRouter TTS voices", () => {
+  // Smallest useful slice of the individual speech model response.
+  const speechModel = (id: string, voices?: string[]) => ({
+    id,
+    output_modalities: [{
+      type: "speech",
+      supported_parameters: voices ? { voice: { type: "enum", values: voices } } : {},
+    }],
+  });
+  const serve = (body: unknown, status = 200) => {
+    const urls: string[] = [];
+    (globalThis as any).fetch = async (input: any) => {
+      urls.push(String(input));
+      return Response.json(body, { status });
+    };
+    return urls;
+  };
+
+  test("lists the voices published for the selected model", async () => {
+    const entry = speechModel("elevenlabs/eleven-v4");
+    const urls = serve({
+      ...entry,
+      endpoints: [speechModel(entry.id, ["george", "sarah"]), speechModel(entry.id, ["sarah"])],
+    });
+    expect(await provider.listVoices("key", "", { model: "elevenlabs/eleven-v4" })).toEqual([
+      { id: "george", name: "george" },
+      { id: "sarah", name: "sarah" },
+    ]);
+    expect(urls).toEqual(["https://openrouter.ai/api/v1/audio/speech/models/elevenlabs/eleven-v4"]);
+  });
+
+  test("lists nothing for a model published without voices", async () => {
+    serve(speechModel("fish-audio/s3-pro"));
+    expect(await provider.listVoices("key", "", { model: "fish-audio/s3-pro" })).toEqual([]);
+  });
+
+  test("keeps the curated voices for a model outside the public catalog", async () => {
+    serve({ error: { message: "Model not found" } }, 404);
+    const voices = await provider.listVoices("key", "", { model: "openai/gpt-4o-mini-tts" });
+    expect(voices.map((voice) => voice.id)).toContain("alloy");
+  });
+
+  test("keeps the curated voices, with no request, until a model is picked", async () => {
+    const urls = serve({});
+    expect((await provider.listVoices("key", "")).length).toBeGreaterThan(0);
+    expect(urls).toEqual([]);
+  });
+
+  test("reports a failed listing instead of showing another model's voices", async () => {
+    serve({ error: { message: "Service unavailable" } }, 503);
+    await expect(provider.listVoices("key", "", { model: "elevenlabs/eleven-v4" })).rejects.toThrow();
+  });
+});

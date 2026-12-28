@@ -28,6 +28,7 @@ import {
 } from './worker-client'
 import { shouldPermanentlyQuarantineRegex } from './quarantine-policy'
 import { canSkipDisplayRegex } from './match-gate'
+import { hasLiteralBraces } from '../literalBraces'
 
 // The once-per-script bookkeeping lives in evidence.ts so that clearing a
 // quarantine can reset it without evidence.ts importing this module (which
@@ -57,7 +58,7 @@ function placementEligible(script: RegexScript, context: ApplyDisplayRegexContex
 const DISPLAY_MACRO_SYNTAX_RE = /\{\{|<(?:user|bot|char)>/i
 
 function hasDisplayMacroSyntax(value: string): boolean {
-  return DISPLAY_MACRO_SYNTAX_RE.test(value)
+  return DISPLAY_MACRO_SYNTAX_RE.test(value) || hasLiteralBraces(value)
 }
 
 function canTreatMacroSensitiveModesAsNativeReplace(
@@ -88,6 +89,8 @@ function isWorkerCapable(script: RegexScript, macroSensitiveModesAreSafe = false
   return true
 }
 
+const staticWorkerScripts = new WeakMap<RegexScript, ApplyWorkerScript>()
+
 function resolveWorkerScript(
   script: RegexScript,
   context: ApplyDisplayRegexContext,
@@ -111,14 +114,20 @@ function resolveWorkerScript(
     }
   }
 
-  return {
+  const staticDefinition = pattern === script.find_regex && replaceString === script.replace_string
+  const reuse = staticDefinition ? staticWorkerScripts.get(script) : undefined
+  if (reuse) return reuse
+  const definition = {
     pattern,
     flags: script.flags,
     replaceString,
     trimStrings: script.trim_strings,
     scriptId: script.id,
     scriptName: script.name,
+    ...(staticDefinition ? {} : { cacheDefinition: false as const }),
   }
+  if (staticDefinition) staticWorkerScripts.set(script, definition)
+  return definition
 }
 
 interface WorkerBatchAttempt {
@@ -141,13 +150,14 @@ async function applyBatchInWorker(
 ): Promise<WorkerBatchAttempt> {
   let remaining = scripts
   let currentContent = content
+  let skippedOnTimeout = false
   while (remaining.length > 0) {
     const resolved: Array<{ script: RegexScript; worker: ApplyWorkerScript }> = []
     for (const script of remaining) {
       const worker = resolveWorkerScript(script, context)
       if (worker) resolved.push({ script, worker })
     }
-    if (resolved.length === 0) return { ok: true, outcome: { result: currentContent } }
+    if (resolved.length === 0) break
 
     try {
       const outcome = await runRegexJobInWorker({
@@ -156,7 +166,8 @@ async function applyBatchInWorker(
         scripts: resolved.map((entry) => entry.worker),
         ...(dedupe ?? {}),
       })
-      return { ok: true, outcome: { result: outcome.result } }
+      currentContent = outcome.result
+      break
     } catch (error) {
       // A newer render of this message is already queued (abandoning this shouldn't look like a worker failure)
       if (error instanceof RegexJobSupersededError) throw error
@@ -200,7 +211,7 @@ async function applyBatchInWorker(
             quarantineRegexScript(timedOut.script)
             announceSkippedOnce(timedOut.script, 'quarantined', 'worker and backend deadlines exceeded')
           }
-          return { ok: true, outcome: confirmed }
+          return { ok: true, outcome: skippedOnTimeout ? { ...confirmed, cacheable: false } : confirmed }
         }
 
         // If confirmation itself is unavailable, preserve the completed prefix
@@ -215,6 +226,7 @@ async function applyBatchInWorker(
           + `visible=${error.pageVisible})`,
         )
         currentContent = checkpoint
+        skippedOnTimeout = true
         remaining = unresolved
           .filter((_, index) => index !== localTimedOutIndex)
           .map((entry) => entry.script)
@@ -229,7 +241,11 @@ async function applyBatchInWorker(
       return { ok: false }
     }
   }
-  return { ok: true, outcome: { result: currentContent } }
+  return { ok: true, outcome: {
+    result: currentContent,
+    depthIndependent: true,
+    ...(skippedOnTimeout ? { cacheable: false } : {}),
+  } }
 }
 
 async function backendThenRaw(
@@ -243,8 +259,14 @@ async function backendThenRaw(
   return { result: content, cacheable: false }
 }
 
+interface DisplayRegexProvenance {
+  touchedVars?: ReadonlySet<string>
+  sawUncacheable: boolean
+  depthIndependent: boolean
+}
+
 function mergeProvenance(
-  target: { touchedVars?: ReadonlySet<string>; sawUncacheable: boolean },
+  target: DisplayRegexProvenance,
   outcome: DisplayRegexBackendResult,
 ): void {
   if (outcome.touchedVars) {
@@ -253,6 +275,7 @@ function mergeProvenance(
       : new Set(outcome.touchedVars)
   }
   if (outcome.cacheable === false) target.sawUncacheable = true
+  if (outcome.depthIndependent !== true) target.depthIndependent = false
 }
 
 /**
@@ -283,7 +306,7 @@ export async function applyDisplayRegexTiered(
   const macroSensitiveModesAreSafe = canTreatMacroSensitiveModesAsNativeReplace(content, eligible)
 
   let result = content
-  const provenance: { touchedVars?: ReadonlySet<string>; sawUncacheable: boolean } = { sawUncacheable: false }
+  const provenance: DisplayRegexProvenance = { sawUncacheable: false, depthIndependent: true }
   let workerUsable = workerSupported()
   let index = 0
   const dedupe: RenderDedupe | null = context.messageId
@@ -337,11 +360,12 @@ export async function applyDisplayRegexTiered(
 
 function finalize(
   lastCacheable: boolean | undefined,
-  provenance: { touchedVars?: ReadonlySet<string>; sawUncacheable: boolean },
+  provenance: DisplayRegexProvenance,
   result: string,
 ): DisplayRegexBackendResult {
   return {
     result,
+    ...(provenance.depthIndependent ? { depthIndependent: true } : {}),
     ...(provenance.touchedVars ? { touchedVars: provenance.touchedVars } : {}),
     ...(provenance.sawUncacheable || lastCacheable === false ? { cacheable: false } : {}),
   }

@@ -1,4 +1,6 @@
 import { emitSpindlePreGenerationActivity } from "./pre-generation-activity";
+import { eventBus } from "../ws/bus";
+import { EventType } from "../ws/events";
 
 export type MessageContentProcessorOrigin =
   | "create"
@@ -41,17 +43,29 @@ class MessageContentProcessorChain {
   register(handler: MessageContentProcessor): () => void {
     this.handlers.push(handler);
     this.handlers.sort((a, b) => a.priority - b.priority);
+    eventBus.emit(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, {}, handler.userId ?? undefined);
 
     return () => {
       const idx = this.handlers.indexOf(handler);
-      if (idx !== -1) this.handlers = this.handlers.toSpliced(idx, 1);
+      if (idx !== -1) {
+        this.handlers = this.handlers.toSpliced(idx, 1);
+        eventBus.emit(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, {}, handler.userId ?? undefined);
+      }
     };
   }
 
   unregisterByExtension(extensionId: string): void {
+    const removed = this.handlers.filter(handler => handler.extensionId === extensionId);
     this.handlers = this.handlers.filter(
       (h) => h.extensionId !== extensionId
     );
+    if (removed.some(handler => !handler.userId)) {
+      eventBus.emit(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, {});
+    } else {
+      for (const userId of new Set(removed.map(handler => handler.userId!))) {
+        eventBus.emit(EventType.DISPLAY_MESSAGE_PROCESSORS_CHANGED, {}, userId);
+      }
+    }
   }
 
   async run(

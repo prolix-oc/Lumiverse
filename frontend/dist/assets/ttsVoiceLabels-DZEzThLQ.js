@@ -1,0 +1,1 @@
+function e(e,t){let n=e.gender?.trim(),r=n;switch(n?.toLowerCase()){case`feminine`:case`female`:r=t(`female`);break;case`masculine`:case`male`:r=t(`male`);break;case`neutral`:r=t(`neutral`)}return r?`${e.name} (${r})`:e.name}function t(e){return[e.description,e.language].filter(Boolean).join(` · `)||void 0}export{t as n,e as t};

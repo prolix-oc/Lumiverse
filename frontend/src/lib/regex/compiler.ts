@@ -452,6 +452,7 @@ export interface DisplayRegexBackendResult {
   result: string
   touchedVars?: ReadonlySet<string>
   cacheable?: boolean
+  depthIndependent?: boolean
   timedOutScriptIds?: ReadonlySet<string>
 }
 
@@ -490,6 +491,7 @@ export async function applyDisplayRegexOnBackend(
       result?: string
       touched_vars?: string[]
       cacheable?: boolean
+      depth_independent?: boolean
       timed_out_script_ids?: string[]
     }
     if (typeof body.result !== 'string') return null
@@ -497,6 +499,7 @@ export async function applyDisplayRegexOnBackend(
       result: body.result,
       touchedVars: Array.isArray(body.touched_vars) ? new Set(body.touched_vars) : undefined,
       cacheable: typeof body.cacheable === 'boolean' ? body.cacheable : undefined,
+      depthIndependent: body.depth_independent === true,
       timedOutScriptIds: Array.isArray(body.timed_out_script_ids)
         ? new Set(body.timed_out_script_ids)
         : undefined,

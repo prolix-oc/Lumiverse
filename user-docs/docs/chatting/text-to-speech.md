@@ -46,7 +46,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 - **API key:** Required — your OpenRouter API key.
 - **Default URL:** `https://openrouter.ai/api/v1`.
 - **Models:** Fetched live using OpenRouter's speech-output filter.
-- **Voices:** Model-specific; choose a listed voice or enter the model's voice ID.
+- **Voices:** Fetched live for the selected model. Some models, such as Fish Audio, publish no list on OpenRouter; enter a voice ID from the provider's own catalog for those.
 - **Speech style:** Gemini 3.8 Flash and Flash Lite TTS default to casual, relaxed conversation with natural pacing and understated expression. Edit **Speech style** to adjust delivery, or clear it to use the voice's usual delivery. OpenRouter receives this separately from the transcript as `instructions`.
 - **Output formats:** Gemini models automatically request PCM, even when MP3 is configured. Lumiverse wraps the PCM as WAV for browser playback. Other models default to MP3 and also support PCM.
 - **Streaming:** Supported. PCM responses are buffered and receive one WAV header before playback.
@@ -75,7 +75,7 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 
 - **API key:** Required — plain API key, same as the Gemini text connection.
 - **Default URL:** `https://generativelanguage.googleapis.com`.
-- **Voices:** 30 mapped prebuilt voices (e.g. Kore, Charon, Puck, Zephyr, Fenrir, Leda), each with gender labels.
+- **Voices:** For Gemini 3.8 TTS, the custom voices in your key's Google project, made with Voice design or Voice replication, are fetched live and listed first. The 30 mapped prebuilt voices (e.g. Kore, Charon, Puck, Zephyr, Fenrir, Leda) follow, each with gender labels.
 - **Models:** Fetched live and filtered to TTS/speech models, with a static fallback including Gemini 3.8 Flash, Gemini 3.8 Flash Lite, Gemini 3.1 Flash Preview, and Gemini 2.5 Pro Preview TTS when the API is unreachable.
 - **Speech style:** Gemini 3.8 models default to casual, relaxed conversation with natural pacing and understated expression. Edit **Speech style** to adjust delivery, or clear it to use the voice's usual delivery. The guidance is sent in `speech_metadata.style`, separately from the transcript and inline vocal cues. Earlier models do not receive this metadata.
 - **Parameters:** `speech_style` (Gemini 3.8 delivery guidance), `language_code` (optional BCP-47 code), and `temperature` (voice variation).
@@ -85,9 +85,10 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 ### Google Vertex TTS
 
 - **Credentials:** Required — upload your Google Cloud service account key JSON file (or paste it), same as the Vertex text connection.
-- **Region:** Choose your Google Cloud region (e.g. `us-central1` or `global`), matching the Vertex text connection profile.
+- **Region:** New connections start on `global`, where Google serves Gemini 3.8 TTS. Pick a specific Google Cloud region (e.g. `us-central1`) only if the TTS model you use is available there. Use a supported regional endpoint when you need control over where Google processes requests. The global endpoint has no data residency guarantees.
 - **Voices:** Same 30 mapped prebuilt voices as AI Studio TTS.
 - **Models:** Same live-filtered TTS list with static fallback.
+- **Custom voices:** Choose the `global` region to browse and use your project’s custom voices with Gemini 3.8 TTS. Regional connections offer the prebuilt voices.
 - **Parameters:** Same as AI Studio TTS.
 - **Output format:** WAV.
 - **Streaming:** Supported.
@@ -119,14 +120,15 @@ The built-in providers are listed below. Enabled [Spindle extensions](../extensi
 
 - **API key:** Required — your Fish Audio API key (`Bearer` token).
 - **Default URL:** `https://api.fish.audio`.
-- **Models:** Static list including `s2.1-pro` (Recommended), `s2.1-pro-free` (Zero-cost tier), `s2-pro`, `s1`, and `drama-3-preview`.
+- **Models:** Static list including `s3-pro` (Recommended), `s3-pro-free` (Zero-cost tier), `s2.1-pro`, `s2.1-pro-free`, `s2-pro`, `s1`, and `drama-3-preview`. Fish Audio offers S3 Pro Free for testing, prototyping, and development under its fair-use limits.
 - **Voices:** Fetched dynamically from your account's created voice models (`GET /model?self=true`), falling back to public library models. You can also paste any voice ID directly into the voice field as a reference voice.
+- **Gender labels:** Read from the `female`, `male`, or `neutral` tag a voice has on Fish Audio. A voice without one, or with tags that disagree, shows no label.
 - **Settings:** The connection form groups voice and delivery, sampling, audio output, advanced generation, and pronunciation settings. It uses sliders, inputs, selects, and toggles; untouched settings use Fish's defaults.
-- **Delivery:** Optional plain-language voice direction for S2/Drama, speed (0.5 – 2.0×), volume in dB, and S2 loudness normalization. A saved Fish connection speed takes precedence over the global speed; a character/narrator speed override takes precedence over both.
-- **Sampling and generation:** Temperature, top-p, repetition penalty, chunk lengths, maximum audio tokens, previous-chunk context, early stopping, text normalization, and optional quality guard.
+- **Delivery:** Optional plain-language voice direction for S3 Pro/S2/Drama, speed (0.5 – 2.0×), volume in dB, and S2 loudness normalization. Fish's free models only play at the default speed and volume, so both are left out for them. A saved Fish connection speed takes precedence over the global speed; a character/narrator speed override takes precedence over both.
+- **Sampling and generation:** Temperature, top-p, repetition penalty, chunk lengths, maximum audio tokens, previous-chunk context, early stopping, text normalization, and optional quality guard. S3 Pro sets its own sampling, so temperature, top-p, and repetition penalty are unavailable in Lumiverse for S3 Pro and S3 Pro Free.
 - **Output:** MP3, WAV, and Opus for app playback, with format-specific sample rates and bitrates. Raw PCM remains available through the API for external playback. Latency can be normal, balanced, or low; Fish audio is buffered before playback in the app.
 - **Pronunciation:** Supply a published Fish dictionary ID and its explicit version ID to apply recurring name/term pronunciations.
-- **Inline directions:** S2/Drama square-bracket directions stay with the following spoken text. Drama also preserves paired delivery tags such as `<whisper>…</whisper>` and experimental language tags through speech/narration parsing. Other voices retain the enclosed words while removing unsupported wrappers.
+- **Inline directions:** S3 Pro/S2/Drama square-bracket directions stay with the following spoken text. S3 Pro and Drama also preserve paired delivery tags such as `<whisper>…</whisper>` through speech/narration parsing, and Drama its experimental language tags. Other voices retain the enclosed words while removing unsupported wrappers.
 - **Streaming:** Supported.
 
 ---
