@@ -4,6 +4,7 @@ import type { WorldBookEntry } from '@/types/api'
 
 const get = mock((..._args: unknown[]) => Promise.resolve(undefined))
 const post = mock((..._args: unknown[]) => Promise.resolve(undefined))
+const postRaw = mock((..._args: unknown[]) => Promise.resolve(undefined))
 
 mock.module('./client', () => ({
   del: mock(),
@@ -11,6 +12,7 @@ mock.module('./client', () => ({
   patch: mock(),
   post,
   postBlob: mock(),
+  postRaw,
   put: mock(),
 }))
 mock.module('@/lib/downloads', () => ({ triggerBlobDownload: mock() }))
@@ -87,5 +89,31 @@ describe('worldBooksApi organization contract', () => {
     await worldBooksApi.bulkEntryAction('book', move)
     await worldBooksApi.bulkEntryAction('book', tags)
     expect(post.mock.calls).toEqual([['/world-books/book/entries/bulk', move], ['/world-books/book/entries/bulk', tags]])
+  })
+})
+
+describe('worldBooksApi file import', () => {
+  beforeEach(() => { post.mockClear(); postRaw.mockClear() })
+
+  test('uploads raw world book File with fallback metadata query params and extended timeout', async () => {
+    const file = new File(['{"entries":{}}'], 'epic-lore.json', { type: 'application/json' })
+    await worldBooksApi.importFile(file)
+    expect(postRaw).toHaveBeenCalledTimes(1)
+    const [path, body, options] = postRaw.mock.calls[0]
+    const parsed = new URL(String(path), 'https://fixture.test')
+    expect(parsed.pathname).toBe('/world-books/import')
+    expect(parsed.searchParams.get('originalName')).toBe('epic-lore')
+    expect(parsed.searchParams.get('defaultDescription')).toStartWith('Uploaded at ')
+    expect(body).toBe(file)
+    expect(options).toEqual({ contentType: 'application/json', timeout: 300_000 })
+  })
+
+  test('uses extended timeout for importJson and importUrl', async () => {
+    await worldBooksApi.importJson({ name: 'Big', entries: [] })
+    await worldBooksApi.importUrl('https://example.test/book.json')
+    expect(post.mock.calls).toEqual([
+      ['/world-books/import', { name: 'Big', entries: [] }, { timeout: 300_000 }],
+      ['/world-books/import-url', { url: 'https://example.test/book.json' }, { timeout: 300_000 }],
+    ])
   })
 })

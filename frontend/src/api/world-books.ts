@@ -1,4 +1,4 @@
-import { get, post, put, patch, del, type RequestOptions } from './client'
+import { get, post, postRaw, put, patch, del, type RequestOptions } from './client'
 import type { LorebookEntryToggle, LorebookSummary } from '../../../src/shared/lorebook-controls'
 import type {
   WorldBook, CreateWorldBookInput, UpdateWorldBookInput,
@@ -195,12 +195,32 @@ export const worldBooksApi = {
     await triggerBlobDownload(blob, `${sanitizeDownloadName(bookName)}.json`)
   },
 
-  importJson(payload: Record<string, any>) {
-    return post<{ world_book: WorldBook; entry_count: number }>('/world-books/import', payload)
+  importFile(file: File, options?: RequestOptions) {
+    const params = new URLSearchParams()
+    const originalName = file.name.replace(/\.[^.]+$/, '').trim()
+    if (originalName) params.set('originalName', originalName)
+    params.set('defaultDescription', `Uploaded at ${new Date().toLocaleString()}`)
+    return postRaw<{ world_book: WorldBook; entry_count: number }>(
+      `/world-books/import?${params.toString()}`,
+      file,
+      { contentType: 'application/json', timeout: 300_000, ...options },
+    )
   },
 
-  importUrl(url: string) {
-    return post<{ world_book: WorldBook; entry_count: number }>('/world-books/import-url', { url })
+  importJson(payload: Record<string, any>, options?: RequestOptions) {
+    return post<{ world_book: WorldBook; entry_count: number }>(
+      '/world-books/import',
+      payload,
+      { timeout: 300_000, ...options },
+    )
+  },
+
+  importUrl(url: string, options?: RequestOptions) {
+    return post<{ world_book: WorldBook; entry_count: number }>(
+      '/world-books/import-url',
+      { url },
+      { timeout: 300_000, ...options },
+    )
   },
 
   importCharacterBook(characterId: string) {

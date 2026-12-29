@@ -152,6 +152,7 @@ const BASELINE_MIGRATIONS: readonly string[] = [
   "138_cortex_live_ingestion_attempts.sql",
   "139_world_book_vector_retries.sql",
   "140_spindle_permission_denials.sql",
+  "141_world_book_entries_fts_deferred.sql",
 ];
 
 const BASELINE_SET = new Set(BASELINE_MIGRATIONS);

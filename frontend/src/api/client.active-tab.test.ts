@@ -28,7 +28,7 @@ test('inactive documents cannot issue new mutations', async () => {
   controller.abort(new Error('Tab inactive'))
   for (const operation of [() => api.post('/test'), () => api.put('/test'),
     () => api.patch('/test'), () => api.del('/test'), () => api.upload('/test', new FormData()),
-    () => api.uploadRaw('/test', new Blob()), () => api.uploadWithProgress('/test', new FormData())]) {
+    () => api.postRaw('/test', new Blob()), () => api.uploadRaw('/test', new Blob()), () => api.uploadWithProgress('/test', new FormData())]) {
     await expect(operation()).rejects.toThrow('Tab inactive')
   }
   expect(fetchMock).not.toHaveBeenCalled()
