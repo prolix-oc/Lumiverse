@@ -987,6 +987,16 @@ describe("owned preset evaluation contract", () => {
       createMessage(chat.id, { is_user: false, name: "Guide", content: "Hi", extra: { greeting: true } }, USER_ID);
       createMessage(chat.id, { is_user: true, name: "User", content: "{{turn}}" }, USER_ID);
       createMessage(chat.id, { is_user: true, name: "User", content: "{{hidden}}", extra: { hidden: true } }, USER_ID);
+      const ownerViews: string[][] = [];
+      const otherViews: string[][] = [];
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-owner", extensionIdentifier: OWNER_ID, priority: 10, userId: USER_ID,
+        handler: async ctx => { ownerViews.push(ctx.messages.map(m => m.content)); },
+      }));
+      cleanups.push(worldInfoInterceptorChain.register({
+        extensionId: "install-other", extensionIdentifier: "other", priority: 20, userId: USER_ID,
+        handler: async ctx => { otherViews.push(ctx.messages.map(m => m.content)); },
+      }));
       const preset = createPreset(USER_ID, {
         name: "Frames", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
         prompts: { promptBehavior: { ownerHistory: "all", ownerMessageFrame: true, newChatPrompt: "", emptySendNudge: "" } },
@@ -994,9 +1004,11 @@ describe("owned preset evaluation contract", () => {
       });
       const input = { userId: USER_ID, chatId: chat.id, generationType: "normal" as const, presetOverride: preset };
       const preview = await assemblePrompt({ ...input, worldInfoQuery: { ownedPresetSnapshot: true }, macroCommit: false });
+      const active = await assemblePrompt(input);
       expect(preview.ownedPresetWorldInfoEntries?.map(m => m.content)).toEqual(["Selected"]);
       expect(preview.ownedPresetFrame?.variables).toEqual({ x: "changed" });
-      const active = await assemblePrompt(input);
+      expect(ownerViews).toEqual([["Hi", "Found"], ["Hi", "Found"]]);
+      expect(otherViews).toEqual([["Hi", "{{turn}}", "{{hidden}}"], ["Hi", "{{turn}}", "{{hidden}}"]]);
       expect(active.messages.map(m => m.content)).toEqual(["Found/changed/1", "Hi", "Found"]);
       expect(frames).toBe(2);
       expect(getMessages(USER_ID, chat.id).map(m => m.content)).toContain("{{turn}}");

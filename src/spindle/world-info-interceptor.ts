@@ -292,6 +292,18 @@ function normalizePlacement(
   };
 }
 
+function projectPlacement(
+  placement: WorldInfoRuntimePlacementDTO | undefined,
+  ownsPreset: boolean,
+): Pick<WorldInfoInterceptorEntryDTO, "placement"> {
+  if (!placement) return {};
+  if (ownsPreset) return { placement };
+  if (placement.type === "preset_block") return {};
+  if (placement.type === "outlet_only") return { placement: { type: "outlet_only" } };
+  const { ownerData, owned, ...publicPlacement } = placement;
+  return { placement: publicPlacement };
+}
+
 export interface WorldInfoInterceptor {
   extensionId: string;
   extensionIdentifier?: string;
@@ -321,7 +333,9 @@ export class WorldInfoInterceptorChain {
 
   async run(
     entries: readonly WorldBookEntry[],
-    ctx: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset" | "matchedTags">,
+    { ownerMessages, ...ctx }: Omit<WorldInfoInterceptorCtxDTO, "entries" | "ownsPreset" | "ownedPreset" | "matchedTags"> & {
+      ownerMessages?: readonly WorldInfoInterceptorMessageDTO[];
+    },
     userId?: string | null,
     bookSourceMap?: ReadonlyMap<string, BookSource>,
     presetOwnerIdentifier?: string,
@@ -347,7 +361,8 @@ export class WorldInfoInterceptorChain {
     const scanById = new Map<string, WorldInfoScanOptions>();
     const sourceEntries = [...entries];
     const buildDto = (
-      src: readonly WorldBookEntry[]
+      src: readonly WorldBookEntry[],
+      ownsPreset: boolean,
     ): WorldInfoInterceptorEntryDTO[] =>
       src.map((e) => ({
         id: e.id,
@@ -385,9 +400,7 @@ export class WorldInfoInterceptorChain {
         cooldown: e.cooldown,
         delay: e.delay,
         ...(e.runtimeScan ? { scan: e.runtimeScan } : {}),
-        ...(placementByEntryId.has(e.id)
-          ? { placement: placementByEntryId.get(e.id)! }
-          : {}),
+        ...projectPlacement(placementByEntryId.get(e.id), ownsPreset),
         ...(insertionOrderByEntryId.has(e.id)
           ? { outputOrder: "insertion" as const }
           : {}),
@@ -446,7 +459,8 @@ export class WorldInfoInterceptorChain {
           ...ctx,
           ...(ownsPreset ? { ownsPreset: true } : {}),
           ...(ownsPreset && ownedPreset ? { ownedPreset } : {}),
-          entries: buildDto(working),
+          ...(ownsPreset && ownerMessages ? { messages: ownerMessages, chatTurn: ownerMessages.length } : {}),
+          entries: buildDto(working, ownsPreset),
           activationSettings: {
             globalScanDepth: ctx.activationSettings.globalScanDepth,
             maxRecursionPasses: disableRecursion

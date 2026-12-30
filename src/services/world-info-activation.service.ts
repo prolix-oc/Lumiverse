@@ -288,7 +288,6 @@ function computeWiActivationCacheKey(input: ActivationInput): string | null {
       key: e.key,
       keysecondary: e.keysecondary,
       content: e.content,
-      comment: e.runtimeScan?.sourceOrder !== undefined ? e.comment : undefined,
       position: e.position,
       depth: e.depth,
       role: e.role,
@@ -351,15 +350,20 @@ function deepCloneWiState(state: WiState): WiState {
   return JSON.parse(JSON.stringify(state));
 }
 
-function getCachedActivationResult(cacheKey: string): ActivationResult | null {
+function getCachedActivationResult(cacheKey: string, candidates: readonly WorldBookEntry[]): ActivationResult | null {
   const cached = wiActivationCache.get(cacheKey);
   if (!cached) return null;
   if (Date.now() - cached.cachedAt > WI_ACTIVATION_CACHE_TTL_MS) {
     wiActivationCache.delete(cacheKey);
     return null;
   }
+  // Reuse the selection with current entry metadata, including pins and owner extensions.
+  const byId = new Map(candidates.map(entry => [entry.id, entry]));
+  const activatedEntries = cached.result.activatedEntries.map(entry => byId.get(entry.id)!);
   return {
     ...cached.result,
+    activatedEntries,
+    cache: bucketByPosition(activatedEntries),
     wiState: deepCloneWiState(cached.result.wiState),
     activationProvenanceById: cloneActivationProvenanceMap(cached.result.activationProvenanceById),
     ...(cached.result.activationOrderById && { activationOrderById: new Map(cached.result.activationOrderById) }),
@@ -393,7 +397,7 @@ export function activateWorldInfo(input: ActivationInput): ActivationResult {
   if (input.scanCache) bindWorldInfoActivationScanCache(input.scanCache, input.messages);
   // A cached result only contains entries that survived the budget.
   const cacheKey = input.random || input.matchedIds ? null : computeWiActivationCacheKey(input);
-  const cached = cacheKey ? getCachedActivationResult(cacheKey) : null;
+  const cached = cacheKey ? getCachedActivationResult(cacheKey, input.entries) : null;
   if (cached) return cached;
 
   const { entries, messages, wiState } = input;

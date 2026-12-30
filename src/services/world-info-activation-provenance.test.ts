@@ -210,6 +210,21 @@ describe("world-info admission provenance", () => {
     expect(run("original")).toBe("original");
   });
 
+  test("cached selection uses the current pins and extension data", () => {
+    const run = (marker: string) => activateWorldInfo({
+      entries: [entry({
+        id: "cache-current-entry", uid: "cache-current-entry", constant: true,
+        position: 7, wi_marker: marker, wi_marker_side: "before",
+        comment: marker, extensions: { owner: { marker } },
+      })],
+      messages: [], wiState: {}, chatTurn: 0,
+    });
+    expect(run("old").cache.pinnedMarkers[0]?.marker).toBe("old");
+    const current = run("current");
+    expect(current.cache.pinnedMarkers[0]).toMatchObject({ marker: "current", entryLabel: "current" });
+    expect(current.activatedEntries[0]?.extensions).toEqual({ owner: { marker: "current" } });
+  });
+
   test("source-ordered probabilities roll again after preview while native results stay cached", () => {
     const scanCache = createWorldInfoActivationScanCache();
     const messages = [message("chance", 1, "dragon")];

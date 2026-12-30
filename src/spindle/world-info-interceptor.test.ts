@@ -655,14 +655,22 @@ describe("world info interceptor runtime placement", () => {
     const ownerData = { target: "Rule" };
     const block = { type: "preset_block", marker: "description", side: "after" } as const;
     const depth = { type: "chat_depth", depth: 2, role: "user", direction: "from_end" } as const;
+    const outlet = { type: "outlet_only", slotName: "private-slot", ownerData } as const;
     chain.register({ extensionId: "owner", extensionIdentifier: "owner", priority: 5, handler: async () => ({
       mutated: [
         { id: "a", placement: { ...block, ownerData } },
         { id: "b", placement: { ...depth, ownerData } },
+        { id: "c", placement: outlet },
       ],
     }) });
-    const run = (owner?: string) => chain.run([makeEntry("a"), makeEntry("b")], context, null, undefined, owner);
+    let observedPlacements: unknown[] = [];
+    chain.register({ extensionId: "other", priority: 10, handler: async ctx => {
+      observedPlacements = ctx.entries.map(e => e.placement);
+    } });
+    const run = (owner?: string) => chain.run([makeEntry("a"), makeEntry("b"), makeEntry("c")], context, null, undefined, owner);
     const result = await run("owner");
+    expect(observedPlacements).toEqual([undefined, depth, { type: "outlet_only" }]);
+    expect(result.placementByEntryId.get("c")).toEqual(outlet);
     ownerData.target = "changed";
     expect(result.placementByEntryId.get("a")).toEqual({ ...block, ownerData: { target: "Rule" } });
     expect(result.placementByEntryId.get("b")).toEqual({ ...depth, owned: true, ownerData: { target: "Rule" } });

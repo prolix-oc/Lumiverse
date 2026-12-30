@@ -111,7 +111,9 @@ interface WorldInfoInterceptorMessage {
 
 `chatMetadata` is the chat-level metadata blob. Persist cross-turn state here via `spindle.chats.update`; the snapshot is read-only.
 
-Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The names, persona text and model come from the same resolved request as the prompt blocks, including persona add-ons and the selected connection. The flattened variables include defaults, saved overrides and the current request's profile or editor values. When the owner prepares a [message frame](macros.md#extension-owned-preset-evaluation), `messages` excludes hidden drafts and reflects the processed turns and `frameVariables` carries any request-local values. Use this snapshot when evaluating `selectionContent`. Treat queries and `dryRun` calls as read-only.
+Level 2 of `owned-preset-evaluation-v1` supplies `ownedPreset` only to the active preset owner. Its metadata contains the owner's namespace. The names, persona text and model come from the same resolved request as the prompt blocks, including persona add-ons and the selected connection. The flattened variables include defaults, saved overrides and the current request's profile or editor values. When the owner prepares a [message frame](macros.md#extension-owned-preset-evaluation), the owner's `messages` excludes hidden drafts and reflects the processed turns. `frameVariables` carries request-local values. Use this snapshot when evaluating `selectionContent`.
+
+Queries and `dryRun` calls use the same write guard as read-only macro resolution. Guarded Spindle writes reject, and nested `spindle.macros.resolve` calls inherit `commit: false`. Keep extension-local side effects behind these flags as well.
 
 `activationSettings` contains the host scan depth and recursion limit for this prompt. A null scan depth uses all available messages. A recursion limit of `0` disables recursion.
 
@@ -193,7 +195,7 @@ Setting `scan.sourceOrder` opts the row into priority-based token selection, inc
 
 At level 2, the active preset owner can add a `slotName` to `outlet_only`. For example, return `{ id, content: body, placement: { type: "outlet_only", slotName: "intro" } }`. The owner receives `slotName` on the selected entry during assembly and preview. Recursive search uses the body. The name stays separate from `outlet_name` and never contributes to the token budget.
 
-For operations that depend on the final selection, the owner can attach `ownerData` to any placement. A depth or block placement still inserts the entry in the designated position. This string-to-string map travels with the selected entry in the owner snapshot. It stays out of recursive search and token estimates. Entries with `slotName` or `ownerData` retain distinct identities even if their text matches. The host still applies keyword checks, group selection and the activation budget. An extension that does not own the preset cannot set either field.
+For operations that depend on the final selection, the owner can attach `ownerData` to any placement. A depth or block placement still inserts the entry in the designated position. This string-to-string map travels with the selected entry in the owner snapshot. It stays out of recursive search and token estimates. Entries with `slotName` or `ownerData` retain distinct identities even if their text matches. The host still applies keyword checks, group selection and the activation budget. Both fields are scoped to the active preset owner.
 
 A named outlet can set a temporary variable used elsewhere in the block. The host keeps its nonempty source even when `selectionContent` is empty. Two distinct named entries with identical text both survive content deduplication. Entry IDs, groups, activation rules and token budgets still apply. The host uses `selectionContent` for token estimates.
 

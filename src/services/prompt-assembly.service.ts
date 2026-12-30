@@ -90,6 +90,7 @@ import { resolveChatGenerationConnection } from "./generation/connection-resolut
 import { getMessageRole } from "../utils/message-role";
 import {
   worldInfoInterceptorChain,
+  type WorldInfoInterceptorMessageDTO,
   type WorldInfoRuntimePlacementDTO,
 } from "../spindle/world-info-interceptor";
 import {
@@ -2519,6 +2520,21 @@ export async function assemblePrompt(
       scanMessages = scanMessages.map(m => contents.has(m.id) ? { ...m, content: contents.get(m.id)! } : m);
     }
   }
+  const projectScanMessage = (m: Message): WorldInfoInterceptorMessageDTO => {
+    const extra = (m.extra ?? {}) as { greeting?: unknown; greeting_index?: unknown };
+    const isGreeting = extra.greeting === true;
+    const greetingIndex = isGreeting && typeof extra.greeting_index === "number" ? extra.greeting_index : undefined;
+    return {
+      id: m.id,
+      role: getMessageRole(m),
+      content: m.content,
+      is_user: m.is_user,
+      is_greeting: isGreeting,
+      ...(greetingIndex !== undefined ? { greeting_index: greetingIndex } : {}),
+      swipe_id: m.swipe_id,
+      index_in_chat: m.index_in_chat,
+    };
+  };
   const interception = await worldInfoInterceptorChain.run(
     wiEntries,
     {
@@ -2527,25 +2543,9 @@ export async function assemblePrompt(
       chatId: ctx.chatId,
       characterId: character.id,
       userId: ctx.userId,
-      messages: scanMessages.map((m) => {
-        const extra = (m.extra ?? {}) as { greeting?: unknown; greeting_index?: unknown };
-        const isGreeting = extra.greeting === true;
-        const greetingIndex =
-          isGreeting && typeof extra.greeting_index === "number"
-            ? extra.greeting_index
-            : undefined;
-        return {
-          id: m.id,
-          role: getMessageRole(m),
-          content: m.content,
-          is_user: m.is_user,
-          is_greeting: isGreeting,
-          ...(greetingIndex !== undefined ? { greeting_index: greetingIndex } : {}),
-          swipe_id: m.swipe_id,
-          index_in_chat: m.index_in_chat,
-        };
-      }),
-      chatTurn: scanMessages.length,
+      messages: messages.map(projectScanMessage),
+      chatTurn: messages.length,
+      ...(scanMessages === messages ? {} : { ownerMessages: scanMessages.map(projectScanMessage) }),
       chatMetadata: chat.metadata ?? {},
       activationSettings: {
         globalScanDepth: normalizedWorldInfoSettings.globalScanDepth,
