@@ -128,6 +128,8 @@ Passage-wide facts now attach only to approved entities explicitly named in each
 | **Stats** | Total/vectorized chunks, entities, relationships, consolidations, salience. Click cards to inspect records. Also contains the per-chat Cortex toggle. |
 | **Links** | Attach vaults/interlinks and manage the Vault Library |
 
+Open **Memory → Stats → Relations** to explore the relationship map. Node rings and icon shapes identify entity types. The icon color shows positive, neutral, negative, or mixed sentiment. The overview uses each entity’s visible relationships. When you select a node, each neighboring icon reflects the records connecting the two entities. Select a connected entity to keep exploring, or search by name or alias to jump to another group. Drag to pan, use the zoom controls or pinch on a touch screen, and select **Overview** to return to the full map. Use **List** to edit or remove relationship records.
+
 Cortex preserves complete character and persona names, including names such as “Still in Love,” lowercase particles, accents and apostrophes. It removes explicit card decorations and separate metadata segments such as `LIVE:`, `| Modern AU` or a subtitle introduced by a spaced hyphen. The stored author label identifies the same participant across extraction, review, relationship endpoints and fact attribution; it is not a second entity. Rebuild an affected chat after updating to replace automatically generated records with shortened names or attached card subtitles.
 
 Stored records are not this generation's retrieved context. Seeing entities here does not mean every entity will appear in `{{entities}}`.

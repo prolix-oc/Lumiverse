@@ -1,5 +1,6 @@
 import type { DecisionModelDTO, DecisionProviderDTO, DecisionResult, DecisionEvaluationInput } from "./contract";
 import { DecisionValidationError, inspectDecisionAnswers, isRecord, usesDecisionImages, validateDecisionResult, type DecisionAnswerReport } from "./validation";
+import { geminiDecisionRequest, openAIDecisionRequest } from "./provider-formats";
 import { fetchProviderJson, describeProviderError, clampErrorMessage, ProviderRequestError } from "../utils/provider-errors";
 import { redactRequestValue } from "../utils/redact-request";
 
@@ -9,6 +10,8 @@ const PROVIDERS: DecisionProviderDTO[] = [
   { id: "nanogpt", name: "NanoGPT", capabilities: { apiKeyRequired: true, defaultUrl: "https://nano-gpt.com/api/v1", suggestedModel: "typesafe/jev-latest", modelListStyle: "dynamic" } },
   { id: "inception", name: "Inception", capabilities: { apiKeyRequired: true, defaultUrl: "https://api.inceptionlabs.ai/v1", suggestedModel: "mercury-decide", modelListStyle: "dynamic" } },
   { id: "nvidia-nim", name: "NVIDIA NIM", capabilities: { apiKeyRequired: true, defaultUrl: "https://integrate.api.nvidia.com/v1", suggestedModel: "nvidia/nemotron-3.5-decision-8b", modelListStyle: "dynamic" } },
+  { id: "google", name: "Google Gemini", capabilities: { apiKeyRequired: true, defaultUrl: "https://generativelanguage.googleapis.com/v1beta", suggestedModel: "gemini-decision-2", modelListStyle: "dynamic" } },
+  { id: "openai", name: "OpenAI", capabilities: { apiKeyRequired: true, defaultUrl: "https://api.openai.com/v1", suggestedModel: "gpt-6-luna", modelListStyle: "dynamic" } },
 ];
 export function listProviders(): DecisionProviderDTO[] { return structuredClone(PROVIDERS); }
 export function getProvider(id: string): DecisionProviderDTO {
@@ -23,14 +26,16 @@ export function resolveDecisionApiUrl(profile: { provider: string; api_url?: str
   catch { throw new DecisionValidationError("API URL must be an absolute HTTP or HTTPS base URL"); }
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new DecisionValidationError("API URL must have no credentials, query, or fragment");
   url.pathname = url.pathname.replace(/\/+$/, "");
-  if (!url.pathname.endsWith("/v1")) url.pathname += "/v1";
+  if (provider.id === "google") {
+    if (!/\/v1(?:beta)?$/.test(url.pathname)) url.pathname += "/v1beta";
+  } else if (!url.pathname.endsWith("/v1")) url.pathname += "/v1";
   return url.toString().replace(/\/+$/, "");
 }
 export function decisionEvaluationUrl(profile: { provider: string; api_url?: string }): string {
   const url = new URL(resolveDecisionApiUrl(profile));
   url.pathname = profile.provider === "openrouter"
     ? `${url.pathname.slice(0, -3)}/alpha/decisions`
-    : (profile.provider === "nanogpt" || profile.provider === "inception")
+    : (profile.provider === "nanogpt" || profile.provider === "inception" || profile.provider === "google" || profile.provider === "openai")
       ? `${url.pathname}/decisions`
       : `${url.pathname}/systemone`;
   return url.toString();
@@ -52,16 +57,51 @@ function decisionModelPricing(value: unknown): Record<string, string> | undefine
   }
   return Object.keys(pricing).length ? pricing : undefined;
 }
+
+function decisionAuthHeaders(provider: string, apiKey: string): Record<string, string> {
+  return provider === "google" ? { "x-goog-api-key": apiKey } : { Authorization: `Bearer ${apiKey}` };
+}
+
+async function fetchGeminiModels(url: URL, fetchPage: (url: URL) => Promise<unknown>): Promise<DecisionModelDTO[]> {
+  url.searchParams.set("pageSize", "1000");
+  const models = new Map<string, DecisionModelDTO>();
+  const seenTokens = new Set<string>();
+  for (;;) {
+    const page = await fetchPage(url);
+    if (!isRecord(page) || !Array.isArray(page.models)) throw new Error("Provider returned an invalid model catalog");
+    for (const item of page.models) {
+      if (!isRecord(item) || typeof item.name !== "string") continue;
+      const id = item.name.replace(/^models\//, "");
+      if (id !== "gemini-decision-1" && id !== "gemini-decision-2") continue;
+      models.set(id, {
+        id, label: typeof item.displayName === "string" ? item.displayName : id,
+        ...(typeof item.description === "string" ? { description: item.description } : {}),
+        ...(typeof item.inputTokenLimit === "number" ? { context_length: item.inputTokenLimit } : {}),
+        protocol: "supported", input_modalities: ["text"], output_modalities: ["decisions"],
+      });
+    }
+    const token = page.nextPageToken;
+    if (typeof token !== "string" || !token) break;
+    if (seenTokens.has(token)) throw new Error("Provider returned a repeated model catalog page token");
+    seenTokens.add(token);
+    url.searchParams.set("pageToken", token);
+  }
+  return [...models.values()].sort((a, b) => a.label.localeCompare(b.label));
+}
+
 export async function fetchDecisionModels(profile: { provider: string; api_url?: string }, apiKey: string, signal?: AbortSignal): Promise<DecisionModelDTO[]> {
   const provider = getProvider(profile.provider);
   const isNvidia = provider.id === "nvidia-nim";
   const url = new URL(`${resolveDecisionApiUrl(profile)}/models`);
   if (profile.provider === "openrouter") url.searchParams.set("output_modalities", "decisions");
   else if (profile.provider === "nanogpt") url.searchParams.set("detailed", "true");
-  const data = await fetchProviderJson<unknown>(provider.name, "model listing", url, {
-    headers: { Authorization: `Bearer ${apiKey}` }, redirect: "error",
+  const options: RequestInit = {
+    headers: decisionAuthHeaders(provider.id, apiKey), redirect: "error",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(15_000)]) : AbortSignal.timeout(15_000),
-  });
+  };
+  const fetchPage = (pageUrl: URL) => fetchProviderJson<unknown>(provider.name, "model listing", pageUrl, options);
+  if (provider.id === "google") return fetchGeminiModels(url, fetchPage);
+  const data = await fetchPage(url);
   const raw = isRecord(data) ? (profile.provider === "typesafe" ? data.models : data.data) : undefined;
   if (!Array.isArray(raw)) throw new Error("Provider returned an invalid model catalog");
   const models = new Map<string, DecisionModelDTO>();
@@ -69,6 +109,12 @@ export async function fetchDecisionModels(profile: { provider: string; api_url?:
     if (!isRecord(item)) continue;
     const id = profile.provider === "typesafe" ? item.name : item.id;
     if (typeof id !== "string" || !id.trim()) continue;
+    if (provider.id === "openai") {
+      if (id === provider.capabilities.suggestedModel) models.set(id, {
+        id, label: "GPT-6 Luna", protocol: "supported", input_modalities: ["text"], output_modalities: ["decisions"],
+      });
+      continue;
+    }
     // Inception advertises modalities at the top level and mixes chat and decision models.
     const architecture = profile.provider === "inception" ? item : isRecord(item.architecture) ? item.architecture : {};
     if (profile.provider === "inception" && (!Array.isArray(item.supported_endpoints) || !item.supported_endpoints.includes("decisions"))) continue;
@@ -120,23 +166,31 @@ async function requestProviderDecision(profile: DecisionProviderProfile, apiKey:
   if (isUnsupportedDecisionModel(profile.provider, model)) throw new DecisionValidationError("This model uses chat completions and does not support the Decision API");
   const images = usesDecisionImages(input);
   if (images && profile.provider !== "typesafe") throw new DecisionValidationError("Images and Box questions need a TypeSafe Decision connection");
-  const isNvidia = provider.id === "nvidia-nim";
-  // NVIDIA Build's hosted API expects text state. Encode structured state as JSON text.
-  const state = isNvidia && typeof input.state !== "string" ? JSON.stringify(input.state) : input.state;
-  const body = {
-    ...validateDecisionParameters(profile.provider, profile.default_parameters), model, state, questions: input.questions,
-    ...(input.assets && !isNvidia ? { assets: input.assets } : {}),
-  };
+  const parameters = validateDecisionParameters(profile.provider, profile.default_parameters);
+  let request: { body: object; normalizeResponse?: (value: unknown) => unknown };
+  if (provider.id === "google") request = geminiDecisionRequest(model, input);
+  else if (provider.id === "openai") request = openAIDecisionRequest(model, input);
+  else {
+    const isNvidia = provider.id === "nvidia-nim";
+    // NVIDIA Build expects text state.
+    const state = isNvidia && typeof input.state !== "string" ? JSON.stringify(input.state) : input.state;
+    request = { body: {
+      ...parameters, model, state, questions: input.questions,
+      ...(input.assets && !isNvidia ? { assets: input.assets } : {}),
+    } };
+  }
   signal?.throwIfAborted();
   onDispatch?.();
-  return fetchProviderJson<unknown>(provider.name, "decision evaluation", decisionEvaluationUrl(profile), {
+  const value = await fetchProviderJson<unknown>(provider.name, "decision evaluation", decisionEvaluationUrl(profile), {
     method: "POST", headers: {
-      Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json",
+      ...decisionAuthHeaders(provider.id, apiKey), "Content-Type": "application/json",
       ...(profile.provider === "openrouter" ? { "HTTP-Referer": "https://lumiverse.chat", "X-Title": "Lumiverse" } : {}),
       ...(images ? { "TypeSafe-Danger-Zone-Images": "true" } : {}),
     },
-    body: JSON.stringify(body), redirect: "error", signal,
+    body: JSON.stringify(request.body), redirect: "error", signal,
   });
+  try { return request.normalizeResponse ? request.normalizeResponse(value) : value; }
+  catch (error) { throw invalidDecisionResponse(profile, error); }
 }
 
 function invalidDecisionResponse(profile: DecisionProviderProfile, error: unknown): ProviderRequestError {

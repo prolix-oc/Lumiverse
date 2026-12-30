@@ -6,7 +6,7 @@ import { CloseButton } from '@/components/shared/CloseButton'
 import { Button } from '@/components/shared/FormComponents'
 import { ApiError } from '@/api/client'
 import { worldBooksApi } from '@/api/world-books'
-import { worldBookPayloadFromFile } from '@/lib/world-book-file-import'
+import { wsClient } from '@/ws/client'
 import type { WorldBook } from '@/types/api'
 import styles from './ImportWorldBookModal.module.css'
 import clsx from 'clsx'
@@ -59,7 +59,7 @@ export default function ImportWorldBookModal({ onImport, onClose }: Props) {
       for (const [index, file] of files.entries()) {
         setFileProgress({ current: index + 1, total: files.length })
         try {
-          const { world_book } = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
+          const { world_book } = await worldBooksApi.importFile(file)
           books.push(world_book)
         } catch (error) {
           const detail = error instanceof ApiError ? error.body?.error : undefined
@@ -143,7 +143,12 @@ export default function ImportWorldBookModal({ onImport, onClose }: Props) {
             }}
             onDragLeave={() => setIsDragging(false)}
             onDrop={handleDrop}
-            onClick={() => { if (!importingRef.current) fileInputRef.current?.click() }}
+            onClick={() => {
+              if (!importingRef.current) {
+                wsClient.suppressNextResumePingFor()
+                fileInputRef.current?.click()
+              }
+            }}
           >
             <Upload size={24} style={{ margin: '0 auto 8px', opacity: 0.5, display: 'block' }} />
             <span className={styles.dropZoneText}>{t('dropZone')}</span>

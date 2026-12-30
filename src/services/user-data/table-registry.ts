@@ -419,6 +419,7 @@ export const EXCLUDED_TABLES = new Set<string>([
   "world_book_entries_fts_idx",
   "world_book_entries_fts_docsize",
   "world_book_entries_fts_config",
+  "world_book_entries_fts_dirty",
 ]);
 
 /** Settings keys whose secrets must not be confused for data. */

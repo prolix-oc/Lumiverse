@@ -801,12 +801,33 @@ app.post("/:id/diagnostics", async (c) => {
 
 app.post("/import", async (c) => {
   const userId = c.get("userId");
-  const body = await c.req.json();
+  let body: any;
   try {
-    const result = svc.importWorldBook(userId, body, { signal: c.req.raw.signal });
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON file" }, 400);
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return c.json({ error: "Invalid world book JSON" }, 400);
+  }
+  const fallbackName = c.req.query("originalName")?.trim();
+  if (!body.name && !body.originalName && fallbackName) {
+    body.originalName = fallbackName;
+  }
+  const fallbackDescription = c.req.query("defaultDescription")?.trim();
+  if (!body.description && fallbackDescription) {
+    body.description = fallbackDescription;
+  }
+  try {
+    const payload = body;
+    body = null;
+    const result = await svc.importWorldBookAsync(userId, payload, {
+      signal: c.req.raw.signal,
+      releasePayload: true,
+    });
     return c.json({ world_book: result.worldBook, entry_count: result.entryCount }, 201);
   } catch (err: any) {
-    return c.json({ error: err.message || "Import failed" }, 400);
+    return c.json({ error: err?.message || "Import failed" }, 400);
   }
 });
 
@@ -866,7 +887,10 @@ app.post("/import-url", async (c) => {
   }
 
   try {
-    const result = svc.importWorldBook(userId, payload, { signal: c.req.raw.signal });
+    const result = await svc.importWorldBookAsync(userId, payload, {
+      signal: c.req.raw.signal,
+      releasePayload: true,
+    });
     return c.json({ world_book: result.worldBook, entry_count: result.entryCount }, 201);
   } catch (err: any) {
     return c.json({ error: err.message || "Import failed" }, 400);

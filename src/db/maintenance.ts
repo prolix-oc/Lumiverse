@@ -621,6 +621,10 @@ export function healCorruptDatabase(db: Database, dbPath?: string): void {
       console.warn(`[db] Rebuilding ${ftsTables.length} FTS5 virtual table(s)...`);
       for (const {name} of ftsTables) {
         db.run(`INSERT INTO "${name}"("${name}") VALUES('rebuild');`);
+        if (name === "world_book_entries_fts") {
+          const hasDirty = db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='world_book_entries_fts_dirty'").get();
+          if (hasDirty) db.run("DELETE FROM world_book_entries_fts_dirty;");
+        }
       }
       console.warn("[db] FTS5 rebuild completed successfully.");
     }

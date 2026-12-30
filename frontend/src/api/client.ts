@@ -319,6 +319,34 @@ export async function upload<T>(path: string, formData: FormData, options?: Requ
  * the server consume the HTTP stream directly instead of asking Bun's
  * multipart parser to materialize every selected file in memory.
  */
+export async function postRaw<T>(
+  path: string,
+  body: Blob,
+  options?: RequestOptions & { contentType?: string },
+): Promise<T> {
+  invalidateSharedReads()
+  const { signal, cleanup, timeoutMs } = buildSignal(options)
+  const url = `${BASE_URL}${path}`
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': options?.contentType || body.type || 'application/octet-stream',
+        'Accept': 'application/json',
+      },
+      credentials: 'include',
+      body,
+      signal,
+    })
+    return await handleResponse<T>(res)
+  } catch (error) {
+    throw maybeWrapTimeoutError(error, url, signal, timeoutMs)
+  } finally {
+    invalidateSharedReads()
+    cleanup()
+  }
+}
+
 export async function uploadRaw<T>(
   path: string,
   body: Blob,

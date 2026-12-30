@@ -20,6 +20,7 @@ import {
   getEmbeddingConfig,
   isUsableProfileId,
   previewEmbeddingModels,
+  listEmbeddingDrivers,
   selectFallbackChain,
   testEmbeddingConfig,
   testEmbeddingConnection,
@@ -416,6 +417,118 @@ describe("embedding connection profiles", () => {
     expect(requestUrl).toBe("https://fallback.test/v1/models");
     expect(authorization).toBe("Bearer fallback-key");
     expect(result.models).toEqual(["embed-a", "embed-b"]);
+  });
+
+  test("switches Embeddings settings to AI Studio with Gemini defaults and a provider-specific key", async () => {
+    putCfg(enabledProfiles({
+      connectionProfiles: [enabledProfiles().connectionProfiles[0]],
+      fallbackProfileIds: [],
+    }));
+    secrets.set(sk(USER, embeddingProfileSecretKey(PRIMARY_ID)), "previous-provider-key");
+    const fetchGoogle = mock<FetchStub>(async (url, init) => {
+      expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/models/gemini-embedding-2:embedContent");
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("ai-studio-key");
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      expect(init?.redirect).toBe("error");
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: "models/gemini-embedding-2", content: { parts: [{ text: "title: none | text: Hello" }] },
+      });
+      return Response.json({ embedding: { values: [0.25, 0.5] } });
+    });
+    spies.push(spyOn(globalThis, "fetch").mockImplementation(asFetchStub(fetchGoogle)));
+    const config = await updateEmbeddingConfig(USER, { provider: "google" });
+    expect(config).toMatchObject({
+      provider: "google", model: "gemini-embedding-2", api_url: "https://generativelanguage.googleapis.com/v1beta",
+      dimensions: null, has_api_key: false,
+    });
+    await expect(embedTexts(USER, ["Hello"])).rejects.toThrow("API key is not configured");
+    expect(fetchGoogle).not.toHaveBeenCalled();
+    await updateEmbeddingConfig(USER, { api_key: "ai-studio-key" });
+    expect(await testEmbeddingConfig(USER, "Hello")).toMatchObject({ dimension: 2 });
+  });
+
+  test("lists only embedding models and keeps saved keys on their provider during previews", async () => {
+    putCfg(enabledProfiles());
+    secrets.set(sk(USER, embeddingProfileSecretKey(PRIMARY_ID)), "previous-provider-key");
+    const fetchGoogle = mock<FetchStub>(async (url, init) => {
+      if (String(url) === "https://previous.test/v1/models") {
+        expect(new Headers(init?.headers).get("authorization") ?? "").not.toContain("ai-studio-key");
+        expect(new Headers(init?.headers).has("x-goog-api-key")).toBe(false);
+        return Response.json({ data: [] });
+      }
+      expect(String(url)).toBe("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000");
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("ai-studio-key");
+      return Response.json({ models: [
+        { name: "models/gemini-4-hydrogen", supportedGenerationMethods: ["generateContent"] },
+        { name: "models/gemini-embedding-2", supportedGenerationMethods: ["embedContent"] },
+      ] });
+    });
+    spies.push(spyOn(globalThis, "fetch").mockImplementation(asFetchStub(fetchGoogle)));
+    expect(listEmbeddingDrivers().some((driver) => driver.id === "google")).toBe(true);
+    const target = { profile_id: PRIMARY_ID, provider: "google" as const, api_url: "https://previous.test" };
+    expect((await previewEmbeddingModels(USER, target)).models).toContain("gemini-embedding-2");
+    expect(fetchGoogle).not.toHaveBeenCalled();
+
+    const updated = await updateEmbeddingConfig(USER, { provider: "google", api_key: "ai-studio-key" });
+    expect(updated.primaryProfileId).toBe(PRIMARY_ID);
+    expect((await previewEmbeddingModels(USER, target)).models).toEqual(["gemini-embedding-2"]);
+    expect(fetchGoogle).toHaveBeenCalledTimes(1);
+    expect(await previewEmbeddingModels(USER, {
+      profile_id: PRIMARY_ID, provider: "openai-compatible", api_url: "https://previous.test",
+    })).toMatchObject({ provider: "openai-compatible", models: [] });
+    expect(fetchGoogle).toHaveBeenCalledTimes(2);
+  });
+
+  test("splits AI Studio batches above 100 texts without changing vector order", async () => {
+    putCfg(enabledProfiles({
+      connectionProfiles: [{ ...enabledProfiles().connectionProfiles[0], provider: "google", model: "gemini-embedding-2" }],
+      fallbackProfileIds: [],
+    }));
+    secrets.set(sk(USER, embeddingProfileSecretKey(PRIMARY_ID)), "ai-studio-key");
+    const batchSizes: number[] = [];
+    spies.push(spyOn(globalThis, "fetch").mockImplementation(asFetchStub(async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const requests = body.requests ?? [body];
+      batchSizes.push(requests.length);
+      const results = requests.map((request: { content: { parts: Array<{ text: string }> } }) => ({
+        values: [Number(request.content.parts[0].text.split(" | text: ")[1]), 1],
+      }));
+      return Response.json(body.requests ? { embeddings: results } : { embedding: results[0] });
+    })));
+    const texts = Array.from({ length: 101 }, (_, index) => String(index));
+    expect(await embedTexts(USER, texts)).toEqual(texts.map((text) => [Number(text), 1]));
+    expect(batchSizes).toEqual([100, 1]);
+  });
+
+  test.each(["gemini-embedding-2", "gemini-embedding-001"])("uses %s retrieval roles, dimensions and batch ordering", async (model) => {
+    putCfg(enabledProfiles({
+      connectionProfiles: [{ ...enabledProfiles().connectionProfiles[0], provider: "google", model }],
+      fallbackProfileIds: [], send_dimensions: true,
+    }));
+    secrets.set(sk(USER, embeddingProfileSecretKey(PRIMARY_ID)), "ai-studio-key");
+    const legacy = model === "gemini-embedding-001";
+    const requestText = (text: string, query = false) => ({
+      model: `models/${model}`,
+      content: { parts: [{ text: legacy ? text : query ? `task: search result | query: ${text}` : `title: none | text: ${text}` }] },
+      ...(legacy ? { taskType: query ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT" } : {}),
+      outputDimensionality: 2,
+    });
+    const fetchGoogle = mock<FetchStub>(async (url, init) => {
+      const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}`;
+      expect(new Headers(init?.headers).get("x-goog-api-key")).toBe("ai-studio-key");
+      const body = JSON.parse(String(init?.body));
+      if (String(url) === `${endpoint}:batchEmbedContents`) {
+        expect(body).toEqual({ requests: [requestText("First"), requestText("Second")] });
+        return Response.json({ embeddings: [{ values: [0.1, 0.2] }, { values: [0.3, 0.4] }] });
+      }
+      expect(String(url)).toBe(`${endpoint}:embedContent`);
+      expect(body).toEqual(requestText("Question", true));
+      return Response.json({ embedding: { values: [0.5, 0.6] } });
+    });
+    spies.push(spyOn(globalThis, "fetch").mockImplementation(asFetchStub(fetchGoogle)));
+    expect(await embedTexts(USER, ["First", "Second"])).toEqual([[0.1, 0.2], [0.3, 0.4]]);
+    expect(await embedQuery(USER, "Question")).toEqual([0.5, 0.6]);
+    expect(fetchGoogle).toHaveBeenCalledTimes(2);
   });
 
   test("uses Mistral's native embedding fields and OpenAI-shaped response", async () => {

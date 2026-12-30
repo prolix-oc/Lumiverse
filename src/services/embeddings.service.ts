@@ -25,7 +25,7 @@ import {
 import { getProvider } from "../llm/registry";
 import { getFirstUserId } from "../auth/seed";
 import { sanitizeForVectorization } from "../utils/content-sanitizer";
-import { describeProviderError, parseRetryAfterMs, ProviderRequestError, readBoundedText } from "../utils/provider-errors";
+import { describeProviderError, fetchProviderJson, parseRetryAfterMs, ProviderRequestError, readBoundedText } from "../utils/provider-errors";
 import { fetchWithPreflightAbort, readJsonWithAbort } from "../llm/stream-utils";
 import {
   buildChatChunkEmbeddingSlices,
@@ -196,6 +196,8 @@ async function readEmbeddingSecret(
   const scopedKey = embeddingProviderSecretKey(provider);
   const scoped = await readSecret(userId, scopedKey);
   if (scoped && scoped.length > 0) return scoped;
+  // AI Studio had no flat configuration before it had provider-scoped keys.
+  if (provider === "google") return null;
 
   const legacy = await readSecret(userId, EMBEDDING_SECRET_KEY);
   if (!legacy || legacy.length === 0) return null;
@@ -231,7 +233,8 @@ async function hasProfileSecret(userId: string, profile: Pick<EmbeddingConnectio
     // PR 309 briefly sourced embedding profiles from the general LLM
     // Connections list. Keep those users working while the snapshot is moved
     // into the dedicated embedding-connection workflow.
-    const legacyConnectionSecret = await secretsSvc.getSecretForStatus(userId, `connection_${profile.id}_api_key`);
+    const legacyConnectionSecret = profile.provider === "google" ? null
+      : await secretsSvc.getSecretForStatus(userId, `connection_${profile.id}_api_key`);
     if (legacyConnectionSecret && legacyConnectionSecret.length > 0) return true;
   }
   return hasEmbeddingSecret(userId, profile.provider);
@@ -244,7 +247,8 @@ async function resolveProfileSecret(
   if (isUsableProfileId(profile.id)) {
     const scoped = await secretsSvc.getSecret(userId, embeddingProfileSecretKey(profile.id));
     if (scoped && scoped.length > 0) return scoped;
-    const legacyConnectionSecret = await secretsSvc.getSecret(userId, `connection_${profile.id}_api_key`);
+    const legacyConnectionSecret = profile.provider === "google" ? null
+      : await secretsSvc.getSecret(userId, `connection_${profile.id}_api_key`);
     if (legacyConnectionSecret && legacyConnectionSecret.length > 0) {
       // Copy instead of moving: the original LLM connection may still be in
       // active use for chat generation.
@@ -301,6 +305,7 @@ export type EmbeddingProvider =
   | "bananabread"
   | "nanogpt"
   | "nvidia-nim"
+  | "google"
   | "google_vertex";
 
 /**
@@ -701,6 +706,7 @@ const PROVIDER_DEFAULT_URL: Record<EmbeddingProvider, string> = {
   bananabread: "http://localhost:8008/v1/embeddings",
   nanogpt: "https://nano-gpt.com/api/v1/embeddings",
   "nvidia-nim": "https://integrate.api.nvidia.com/v1/embeddings",
+  google: "https://generativelanguage.googleapis.com/v1beta",
   // Vertex derives its host from vertex_region — this is a cosmetic default.
   google_vertex: "https://aiplatform.googleapis.com",
 };
@@ -718,6 +724,7 @@ function providerDefaultModel(provider: string): string {
   if (provider === "electronhub") return "text-embedding-3-small";
   if (provider === "openai") return "text-embedding-3-small";
   if (provider === "nvidia-nim") return "nvidia/nemotron-3-embed-1b";
+  if (provider === "google") return "gemini-embedding-2";
   if (provider === "google_vertex") return "gemini-embedding-001";
   return "text-embedding-3-small";
 }
@@ -760,7 +767,7 @@ function defaultConfig(provider: EmbeddingProvider = "openai-compatible"): Embed
 }
 
 const VALID_EMBEDDING_PROVIDERS: EmbeddingProvider[] = [
-  "openai-compatible", "openai", "mistral", "cohere", "openrouter", "electronhub", "bananabread", "nanogpt", "nvidia-nim", "google_vertex",
+  "openai-compatible", "openai", "mistral", "cohere", "openrouter", "electronhub", "bananabread", "nanogpt", "nvidia-nim", "google", "google_vertex",
 ];
 
 function normalizeOptionalString(value: unknown): string | undefined {
@@ -800,9 +807,9 @@ function stripProfileSecrets<T extends Record<string, any>>(profile: T): Embeddi
     model: typeof profile.model === "string" && profile.model.trim()
       ? profile.model.trim()
       : providerDefaultModel(typeof profile.provider === "string" ? profile.provider : "openai-compatible"),
-    api_url: typeof profile.api_url === "string" && profile.api_url.trim()
+    api_url: provider !== "google" && typeof profile.api_url === "string" && profile.api_url.trim()
       ? profile.api_url.trim()
-      : providerDefaultUrl(typeof profile.provider === "string" ? profile.provider : "openai-compatible"),
+      : providerDefaultUrl(provider),
     dimensions: normalizeProfileDimensions(profile.dimensions),
     enabled: profile.enabled !== undefined ? !!profile.enabled : true,
     vertex_region: normalizeOptionalString(profile.vertex_region),
@@ -821,6 +828,7 @@ function embeddingProviderDisplayName(provider: string): string {
     bananabread: "BananaBread",
     nanogpt: "Nano-GPT",
     "nvidia-nim": "NVIDIA NIM",
+    google: "Google AI Studio",
     google_vertex: "Google Vertex AI",
   };
   return names[provider] ?? provider;
@@ -1538,6 +1546,32 @@ async function fetchNvidiaNimEmbeddingModels(apiKey: string, apiUrl: string): Pr
   }
 }
 
+async function fetchGoogleEmbeddingModels(apiKey: string): Promise<string[]> {
+  if (!apiKey) return ["gemini-embedding-2", "gemini-embedding-001"];
+  const url = new URL(`${PROVIDER_DEFAULT_URL.google}/models`);
+  url.searchParams.set("pageSize", "1000");
+  const models = new Set<string>();
+  const seenTokens = new Set<string>();
+  const signal = AbortSignal.timeout(15_000);
+  for (;;) {
+    const page = await fetchProviderJson<{
+      models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
+      nextPageToken?: string;
+    }>("Google AI Studio", "embedding model listing", url, {
+      headers: { "x-goog-api-key": apiKey }, redirect: "error", signal,
+    });
+    for (const model of page.models ?? []) {
+      if (typeof model?.name !== "string" || !model.name.startsWith("models/")) continue;
+      if (model.supportedGenerationMethods?.includes("embedContent")) models.add(model.name.slice("models/".length));
+    }
+    const token = page.nextPageToken;
+    if (!token) return [...models].sort();
+    if (seenTokens.has(token)) throw new Error("Google AI Studio returned a repeated model catalog page token");
+    seenTokens.add(token);
+    url.searchParams.set("pageToken", token);
+  }
+}
+
 export type EmbeddingDriverSource = "builtin" | "registry";
 export type EmbeddingDriverStatus = "ok" | "unavailable" | "timeout";
 
@@ -1814,12 +1848,20 @@ export async function previewEmbeddingModels(
 
   let apiKey = input.api_key?.trim() || "";
   if (!apiKey) {
-    apiKey = selectedProfile
-      ? (await resolveProfileSecret(ctx.userId, selectedProfile)) || ""
-      : (await getEmbeddingSecret(ctx.userId, cfg.provider)) || "";
+    const savedProfile = selectedProfile ?? base.connectionProfiles?.find((profile) => profile.id === base.primaryProfileId);
+    if (savedProfile?.provider === cfg.provider &&
+        normalizeEmbeddingApiUrlForModelListing(savedProfile.api_url) === normalizeEmbeddingApiUrlForModelListing(cfg.api_url)) {
+      apiKey = (await resolveProfileSecret(ctx.userId, savedProfile)) || "";
+    } else if (!selectedProfile && base.provider_profiles?.[cfg.provider]?.api_url === cfg.api_url) {
+      apiKey = (await getEmbeddingSecret(ctx.userId, cfg.provider)) || "";
+    }
   }
 
   try {
+    if (cfg.provider === "google") {
+      return { models: await fetchGoogleEmbeddingModels(apiKey), provider: cfg.provider };
+    }
+
     if (cfg.provider === "mistral") {
       return {
         models: await fetchMistralEmbeddingModels(apiKey, cfg.api_url),
@@ -1880,7 +1922,7 @@ export async function previewEmbeddingModels(
     return {
       models: [],
       provider: cfg.provider,
-      error: describeProviderError(err, "Failed to fetch embedding models"),
+      error: describeProviderError(sanitizeEmbeddingError(err, [apiKey]), "Failed to fetch embedding models"),
     };
   }
 }
@@ -1921,7 +1963,7 @@ function readRawEmbeddingConfig(userId: string, persistMigration = true): Embedd
 
 async function migrateLegacyConnectionSecrets(userId: string, cfg: EmbeddingConfig): Promise<void> {
   for (const profile of cfg.connectionProfiles ?? []) {
-    if (!isUsableProfileId(profile.id)) continue;
+    if (profile.provider === "google" || !isUsableProfileId(profile.id)) continue;
     const scoped = await secretsSvc.getSecretForStatus(userId, embeddingProfileSecretKey(profile.id));
     if (scoped) continue;
     const legacyConnectionSecret = await secretsSvc.getSecret(userId, `connection_${profile.id}_api_key`);
@@ -2051,6 +2093,18 @@ function applyLegacyConnectionPatch(current: EmbeddingConfig, input: Record<stri
   const profiles = current.connectionProfiles ?? [];
   if (profiles.length === 0) return input;
   const primaryId = isUsableProfileId(input.primaryProfileId) ? input.primaryProfileId : current.primaryProfileId;
+  const primary = profiles.find((profile) => profile.id === primaryId);
+  const provider = input.provider;
+  if (primary && typeof provider === "string" && provider !== primary.provider && isKnownEmbeddingProvider(provider)) {
+    const defaults = current.provider_profiles?.[provider] ?? defaultConfig(provider);
+    input = {
+      api_url: defaults.api_url,
+      model: defaults.model,
+      dimensions: defaults.dimensions,
+      send_dimensions: defaults.send_dimensions,
+      ...input,
+    };
+  }
   return {
     ...input,
     connectionProfiles: profiles.map((profile) => {
@@ -2102,7 +2156,21 @@ export async function updateEmbeddingConfig(
     ...(incomingProfiles ? { connectionProfiles: incomingProfiles } : {}),
   });
   const merged = mergeEmbeddingConfigUpdate(current, patched);
-  await settingsSvc.putSettingAsync(userId, EMBEDDING_SETTINGS_KEY, merged);
+  const priorProviders = new Map(current.connectionProfiles?.map((profile) => [profile.id, profile.provider]));
+  const switchedProfiles = (merged.connectionProfiles ?? []).filter((profile) => {
+    const priorProvider = priorProviders.get(profile.id);
+    return priorProvider && priorProvider !== profile.provider;
+  });
+  if (switchedProfiles.length) {
+    // Keep the provider change and removal of its old credential atomic.
+    getDb().transaction(() => {
+      settingsSvc.putSetting(userId, EMBEDDING_SETTINGS_KEY, merged, { suppressBroadcast: true });
+      for (const profile of switchedProfiles) deleteProfileSecret(userId, profile.id);
+    }).immediate();
+    eventBus.emit(EventType.SETTINGS_UPDATED, { key: EMBEDDING_SETTINGS_KEY, value: merged }, userId);
+  } else {
+    await settingsSvc.putSettingAsync(userId, EMBEDDING_SETTINGS_KEY, merged);
+  }
 
   for (const profile of incomingProfiles ?? []) {
     if (profile.api_key === undefined) continue;
@@ -2262,6 +2330,71 @@ type EmbeddingDriverConfig = {
   vertex_region?: string;
   vertex_project?: string;
 };
+
+async function requestGoogleEmbeddings(
+  driver: EmbeddingDriverConfig,
+  apiKey: string,
+  texts: string[],
+  options?: EmbeddingRequestOptions,
+): Promise<number[][]> {
+  const modelId = driver.model.replace(/^models\//, "");
+  const model = `models/${modelId}`;
+  const endpoint = `${PROVIDER_DEFAULT_URL.google}/models/${encodeURIComponent(modelId)}`;
+  const isLegacyModel = modelId === "gemini-embedding-001";
+  const isQuery = options?.inputType === "query";
+  const dimensions = !options?.omitDimensions && driver.send_dimensions ? driver.dimensions : null;
+  const timeoutMs = driver.request_timeout > 0 ? driver.request_timeout * 1000 : DEFAULT_EMBEDDING_REQUEST_TIMEOUT_MS;
+  const vectors: number[][] = [];
+  const batchLimit = 100;
+
+  for (let offset = 0; offset < texts.length; offset += batchLimit) {
+    const requests = texts.slice(offset, offset + batchLimit).map((text) => ({
+      model,
+      content: { parts: [{ text: isLegacyModel ? text : isQuery ? `task: search result | query: ${text}` : `title: none | text: ${text}` }] },
+      ...(isLegacyModel ? { taskType: isQuery ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT" } : {}),
+      ...(dimensions ? { outputDimensionality: dimensions } : {}),
+    }));
+    const single = requests.length === 1;
+    const { signal, cleanup } = linkTimeoutSignal(options?.signal, timeoutMs);
+    try {
+      if (options?.signal?.aborted) throw resolveAbortError(options.signal);
+      options?.beforeRequest?.();
+      const payload = await fetchProviderJson<{
+        embedding?: { values?: number[] }; embeddings?: Array<{ values?: number[] }>;
+      }>("Google AI Studio", "embedding request", `${endpoint}:${single ? "embedContent" : "batchEmbedContents"}`, {
+        method: "POST", redirect: "error", signal,
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(single ? requests[0] : { requests }),
+      });
+      signal.throwIfAborted();
+      const results = single ? [payload?.embedding] : payload?.embeddings;
+      if (!Array.isArray(results) || results.length !== requests.length) {
+        throw new Error(`Google AI Studio returned ${results?.length ?? 0} embeddings, expected ${requests.length}`);
+      }
+      for (const result of results) {
+        const values = result?.values;
+        if (!Array.isArray(values) || !values.length || !values.every(Number.isFinite)) {
+          throw new Error("Google AI Studio returned an invalid embedding vector");
+        }
+        vectors.push(values);
+      }
+    } catch (error) {
+      if (options?.signal?.aborted) throw resolveAbortError(options.signal);
+      if (signal.aborted) throw new Error(`Google AI Studio embedding request timed out after ${timeoutMs / 1000}s`);
+      if (error instanceof ProviderRequestError) {
+        throw new ProviderRequestError({
+          provider: error.provider, operation: error.operation, status: error.status,
+          detail: sanitizeEmbeddingError(error.detail || error.message, [apiKey]).message,
+          retryable: error.retryable, retryAfterMs: error.retryAfterMs,
+        });
+      }
+      throw error;
+    } finally {
+      cleanup();
+    }
+  }
+  return vectors;
+}
 
 function profileToDriverConfig(
   cfg: EmbeddingConfig,
@@ -2468,6 +2601,9 @@ async function requestEmbeddingsWithDriverInner(
 
   if (driver.provider === "google_vertex") {
     return requestVertexEmbeddings(driver, apiKey, texts, options);
+  }
+  if (driver.provider === "google") {
+    return requestGoogleEmbeddings(driver, apiKey, texts, options);
   }
 
   if (!isKnownEmbeddingProvider(driver.provider)) {

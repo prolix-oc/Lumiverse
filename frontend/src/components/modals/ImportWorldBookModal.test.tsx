@@ -14,12 +14,22 @@ Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
 })
 
-const importJson = mock(async (payload: Record<string, unknown>) => {
-  const name = payload.name ?? payload.originalName
+const importFile = mock(async (file: File) => {
+  const text = await file.text()
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(text)
+  } catch {
+    throw new ApiError(400, 'Bad Request', { error: 'Invalid JSON file' })
+  }
+  const name = (payload.name as string | undefined) ?? file.name.replace(/\.[^.]+$/, '')
   if (name === 'Rejected') throw new ApiError(400, 'Bad Request', { error: 'Invalid entries' })
   return { world_book: { id: name, name }, entry_count: 0 }
 })
-mock.module('@/api/world-books', () => ({ worldBooksApi: { importJson } }))
+const suppressNextResumePingFor = mock(() => {})
+
+mock.module('@/api/world-books', () => ({ worldBooksApi: { importFile } }))
+mock.module('@/ws/client', () => ({ wsClient: { suppressNextResumePingFor } }))
 mock.module('@/components/shared/ModalShell', () => ({
   ModalShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }))
@@ -35,7 +45,8 @@ let root: Root
 let host: HTMLDivElement
 
 beforeEach(async () => {
-  importJson.mockClear()
+  importFile.mockClear()
+  suppressNextResumePingFor.mockClear()
   onImport.mockClear()
   host = document.createElement('div')
   document.body.append(host)
@@ -48,9 +59,13 @@ afterEach(() => {
   host.remove()
 })
 
-test('imports all selected files, reports individual failures, and allows retry', async () => {
+test('imports all selected files directly, reports individual failures, suppresses resume ping, and allows retry', async () => {
   const input = host.querySelector<HTMLInputElement>('input[type="file"]')!
   expect(input.multiple).toBe(true)
+
+  const dropZone = input.previousElementSibling as HTMLButtonElement
+  await act(async () => { dropZone.click() })
+  expect(suppressNextResumePingFor).toHaveBeenCalledTimes(1)
 
   const selectFiles = (files: File[]) => act(async () => {
     Object.defineProperty(input, 'files', { configurable: true, value: files })
@@ -63,7 +78,7 @@ test('imports all selected files, reports individual failures, and allows retry'
     new File(['{"entries":{}}'], 'last.json'),
   ])
 
-  expect(importJson.mock.calls.map(([payload]) => payload.name ?? payload.originalName)).toEqual(['First', 'Rejected', 'last'])
+  expect(importFile.mock.calls.map(([file]) => file.name)).toEqual(['first.json', 'malformed.json', 'rejected.json', 'last.json'])
   expect(onImport).toHaveBeenCalledTimes(1)
   expect(onImport).toHaveBeenCalledWith({
     books: [{ id: 'First', name: 'First' }, { id: 'last', name: 'last' }],
@@ -72,6 +87,7 @@ test('imports all selected files, reports individual failures, and allows retry'
   expect(host.querySelector('[role="status"]')?.textContent).toBe('Imported 2 of 4 files.')
   const errors = host.querySelector('[role="alert"]')?.textContent
   expect(errors).toContain('malformed.json')
+  expect(errors).toContain('Invalid JSON file')
   expect(errors).toContain('rejected.json')
   expect(errors).toContain('Invalid entries')
   expect(input.disabled).toBe(false)

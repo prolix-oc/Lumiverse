@@ -5,16 +5,25 @@ import { createDatabaseSubprocessChannel } from "./execution-transport";
 import type { DatabaseChildMessage, DatabaseHostMessage } from "./execution-protocol";
 import { createImageReferenceDiagnostics } from "./image-reference-diagnostics";
 import { startImageReferenceIndexer } from "./image-reference-index";
+import { startWorldBookFtsIndexer } from "./world-book-fts-index";
 
 const path = process.argv[2];
 if (!path || path === ":memory:") throw new Error("Database subprocess requires a file-backed database");
 function send(message: DatabaseChildMessage): void { channel.send(message); }
 let db: ReturnType<typeof initDatabase>;
 let stopIndexer: (() => void) | undefined;
+let lastForegroundAt = -Infinity;
 function startBackgroundWork(): void {
   if (stopIndexer) return;
   startDatabaseMonitor(() => db, path);
-  stopIndexer = startImageReferenceIndexer(db);
+  const stopImageIndexer = startImageReferenceIndexer(db);
+  const stopWorldBookFtsIndexer = startWorldBookFtsIndexer(db, {
+    isForegroundBusy: () => performance.now() - lastForegroundAt < 500,
+  });
+  stopIndexer = () => {
+    stopImageIndexer();
+    stopWorldBookFtsIndexer();
+  };
 }
 
 const channel = createDatabaseSubprocessChannel((message: DatabaseHostMessage) => {
@@ -29,6 +38,7 @@ const channel = createDatabaseSubprocessChannel((message: DatabaseHostMessage) =
     }
     if (message.type !== "execute") return;
     const started = performance.now();
+    lastForegroundAt = started;
     const imageReferences = message.operation.kind === "image-references"
       ? createImageReferenceDiagnostics(new Set(message.operation.ids).size) : undefined;
     let result: unknown;

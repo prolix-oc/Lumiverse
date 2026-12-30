@@ -6,8 +6,8 @@
 
 1. **연결 → 의사결정 모델**을 엽니다.
 2. **새 연결**을 선택하고 이름을 붙입니다.
-3. **OpenRouter**, **NanoGPT**, **TypeSafe**, **Inception**, **NVIDIA NIM** 중 하나를 선택합니다. 제공자의 API 키를 입력하거나, 제공자의 기본 API URL에서 **OpenRouter로 로그인** / **NanoGPT로 로그인**을 사용할 수 있습니다.
-4. 모델 선택기에서 모델을 고르거나 정확한 ID를 입력합니다. OpenRouter는 `~typesafe/jev-latest`, NanoGPT는 `typesafe/jev-latest`, TypeSafe는 `jev-latest`, Inception은 `mercury-decide`, NVIDIA NIM은 `nvidia/nemotron-3.5-decision-8b`를 제안합니다.
+3. **OpenRouter**, **NanoGPT**, **TypeSafe**, **Inception**, **NVIDIA NIM**, **Google Gemini**, **OpenAI** 중 하나를 선택합니다. 제공자의 API 키를 입력하거나, 제공자의 기본 API URL에서 **OpenRouter로 로그인** / **NanoGPT로 로그인**을 사용할 수 있습니다.
+4. 모델 선택기에서 모델을 고르거나 정확한 ID를 입력합니다. OpenRouter는 `~typesafe/jev-latest`, NanoGPT는 `typesafe/jev-latest`, TypeSafe는 `jev-latest`, Inception은 `mercury-decide`, NVIDIA NIM은 `nvidia/nemotron-3.5-decision-8b`를 제안합니다. Gemini와 OpenAI의 기본 모델은 아래에서 확인할 수 있습니다.
 5. 확장 기능이 연결을 명시적으로 선택하지 않을 때 이 연결을 사용하게 하려면 **기본값으로 설정**을 켠 뒤 저장하거나 로그인합니다. 로그인은 사용자가 승인한 뒤 연결을 만들고 키를 안전하게 저장합니다. 승인 전에 취소하면 연결을 만들지 않습니다.
 
 기존 OpenRouter 또는 NanoGPT 연결의 키를 바꾸려면 연결을 편집하고 **로그인**을 사용하세요. 제공자나 API URL 변경 사항을 먼저 저장하세요. 로그인한 뒤에는 연결의 다른 편집 내용도 저장하세요.
@@ -19,6 +19,10 @@ API URL을 비워 두면 제공자의 기본값을 사용합니다. 사용자 �
 Inception은 Inception API 키와 자체 `/v1/decisions` 엔드포인트를 사용합니다. 모델 선택기에는 `decisions` 엔드포인트 지원을 선언한 카탈로그 항목이 표시되며 Mercury 채팅 모델은 제외됩니다. Lumiverse는 Choice, Score, Noul 질문을 지원합니다. image-assets와 Box API는 TypeSafe 전용입니다.
 
 NVIDIA NIM은 `/v1/systemone`을 사용하며, 카탈로그에서 이 엔드포인트를 지원하는 모델을 표시합니다. 무료 Nemotron 3.5 Decision 8B 개발자 프리뷰를 사용하려면 API URL을 비워 두세요. 프리뷰 접근 권한이 있는 키가 필요하며 NVIDIA의 요청 빈도 제한이 적용됩니다. API 키는 [NVIDIA Build 모델 페이지](https://build.nvidia.com/nvidia/nemotron-3.5-decision-8b)에서 발급받을 수 있습니다.
+
+**Google Gemini**는 Google AI Studio API 키와 Gemini Decisions API를 사용합니다. Lumiverse는 `gemini-decision-2`를 추천하며 `gemini-decision-1`도 지원합니다. Gemini 엔드포인트를 제공하는 사용자 지정 프록시를 쓰는 경우 `https://proxy.example/v1beta`처럼 기본 URL을 입력하세요. [Gemini Decisions API 가이드](https://aistudio.google.com/docs/decisions-api)를 참고하세요.
+
+**OpenAI**는 OpenAI API 키를 사용하며 Decisions API의 추천 모델은 `gpt-6-luna`입니다. [OpenAI Decisions API 가이드](https://developers.openai.com/api/docs/guides/decisions)를 참고하세요.
 
 ## 연결 확인하기
 

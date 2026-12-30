@@ -4,7 +4,7 @@ import { uuidv4 } from '@/lib/uuid'
 import { Button, FormField, Select, TextInput } from '@/components/shared/FormComponents'
 import NumericInput from '@/components/shared/NumericInput'
 import ModelCombobox from '@/components/panels/connection-manager/ModelCombobox'
-import { embeddingsApi, type EmbeddingConnectionProfile, type EmbeddingDriverOption } from '@/api/embeddings'
+import { embeddingsApi, GOOGLE_EMBEDDING_DEFAULTS, type EmbeddingConnectionProfile, type EmbeddingDriverOption } from '@/api/embeddings'
 import styles from '../ConnectionManager.module.css'
 
 export interface EmbeddingConnectionDraft extends EmbeddingConnectionProfile {
@@ -28,6 +28,7 @@ const DEFAULTS: Record<string, { api_url: string; model: string }> = {
   bananabread: { api_url: 'http://localhost:8008/v1/embeddings', model: 'mixedbread-ai/mxbai-embed-large-v1' },
   nanogpt: { api_url: 'https://nano-gpt.com/api/v1/embeddings', model: 'text-embedding-3-small' },
   'nvidia-nim': { api_url: 'https://integrate.api.nvidia.com/v1/embeddings', model: 'nvidia/nemotron-3-embed-1b' },
+  google: GOOGLE_EMBEDDING_DEFAULTS,
   google_vertex: { api_url: 'https://aiplatform.googleapis.com', model: 'gemini-embedding-001' },
 }
 
@@ -42,6 +43,7 @@ function displayName(id: string): string {
     bananabread: 'BananaBread',
     nanogpt: 'Nano-GPT',
     'nvidia-nim': 'NVIDIA NIM',
+    google: GOOGLE_EMBEDDING_DEFAULTS.name,
     google_vertex: 'Google Vertex AI',
   } as Record<string, string>)[id] ?? id
 }
@@ -60,6 +62,7 @@ export default function EmbeddingConnectionForm({ providers, profile, onSave, on
   const [models, setModels] = useState<string[]>([])
   const [modelLabels, setModelLabels] = useState<Record<string, string>>({})
   const [modelsLoading, setModelsLoading] = useState(false)
+  const hasSavedKey = profile?.hasSecret && profile.provider === provider
 
   const providerOptions = useMemo(() => providers.map((entry) => ({
     value: entry.id,
@@ -73,6 +76,7 @@ export default function EmbeddingConnectionForm({ providers, profile, onSave, on
 
   const changeProvider = (next: string) => {
     setProvider(next)
+    setApiKey('')
     setApiUrl(DEFAULTS[next]?.api_url || '')
     setModel(DEFAULTS[next]?.model || '')
     if (!profile || name === displayName(provider)) setName(displayName(next))
@@ -124,8 +128,8 @@ export default function EmbeddingConnectionForm({ providers, profile, onSave, on
       <FormField label="Provider" required>
         <Select value={provider} onChange={changeProvider} options={providerOptions} />
       </FormField>
-      <FormField label="API key" hint={profile?.hasSecret ? 'A key is already configured. Leave blank to keep it.' : undefined}>
-        <TextInput value={apiKey} onChange={setApiKey} type="password" placeholder={profile?.hasSecret ? '••••••••' : 'Enter API key'} />
+      <FormField label="API key" hint={hasSavedKey ? 'A key is already configured. Leave blank to keep it.' : undefined}>
+        <TextInput value={apiKey} onChange={setApiKey} type="password" placeholder={hasSavedKey ? '••••••••' : 'Enter API key'} />
       </FormField>
       {provider === 'google_vertex' ? (
         <>
@@ -136,6 +140,10 @@ export default function EmbeddingConnectionForm({ providers, profile, onSave, on
             <TextInput value={vertexRegion} onChange={setVertexRegion} placeholder="global" />
           </FormField>
         </>
+      ) : provider === 'google' ? (
+        <FormField label="Embedding endpoint">
+          <span>{GOOGLE_EMBEDDING_DEFAULTS.api_url}</span>
+        </FormField>
       ) : (
         <FormField label="Embedding endpoint" hint="Use the provider's embeddings endpoint, not its chat-completions endpoint.">
           <TextInput value={apiUrl} onChange={setApiUrl} placeholder="https://…/v1/embeddings" />

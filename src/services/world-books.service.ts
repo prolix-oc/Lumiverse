@@ -30,6 +30,11 @@ import { worldBookVectorRetryEligibleSql } from "./world-book-vector-retry";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
 import { yieldToEventLoop } from "../llm/stream-utils";
+import {
+  hasDeferredWorldBookFts,
+  hasPendingWorldBookFts,
+  populateWorldBookFtsIndex,
+} from "../db/world-book-fts-index";
 
 /** Canonical stale-entry error. Routes/RPCs can serialize `payload` directly. */
 export class WorldBookEntryConflictError extends Error {
@@ -741,6 +746,28 @@ function normalizeImportedPosition(position: unknown): number {
   return 0;
 }
 
+const STANDARD_IMPORT_KNOWN_FIELDS: ReadonlySet<string> = new Set([
+  "keys", "key", "secondary_keys", "keysecondary", "content", "comment", "name",
+  "enabled", "disabled", "disable",
+  "insertion_order", "order_value", "order", "displayIndex", "position", "depth", "role", "selective",
+  "constant", "case_sensitive", "caseSensitive", "match_whole_words", "matchWholeWords",
+  "group", "group_name", "group_override", "groupOverride",
+  "group_weight", "groupWeight", "probability", "scan_depth", "scanDepth",
+  "automation_id", "automationId", "selectiveLogic", "selective_logic",
+  "useProbability", "use_probability", "use_regex", "useRegex",
+  "prevent_recursion", "preventRecursion", "exclude_recursion", "excludeRecursion",
+  "delay_until_recursion", "delayUntilRecursion",
+  "priority", "sticky", "cooldown", "delay",
+  "id", "entry", "uid", "vectorized", "extensions",
+  "outlet_name", "outletName", "wi_marker", "wiMarker", "wi_marker_side", "wiMarkerSide",
+]);
+
+const LUMIVERSE_IMPORT_KNOWN_FIELDS: ReadonlySet<string> = new Set([
+  ...STANDARD_IMPORT_KNOWN_FIELDS,
+  "folder",
+  "tags",
+]);
+
 export function normalizeImportedEntryInput(raw: any, index: number, options: { format: "standard" | "lumiverse" } = { format: "standard" }): CreateWorldBookEntryInput {
   const ext = importExtensionRecord(raw);
   const keys: string[] = Array.isArray(raw.keys) ? raw.keys
@@ -759,22 +786,7 @@ export function normalizeImportedEntryInput(raw: any, index: number, options: { 
     : raw.disable !== undefined ? !raw.disable
     : true;
 
-  const knownFields = new Set([
-    "keys", "key", "secondary_keys", "keysecondary", "content", "comment", "name",
-    "enabled", "disabled", "disable",
-    "insertion_order", "order_value", "order", "displayIndex", "position", "depth", "role", "selective",
-    "constant", "case_sensitive", "caseSensitive", "match_whole_words", "matchWholeWords",
-    "group", "group_name", "group_override", "groupOverride",
-    "group_weight", "groupWeight", "probability", "scan_depth", "scanDepth",
-    "automation_id", "automationId", "selectiveLogic", "selective_logic",
-    "useProbability", "use_probability", "use_regex", "useRegex",
-    "prevent_recursion", "preventRecursion", "exclude_recursion", "excludeRecursion",
-    "delay_until_recursion", "delayUntilRecursion",
-    "priority", "sticky", "cooldown", "delay",
-    "id", "entry", "uid", "vectorized", "extensions",
-    "outlet_name", "outletName", "wi_marker", "wiMarker", "wi_marker_side", "wiMarkerSide",
-  ]);
-  if (options.format === "lumiverse") { knownFields.add("folder"); knownFields.add("tags"); }
+  const knownFields = options.format === "lumiverse" ? LUMIVERSE_IMPORT_KNOWN_FIELDS : STANDARD_IMPORT_KNOWN_FIELDS;
   const extras: Record<string, any> = {};
   for (const [k, v] of Object.entries(raw)) {
     if (!knownFields.has(k)) extras[k] = v;
@@ -1306,7 +1318,7 @@ export async function deleteWorldBook(userId: string, id: string): Promise<boole
     async () => {
       const [result] = await executeDatabaseOperation<[{ changes: number }]>({
         kind: "transaction", statements: [{ sql: "DELETE FROM world_books WHERE id = ? AND user_id = ?", bindings: [id, userId] }],
-      });
+      }, { timeoutMs: 30_000 });
       return result.changes > 0;
     },
   );
@@ -1333,7 +1345,7 @@ export async function bulkDeleteWorldBooks(userId: string, ids: string[]): Promi
     async () => {
       const results = await executeDatabaseOperation<Array<{ changes: number }>>({
         kind: "transaction", statements: orderedOwnedIds.map((id) => ({ sql: "DELETE FROM world_books WHERE id = ? AND user_id = ?", bindings: [id, userId] })),
-      });
+      }, { timeoutMs: 30_000 });
       return orderedOwnedIds.filter((_, index) => results[index].changes > 0);
     },
   );
@@ -1635,9 +1647,29 @@ export function listEntriesPaginated(
   const params: SQLQueryBindings[] = [worldBookId];
   let fromClause = "world_book_entries e";
   if (rawSearch && ftsQuery) {
-    fromClause += " JOIN world_book_entries_fts fts ON fts.rowid = e.rowid";
-    conditions.push("world_book_entries_fts MATCH ?");
-    params.push(ftsQuery);
+    let useLikeFallback = false;
+    if (hasDeferredWorldBookFts(db) && hasPendingWorldBookFts(db, worldBookId)) {
+      // Flush small edit/create backlogs inline so normal searches hit FTS5
+      // immediately; fall back to multi-term LIKE while a huge import finishes
+      // indexing in the background database subprocess.
+      try {
+        populateWorldBookFtsIndex(db, { worldBookId, maxRows: 50, budgetMs: 20 });
+      } catch {
+        // Competing writer is fine — fall back to LIKE for this query.
+      }
+      useLikeFallback = hasPendingWorldBookFts(db, worldBookId);
+    }
+    if (!useLikeFallback) {
+      fromClause += " JOIN world_book_entries_fts fts ON fts.rowid = e.rowid";
+      conditions.push("world_book_entries_fts MATCH ?");
+      params.push(ftsQuery);
+    } else {
+      for (const term of rawSearch.split(/\s+/).filter(Boolean)) {
+        const like = `%${escapeLike(term)}%`;
+        conditions.push("(e.comment LIKE ? ESCAPE '\\' OR e.content LIKE ? ESCAPE '\\' OR e.key LIKE ? ESCAPE '\\' OR e.keysecondary LIKE ? ESCAPE '\\')");
+        params.push(like, like, like, like);
+      }
+    }
   } else if (rawSearch) {
     const like = `%${escapeLike(rawSearch)}%`;
     conditions.push("(e.comment LIKE ? ESCAPE '\\' OR e.content LIKE ? ESCAPE '\\' OR e.key LIKE ? ESCAPE '\\' OR e.keysecondary LIKE ? ESCAPE '\\')");
@@ -2576,6 +2608,8 @@ export interface ImportWorldBookOptions {
   emitEvent?: boolean;
   /** Extra provenance retained on the imported book. */
   metadata?: Record<string, unknown>;
+  /** Allow dropping processed entry references as chunks commit to lower peak heap. */
+  releasePayload?: boolean;
 }
 
 export interface ImportResult {
@@ -2748,6 +2782,83 @@ export function importWorldBook(
     worldBook,
     entryCount: result.insertedIds.length,
     aborted: result.aborted || undefined,
+  };
+}
+
+/**
+ * Non-blocking standalone world book import. Commits entries in bounded slices
+ * with event-loop yields so WebSocket heartbeats, concurrent HTTP requests, and
+ * client aborts stay responsive even for 50+ MB lorebooks. Rolls back the entire
+ * book if any slice fails or the request is aborted.
+ */
+export async function importWorldBookAsync(
+  userId: string,
+  payload: any,
+  options: ImportWorldBookOptions = {},
+): Promise<ImportResult> {
+  if (options.signal?.aborted) {
+    throw options.signal.reason ?? new DOMException("Import aborted", "AbortError");
+  }
+
+  const bookName = payload.name || payload.originalName || "Imported World Book";
+  const description = payload.description || "";
+  const format = payload.type === "lumiverse_world_book" ? "lumiverse" : "standard";
+  const rawEntries = normalizeImportedEntries(payload.entries);
+  if (options.releasePayload && payload && typeof payload === "object") {
+    payload.entries = null;
+  }
+
+  const worldBook = createWorldBook(userId, {
+    name: bookName,
+    description,
+    metadata: { source: "import", ...options.metadata },
+  }, { emitEvent: false });
+
+  let entryCount = 0;
+  const vectorizedIds: string[] = [];
+
+  try {
+    for (let start = 0; start < rawEntries.length; start += IMPORT_DEFAULT_CHUNK_SIZE) {
+      if (options.signal?.aborted) {
+        throw options.signal.reason ?? new DOMException("Import aborted", "AbortError");
+      }
+      const end = Math.min(start + IMPORT_DEFAULT_CHUNK_SIZE, rawEntries.length);
+      const inputs = new Array<CreateWorldBookEntryInput>(end - start);
+      for (let index = start; index < end; index++) {
+        inputs[index - start] = normalizeImportedEntryInput(rawEntries[index], index, { format });
+        if (options.releasePayload) rawEntries[index] = null;
+      }
+      const result = bulkInsertEntries(worldBook.id, inputs, {
+        signal: options.signal,
+        chunkSize: IMPORT_DEFAULT_CHUNK_SIZE,
+      });
+      entryCount += result.insertedIds.length;
+      for (const id of result.vectorizedIds) vectorizedIds.push(id);
+      if (result.aborted || options.signal?.aborted) {
+        throw options.signal?.reason ?? new DOMException("Import aborted", "AbortError");
+      }
+      if (end < rawEntries.length) {
+        await yieldToEventLoop();
+      }
+    }
+  } catch (err) {
+    // Roll back the partially imported book and all of its entries on error or abort.
+    try {
+      getDb().transaction(() => {
+        getDb().query("DELETE FROM world_book_entries WHERE world_book_id = ?").run(worldBook.id);
+        getDb().query("DELETE FROM world_books WHERE id = ? AND user_id = ?").run(worldBook.id, userId);
+      })();
+    } catch {
+      // Preserve the original failure.
+    }
+    throw err;
+  }
+
+  queueVectorizationsBatch(userId, vectorizedIds);
+  if (options.emitEvent !== false) emitWorldBookChanged(userId, worldBook.id);
+  return {
+    worldBook: getWorldBook(userId, worldBook.id) ?? worldBook,
+    entryCount,
   };
 }
 

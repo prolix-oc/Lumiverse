@@ -1364,7 +1364,7 @@ export interface WorldBookEntryBulkActionResult {
   target_book_id?: string;
 }
 
-export type EmbeddingProvider = 'openai-compatible' | 'openai' | 'mistral' | 'cohere' | 'openrouter' | 'electronhub' | 'bananabread' | 'nanogpt' | 'nvidia-nim' | 'google_vertex';
+export type EmbeddingProvider = 'openai-compatible' | 'openai' | 'mistral' | 'cohere' | 'openrouter' | 'electronhub' | 'bananabread' | 'nanogpt' | 'nvidia-nim' | 'google' | 'google_vertex';
 
 export interface EmbeddingProviderProfile {
   api_url: string;

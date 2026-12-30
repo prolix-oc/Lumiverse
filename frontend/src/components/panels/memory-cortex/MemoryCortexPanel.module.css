@@ -3,6 +3,7 @@
   flex-direction: column;
   gap: 0;
   height: 100%;
+  container: cortex-panel / inline-size;
 }
 
 /* ── Empty / Loading states ─────────────────────────────────── */
@@ -56,6 +57,7 @@
 
 .tabBar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 2px;
   padding: 6px 10px;
@@ -81,6 +83,25 @@
 .tab:hover {
   background: var(--lumiverse-fill-subtle);
   color: var(--lumiverse-text);
+}
+
+.tab svg,
+.refreshBtn {
+  flex-shrink: 0;
+}
+
+@container cortex-panel (max-width: 365px) {
+  .tabBar {
+    padding-inline: 6px;
+  }
+
+  .tab {
+    padding-inline: 6px;
+  }
+
+  .tab svg {
+    display: none;
+  }
 }
 
 .tabActive {
@@ -911,6 +932,55 @@
   display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.relationsView {
+  flex: 1;
+  min-height: 0;
+}
+
+.relationsTitle {
+  flex-wrap: wrap;
+}
+
+.relationsMode {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--lumiverse-border);
+  border-radius: 8px;
+  background: var(--lumiverse-fill-subtle);
+}
+
+.relationsMode button {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--lumiverse-text-muted);
+  font: inherit;
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  cursor: pointer;
+}
+
+.relationsMode button:hover {
+  color: var(--lumiverse-text);
+}
+
+.relationsMode button[aria-pressed="true"] {
+  color: var(--lumiverse-text);
+  background: color-mix(in srgb, var(--lumiverse-primary) 20%, var(--lumiverse-bg));
+}
+
+@media (pointer: coarse) {
+  .relationsMode button,
+  .relationsTitle .addRelationBtn {
+    min-height: 40px;
+  }
 }
 
 .drillList {

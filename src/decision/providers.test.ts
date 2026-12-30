@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { decisionEvaluationUrl, fetchDecisionModels, evaluateProviderDecision, listProviders, validateDecisionParameters } from "./providers";
+import { decisionEvaluationUrl, fetchDecisionModels, evaluateProviderDecision, evaluateProviderDecisionAnswers, listProviders, validateDecisionParameters } from "./providers";
 import type { DecisionEvaluationInput, DecisionResult } from "./contract";
 const originalFetch = globalThis.fetch;
 afterEach(() => { globalThis.fetch = originalFetch; });
@@ -52,10 +52,16 @@ describe("Decision provider adapters", () => {
     expect(decisionEvaluationUrl({ provider: "nanogpt", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/decisions");
     expect(decisionEvaluationUrl({ provider: "nvidia-nim" })).toBe("https://integrate.api.nvidia.com/v1/systemone");
     expect(decisionEvaluationUrl({ provider: "nvidia-nim", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/systemone");
+    expect(decisionEvaluationUrl({ provider: "google" })).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+    expect(decisionEvaluationUrl({ provider: "google", api_url: "https://proxy.test/root" })).toBe("https://proxy.test/root/v1beta/decisions");
+    expect(decisionEvaluationUrl({ provider: "google", api_url: "https://proxy.test/root/v1beta/" })).toBe("https://proxy.test/root/v1beta/decisions");
+    expect(decisionEvaluationUrl({ provider: "google", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/decisions");
+    expect(decisionEvaluationUrl({ provider: "openai" })).toBe("https://api.openai.com/v1/decisions");
+    expect(decisionEvaluationUrl({ provider: "openai", api_url: "https://proxy.test/root/v1/" })).toBe("https://proxy.test/root/v1/decisions");
     expect(() => decisionEvaluationUrl({ provider: "typesafe", api_url: "https://key@provider.test/v1" })).toThrow();
   });
   test("lists the built-in Decision providers", () => {
-    expect(listProviders().map((provider) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception", "nvidia-nim"]);
+    expect(listProviders().map((provider) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception", "nvidia-nim", "google", "openai"]);
     expect(listProviders().find((provider) => provider.id === "nanogpt")?.capabilities).toEqual({
       apiKeyRequired: true, defaultUrl: "https://nano-gpt.com/api/v1", suggestedModel: "typesafe/jev-latest", modelListStyle: "dynamic",
     });
@@ -217,5 +223,134 @@ describe("Decision provider adapters", () => {
   test("invalid provider answers are errors, never fabricated decisions", async () => {
     globalThis.fetch = (async () => Response.json({ model: "x", answers: {} })) as unknown as typeof fetch;
     await expect(evaluateProviderDecision({ provider: "typesafe", model: "jev-latest", default_parameters: {} }, "key", { state: "text", questions: { check: { type: "noul", instructions: "Check?" } } })).rejects.toThrow("invalid Decision answers");
+  });
+});
+
+describe("Google Gemini and OpenAI Decisions", () => {
+  const input: DecisionEvaluationInput = {
+    state: { message: "I was charged twice", order: 83 },
+    questions: {
+      "duplicate charge?": { type: "noul", instructions: "Did the report mention a duplicate charge?",
+        criteria: { true: { observedCharges: 2 }, false: "No repeat charge" } },
+      queue: { type: "choice", instructions: { task: "Assign a queue" }, criteria: { billing: null, support: ["Technical issues"] } },
+      urgency: { type: "score", instructions: "Rate urgency", criteria: ["Routine", { level: "Urgent" }] },
+    },
+    userId: "private-user", connection_id: "private-profile",
+  };
+  const queue = { type: "choice", choice: "billing", probabilities: { billing: 0.9, support: 0.1 }, confidence: 0.9 } as const;
+  const urgency = { type: "score", score: 0.25, probabilities: { 0: 0.75, 1: 0.25 },
+    confidence: 0.71, legend: { 0: "Routine", 1: '{"level":"Urgent"}' } } as const;
+  const gemini = { provider: "google", model: "gemini-decision-2", default_parameters: {} };
+  const openai = { provider: "openai", model: "gpt-6-luna", default_parameters: {} };
+
+  test("lists Gemini Decision models from the paginated Gemini catalog", async () => {
+    const pages: string[] = [];
+    globalThis.fetch = (async (url: URL, init: RequestInit) => {
+      expect(url.origin + url.pathname).toBe("https://generativelanguage.googleapis.com/v1beta/models");
+      expect(new Headers(init.headers).get("x-goog-api-key")).toBe("gemini-key");
+      expect(new Headers(init.headers).has("authorization")).toBe(false);
+      expect(init.redirect).toBe("error");
+      expect(url.searchParams.get("pageSize")).toBe("1000");
+      pages.push(url.searchParams.get("pageToken") ?? "");
+      return pages.length === 1
+        ? Response.json({ models: [{ name: "models/gemini-4-hydrogen" }, { name: "models/gemini-decision-1", displayName: "Gemini Decision 1" }], nextPageToken: "next" })
+        : Response.json({ models: [{ name: "models/gemini-decision-2", displayName: "Gemini Decision 2", inputTokenLimit: 262144 }] });
+    }) as typeof fetch;
+    const models = await fetchDecisionModels(gemini, "gemini-key");
+    expect(pages).toEqual(["", "next"]);
+    expect(models.map(({ id }) => id)).toEqual(["gemini-decision-1", "gemini-decision-2"]);
+    expect(models[1]).toMatchObject({ label: "Gemini Decision 2", context_length: 262144, protocol: "supported" });
+  });
+
+  test("sends Gemini-format questions and normalizes answer names and usage", async () => {
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://generativelanguage.googleapis.com/v1beta/decisions");
+      expect(new Headers(init.headers).get("x-goog-api-key")).toBe("gemini-key");
+      expect(JSON.parse(init.body as string)).toEqual({
+        model: "gemini-decision-1", input: JSON.stringify(input.state),
+        questions: {
+          q0: { type: "noul", instructions: "Did the report mention a duplicate charge?",
+            criteria: { true_description: '{"observedCharges":2}', false_description: "No repeat charge" } },
+          q1: { type: "choice", instructions: '{"task":"Assign a queue"}', criteria: { billing: "", support: '["Technical issues"]' } },
+          q2: { type: "score", instructions: "Rate urgency", criteria: ["Routine", '{"level":"Urgent"}'] },
+        },
+      });
+      return Response.json({ answers: { q2: urgency, q1: queue, q0: { type: "noul", noul: 0.82, confidence: 0.82 } },
+        usage: { total_input_tokens: 98, total_output_tokens: 0, total_tokens: 98 } });
+    }) as typeof fetch;
+    const expected = {
+      model: "gemini-decision-1",
+      answers: { "duplicate charge?": { type: "noul", noul: 0.82, confidence: 0.82 }, queue, urgency },
+      usage: { input_tokens: 98, output_tokens: 0, total_input_tokens: 98, total_output_tokens: 0, total_tokens: 98 },
+    } as const;
+    expect(await evaluateProviderDecision(gemini, "gemini-key", { ...input, model: "models/gemini-decision-1" })).toEqual(expected);
+  });
+
+  test("lists only OpenAI's Decision model from its general model catalog", async () => {
+    globalThis.fetch = (async (url: URL, init: RequestInit) => {
+      expect(url.toString()).toBe("https://api.openai.com/v1/models");
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer openai-key");
+      return Response.json({ data: [{ id: "gpt-6.2-sol" }, { id: "gpt-6-luna" }] });
+    }) as typeof fetch;
+    expect(await fetchDecisionModels(openai, "openai-key")).toEqual([{
+      id: "gpt-6-luna", label: "GPT-6 Luna", input_modalities: ["text"], output_modalities: ["decisions"], protocol: "supported",
+    }]);
+  });
+
+  const openAIAnswers = [
+    { name: "urgency", type: "score", score: 0.25, confidence: 0.71, probabilities: [
+      { value: 0, label: "Routine", probability: 0.75 }, { value: 1, label: '{"level":"Urgent"}', probability: 0.25 },
+    ] },
+    { name: "queue", type: "choice", choice: "billing", confidence: 0.9, probabilities: [
+      { value: "billing", probability: 0.9 }, { value: "support", probability: 0.1 },
+    ] },
+    { name: "duplicate charge?", type: "predicate", probability: 0.82 },
+  ];
+
+  test("sends OpenAI-format questions and converts named answers and probability lists", async () => {
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      expect(url).toBe("https://api.openai.com/v1/decisions");
+      expect(new Headers(init.headers).get("authorization")).toBe("Bearer openai-key");
+      expect(JSON.parse(init.body as string)).toEqual({
+        model: "gpt-6-luna", input: JSON.stringify(input.state),
+        questions: [
+          { name: "duplicate charge?", type: "predicate", instructions: 'Did the report mention a duplicate charge?\nYes (true): {"observedCharges":2}\nNo (false): No repeat charge' },
+          { name: "queue", type: "choice", instructions: '{"task":"Assign a queue"}',
+            choices: [{ value: "billing" }, { value: "support", description: '["Technical issues"]' }] },
+          { name: "urgency", type: "score", instructions: "Rate urgency", levels: [{ label: "Routine" }, { label: '{"level":"Urgent"}' }] },
+        ],
+      });
+      return Response.json({ model: "resolved-model", answers: openAIAnswers, usage: { input_tokens: 39, output_tokens: 0 } });
+    }) as typeof fetch;
+    expect(await evaluateProviderDecision(openai, "openai-key", input)).toEqual({
+      model: "resolved-model", answers: { "duplicate charge?": { type: "noul", noul: 0.82 }, queue, urgency },
+      usage: { input_tokens: 39, output_tokens: 0 },
+    });
+  });
+
+  test("reports OpenAI refusals per question without fabricating probabilities", async () => {
+    globalThis.fetch = (async () => Response.json({ model: "gpt-6-luna", answers: [
+      ...openAIAnswers.slice(0, 2), { type: "refusal", name: "duplicate charge?" },
+    ] })) as unknown as typeof fetch;
+    await expect(evaluateProviderDecision(openai, "openai-key", input)).rejects.toThrow("Provider refused to answer");
+    const report = await evaluateProviderDecisionAnswers(openai, "openai-key", input);
+    expect(report.result.answers).toEqual({ queue, urgency });
+    expect(report.issues).toEqual([{ questionId: "duplicate charge?", message: "Provider refused to answer duplicate charge?" }]);
+  });
+
+  test("rejects duplicate OpenAI answer names and duplicate probability values", async () => {
+    globalThis.fetch = (async () => Response.json({ model: "gpt-6-luna", answers: [
+      ...openAIAnswers, openAIAnswers[0],
+    ] })) as unknown as typeof fetch;
+    await expect(evaluateProviderDecision(openai, "openai-key", input)).rejects.toThrow("invalid Decision answers");
+
+    globalThis.fetch = (async () => Response.json({ model: "gpt-6-luna", answers: [
+      openAIAnswers[0], { ...openAIAnswers[1], probabilities: [
+        { value: "billing", probability: 0.8 }, { value: "billing", probability: 0.9 }, { value: "support", probability: 0.1 },
+      ] }, openAIAnswers[2],
+    ] })) as unknown as typeof fetch;
+    const report = await evaluateProviderDecisionAnswers(openai, "openai-key", input);
+    expect(report.result.answers).not.toHaveProperty("queue");
+    expect(report.issues.map(({ questionId }) => questionId)).toEqual(["queue"]);
   });
 });

@@ -49,6 +49,7 @@ Lumiverse 내장 제공자와 활성화된 [Spindle 확장 기능](../extensions
 | **BananaBread** | Lumiverse 로컬 임베딩 서버. 기본값은 `http://localhost:8008/v1/embeddings`이며 `/v1/models`에서 모델 목록을 가져옵니다. |
 | **Nano-GPT** | 토큰별 과금 통합 서비스 |
 | **NVIDIA NIM** | NVIDIA Build 또는 자체 호스팅 NIM 임베딩 엔드포인트. Nemotron 3 및 3.5 Embed 1B를 지원하며 구절/쿼리 입력 유형을 자동 전송합니다. |
+| **Google AI Studio** | AI Studio API 키로 Gemini API를 사용합니다. 기본 모델은 `gemini-embedding-2`이며 `gemini-embedding-001`도 지원합니다. |
 | **Spindle 확장 기능** | 활성 확장 기능이 임베딩 제공자를 추가할 수 있습니다. 사용 가능 여부와 모델 옵션은 해당 확장 기능에 따라 다릅니다. |
 
 ### 4. 연결 구성
@@ -65,6 +66,8 @@ Lumiverse 내장 제공자와 활성화된 [Spindle 확장 기능](../extensions
 Mistral과 Cohere에서는 **프로바이더에 차원 전달**을 각 네이티브 API의 `output_dimension` 필드로 변환합니다. Cohere 배치가 API 제한인 텍스트 96개를 넘으면 요청도 자동 분할합니다.
 
 NVIDIA Build에서는 **NVIDIA NIM**을 선택하고 `https://integrate.api.nvidia.com/v1/embeddings`에 Nemotron 3.5 Embed 1B 모델 ID `nvidia/nemotron-3.5-embed-1b`를 사용하세요. Lumiverse는 테스트/색인 시 `input_type: "passage"`, 검색 시 `input_type: "query"`를 보냅니다. [NVIDIA API](https://docs.api.nvidia.com/nim/reference/nvidia-nemotron-3_5-embed-1b-infer)가 요구하는 역할이며 요청 필드를 직접 추가할 필요는 없습니다.
+
+**Google AI Studio**에서는 Gemini API 키를 붙여넣고 임베딩 모델을 선택하세요. 엔드포인트는 자동으로 설정됩니다. Lumiverse는 색인할 텍스트와 검색 쿼리를 선택한 모델에 맞게 구성합니다. [Gemini 임베딩 가이드](https://aistudio.google.com/docs/embeddings)를 참고하세요.
 
 ### 5. 폴백 연결 추가(선택 사항)
 

@@ -1,10 +1,10 @@
-import { useState, useEffect, useCallback, type KeyboardEvent } from "react";
+import { useState, useEffect, useCallback, useRef, type KeyboardEvent } from "react";
 import { useTranslation } from 'react-i18next'
 import { formatRelativeTime } from '@/lib/formatRelativeTime'
 
 import {
   Brain, Users, Network, ChevronDown, ChevronRight, ChevronLeft, RefreshCw,
-  MapPin, Swords, Package, Landmark, Lightbulb, Calendar,
+  Swords, Lightbulb, List,
   Heart, Shield, Zap, BookOpen, BarChart3, Search, ArrowRight,
   Palette, Trash2, AlertTriangle, FileQuestion, Clock, Link2,
   Edit2, CheckCircle2, Plus,
@@ -13,20 +13,13 @@ import { useStore } from "@/store";
 import { memoryCortexApi, type CortexChatSettings, type CortexChunkMessageReference, type CortexConsolidation, type CortexEntity, type CortexFontColor, type CortexRelation, type CortexUsageStats } from "@/api/memory-cortex";
 import ConfirmationModal from "@/components/shared/ConfirmationModal";
 import CortexLinksTab from "./CortexLinksTab";
+import CortexRelationWeb from "./CortexRelationWeb";
+import CortexEntityIcon from "./CortexEntityIcon";
 import { EntityEditorModal, RelationEditorModal, RelationCreatorModal, ColorEditorModal } from "./MemoryCortexEditors";
 import styles from "./MemoryCortexPanel.module.css";
 import clsx from "clsx";
 
 type ViewTab = "entities" | "colors" | "stats" | "links";
-
-const ENTITY_ICONS: Record<string, typeof Brain> = {
-  character: Users,
-  location: MapPin,
-  item: Package,
-  faction: Landmark,
-  concept: Lightbulb,
-  event: Calendar,
-};
 
 const STATUS_COLORS: Record<string, string> = {
   active: "#4caf50",
@@ -47,6 +40,8 @@ export default function MemoryCortexPanel() {
   const [tab, setTab] = useState<ViewTab>("entities");
   const [entities, setEntities] = useState<CortexEntity[]>([]);
   const [stats, setStats] = useState<CortexUsageStats | null>(null);
+  const [refreshRevision, setRefreshRevision] = useState(0);
+  const entityRequest = useRef<AbortController | null>(null);
   // Start in the loading state: the fetch is kicked off by an effect that runs
   // after first paint, so initializing to false would paint the empty state
   // ("No entities yet") for one frame before loading begins — a visible flash.
@@ -75,20 +70,24 @@ export default function MemoryCortexPanel() {
     setExpandedId(null);
     setSelectionMode(false);
     setSelectedEntityIds(new Set());
+    setEditingEntity(null);
     setDeleteEntityTarget(null);
     setConfirmBulkDelete(false);
   }
 
   const loadEntities = useCallback(async () => {
-    if (!activeChatId) return;
+    if (!activeChatId || useStore.getState().activeChatId !== activeChatId) return;
+    entityRequest.current?.abort();
+    const request = new AbortController();
+    entityRequest.current = request;
     setLoading(true);
     try {
-      const res = await memoryCortexApi.getEntities(activeChatId);
-      setEntities(res.data);
+      const res = await memoryCortexApi.getEntities(activeChatId, undefined, request.signal);
+      if (!request.signal.aborted && useStore.getState().activeChatId === activeChatId) setEntities(res.data);
     } catch {
       // Non-fatal
     } finally {
-      setLoading(false);
+      if (!request.signal.aborted && useStore.getState().activeChatId === activeChatId) setLoading(false);
     }
   }, [activeChatId]);
 
@@ -104,8 +103,12 @@ export default function MemoryCortexPanel() {
 
   useEffect(() => {
     loadEntities();
+    return () => entityRequest.current?.abort();
+  }, [loadEntities]);
+
+  useEffect(() => {
     loadStats();
-  }, [loadEntities, loadStats]);
+  }, [loadStats]);
 
   const handleDeleteEntity = async (entityId: string) => {
     if (!activeChatId) return;
@@ -224,7 +227,11 @@ export default function MemoryCortexPanel() {
           <Link2 size={13} />
           {t('memoryCortexPanel.tabs.links')}
         </button>
-        <button className={styles.refreshBtn} onClick={() => { loadEntities(); loadStats(); }} title={tc('actions.refresh')}>
+        <button className={styles.refreshBtn} onClick={() => {
+          loadEntities();
+          loadStats();
+          setRefreshRevision((revision) => revision + 1);
+        }} title={tc('actions.refresh')}>
           <RefreshCw size={13} />
         </button>
       </div>
@@ -346,7 +353,8 @@ export default function MemoryCortexPanel() {
       )}
 
       {tab === "stats" && (
-        <StatsView stats={stats} chatId={activeChatId} entities={entities} addToast={addToast} />
+        <StatsView key={activeChatId} stats={stats} chatId={activeChatId} entities={entities}
+          entitiesLoading={loading} refreshRevision={refreshRevision} addToast={addToast} />
       )}
 
       {tab === "links" && (
@@ -415,7 +423,6 @@ function EntityCard({
   onSelect: () => void;
 }) {
   const { t } = useTranslation('panels')
-  const Icon = ENTITY_ICONS[entity.entityType] || Lightbulb;
   const statusColor = STATUS_COLORS[entity.status] || STATUS_COLORS.unknown;
   const isProvisional = entity.confidence === "provisional";
 
@@ -472,7 +479,7 @@ function EntityCard({
           />
         )}
         <div className={styles.entityIcon}>
-          <Icon size={14} />
+          <CortexEntityIcon entityType={entity.entityType} size={14} />
         </div>
         <div className={styles.entityInfo}>
           <div className={styles.entityName}>
@@ -798,22 +805,22 @@ function StatsView({
   stats,
   chatId,
   entities,
+  entitiesLoading,
+  refreshRevision,
   addToast,
 }: {
   stats: CortexUsageStats | null;
   chatId: string;
   entities: CortexEntity[];
+  entitiesLoading: boolean;
+  refreshRevision: number;
   addToast: (t: any) => void;
 }) {
   const { t } = useTranslation('panels')
-  const { t: tc } = useTranslation('common')
   const dl = (key: string) => t(`memoryCortexPanel.stats.drillLabels.${key}`)
   const [drill, setDrill] = useState<DrillTarget>(null);
   const [drillData, setDrillData] = useState<any[]>([]);
   const [drillLoading, setDrillLoading] = useState(false);
-  const [editingRelation, setEditingRelation] = useState<CortexRelation | null>(null);
-  const [creatingRelation, setCreatingRelation] = useState(false);
-  const [deleteRelationId, setDeleteRelationId] = useState<string | null>(null);
   const [chatSettings, setChatSettings] = useState<CortexChatSettings | null>(null);
   const [updatingChatSettings, setUpdatingChatSettings] = useState(false);
 
@@ -845,30 +852,10 @@ function StatsView({
     }
   };
 
-  const reloadDrill = useCallback(async () => {
-    if (!drill) return;
-    setDrillLoading(true);
-    try {
-      let res: { data: any[] };
-      switch (drill) {
-        case "chunks": res = await memoryCortexApi.getChunks(chatId, 30); break;
-        case "entities": res = await memoryCortexApi.getEntities(chatId); break;
-        case "relations": res = await memoryCortexApi.getRelations(chatId); break;
-        case "consolidations": res = await memoryCortexApi.getConsolidations(chatId); break;
-        case "salience": res = await memoryCortexApi.getSalience(chatId, 30); break;
-        default: res = { data: [] };
-      }
-      setDrillData(res.data);
-    } catch {
-      setDrillData([]);
-    } finally {
-      setDrillLoading(false);
-    }
-  }, [drill, chatId]);
-
   const openDrill = async (target: DrillTarget) => {
     if (!target) return;
     setDrill(target);
+    if (target === "relations") return;
     setDrillLoading(true);
     setDrillData([]);
     try {
@@ -876,7 +863,6 @@ function StatsView({
       switch (target) {
         case "chunks": res = await memoryCortexApi.getChunks(chatId, 30); break;
         case "entities": res = await memoryCortexApi.getEntities(chatId); break;
-        case "relations": res = await memoryCortexApi.getRelations(chatId); break;
         case "consolidations": res = await memoryCortexApi.getConsolidations(chatId); break;
         case "salience": res = await memoryCortexApi.getSalience(chatId, 30); break;
         default: res = { data: [] };
@@ -889,16 +875,10 @@ function StatsView({
     }
   };
 
-  const handleDeleteRelation = async (relationId: string) => {
-    setDeleteRelationId(null);
-    try {
-      await memoryCortexApi.deleteRelation(chatId, relationId);
-      addToast({ type: "success", message: t('memoryCortexPanel.stats.relationDeleted') });
-      reloadDrill();
-    } catch (err: any) {
-      addToast({ type: "error", message: t('memoryCortexPanel.stats.deleteFailed', { error: err.message }) });
-    }
-  };
+  if (drill === "relations") {
+    return <RelationsView chatId={chatId} entities={entities} entitiesLoading={entitiesLoading}
+      refreshRevision={refreshRevision} addToast={addToast} onBack={() => setDrill(null)} />;
+  }
 
   if (!stats) return <div className={styles.loadingText}>{t('memoryCortexPanel.stats.loading')}</div>;
 
@@ -910,14 +890,7 @@ function StatsView({
           <ChevronLeft size={14} />
           {t('memoryCortexPanel.stats.backToStats')}
         </button>
-        <div className={styles.drillTitle}>
-          {t(`memoryCortexPanel.stats.drill.${drill}`)}
-          {drill === "relations" && entities.length >= 2 && (
-            <button className={styles.addRelationBtn} onClick={() => setCreatingRelation(true)}>
-              <Plus size={11} /> {t('memoryCortexPanel.stats.addRelation')}
-            </button>
-          )}
-        </div>
+        <div className={styles.drillTitle}>{t(`memoryCortexPanel.stats.drill.${drill}`)}</div>
         {drillLoading ? (
           <div className={styles.loadingText}>{t('memoryCortexPanel.stats.loadingRecords')}</div>
         ) : drillData.length === 0 ? (
@@ -933,14 +906,6 @@ function StatsView({
                 { label: dl('retrieved'), value: c.retrieval_count ? `${c.retrieval_count}x` : dl('never') },
                 { label: dl('vectorized'), value: c.vectorized_at ? dl('yes') : dl('pending') },
               ]} tags={c.emotional_tags ? JSON.parse(c.emotional_tags) : []} />
-            ))}
-            {drill === "relations" && drillData.map((r: CortexRelation) => (
-              <RelationDrillRecord
-                key={r.id}
-                relation={r}
-                onEdit={() => setEditingRelation(r)}
-                onDelete={() => setDeleteRelationId(r.id)}
-              />
             ))}
             {drill === "consolidations" && (() => {
               const arcs = drillData.filter((c: any) => c.tier === 2);
@@ -1005,35 +970,6 @@ function StatsView({
           </div>
         )}
 
-        {editingRelation && (
-          <RelationEditorModal
-            chatId={chatId}
-            relation={editingRelation}
-            sourceName={editingRelation.sourceName}
-            targetName={editingRelation.targetName}
-            onClose={() => setEditingRelation(null)}
-            onSaved={() => { setEditingRelation(null); reloadDrill(); }}
-          />
-        )}
-        {creatingRelation && (
-          <RelationCreatorModal
-            chatId={chatId}
-            entities={entities}
-            onClose={() => setCreatingRelation(false)}
-            onSaved={() => { setCreatingRelation(false); reloadDrill(); }}
-          />
-        )}
-        {deleteRelationId && (
-          <ConfirmationModal
-            isOpen={true}
-            title={t('memoryCortexPanel.stats.deleteRelationTitle')}
-            message={t('memoryCortexPanel.stats.deleteRelationConfirm')}
-            variant="danger"
-            confirmText={tc('actions.delete')}
-            onConfirm={() => { void handleDeleteRelation(deleteRelationId) }}
-            onCancel={() => setDeleteRelationId(null)}
-          />
-        )}
       </div>
     );
   }
@@ -1076,6 +1012,120 @@ function StatsView({
   );
 }
 
+function RelationsView({ chatId, entities, entitiesLoading, refreshRevision, addToast, onBack }: {
+  chatId: string;
+  entities: CortexEntity[];
+  entitiesLoading: boolean;
+  refreshRevision: number;
+  addToast: (toast: { type: "success" | "error"; message: string }) => void;
+  onBack: () => void;
+}) {
+  const { t } = useTranslation("panels", { keyPrefix: "memoryCortexPanel" });
+  const { t: tc } = useTranslation("common");
+  const [mode, setMode] = useState<"map" | "list">("map");
+  const [relations, setRelations] = useState<CortexRelation[] | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [editingRelation, setEditingRelation] = useState<CortexRelation | null>(null);
+  const [creatingRelation, setCreatingRelation] = useState(false);
+  const [deleteRelationId, setDeleteRelationId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const request = new AbortController();
+    void memoryCortexApi.getRelations(chatId, request.signal).then(({ data }) => {
+      if (request.signal.aborted) return;
+      setRelations(data);
+      setSelectedId((id) => id && data.some((r) => r.sourceEntityId === id || r.targetEntityId === id) ? id : null);
+      setLoadFailed(false);
+    }).catch(() => {
+      if (!request.signal.aborted) setLoadFailed(true);
+    });
+    return () => request.abort();
+  }, [chatId, refreshRevision, revision]);
+
+  function reloadRelations() {
+    setLoadFailed(false);
+    setRevision((value) => value + 1);
+  }
+
+  async function deleteRelation(id: string) {
+    setDeleteRelationId(null);
+    try {
+      await memoryCortexApi.deleteRelation(chatId, id);
+      addToast({ type: "success", message: t("stats.relationDeleted") });
+      reloadRelations();
+    } catch (err) {
+      addToast({ type: "error", message: t("stats.deleteFailed", { error: (err as Error).message }) });
+    }
+  }
+
+  return (
+    <div className={clsx(styles.drillView, styles.relationsView)}>
+      <button type="button" className={styles.drillBack} onClick={onBack}>
+        <ChevronLeft size={14} />
+        {t("stats.backToStats")}
+      </button>
+      <div className={clsx(styles.drillTitle, styles.relationsTitle)}>
+        {t("stats.drill.relations")}
+        <div className={styles.relationsMode} role="group" aria-label={t("relationWeb.viewMode")}>
+          <button type="button" aria-pressed={mode === "map"} onClick={() => setMode("map")}>
+            <Network size={13} aria-hidden="true" /> {t("relationWeb.map")}
+          </button>
+          <button type="button" aria-pressed={mode === "list"} onClick={() => setMode("list")}>
+            <List size={13} aria-hidden="true" /> {t("relationWeb.list")}
+          </button>
+        </div>
+        {entities.length >= 2 && (
+          <button type="button" className={styles.addRelationBtn} onClick={() => setCreatingRelation(true)}>
+            <Plus size={13} aria-hidden="true" /> {t("stats.addRelation")}
+          </button>
+        )}
+      </div>
+      {loadFailed ? (
+        <div className={styles.emptyList}>
+          <p role="status">{t("relationWeb.loadFailed")}</p>
+          <button type="button" className={styles.selectionModeBtn} onClick={reloadRelations}>{tc("actions.retry")}</button>
+        </div>
+      ) : !relations || (mode === "map" && entitiesLoading && entities.length === 0) ? (
+        <div className={styles.loadingText} role="status">{t("stats.loadingRecords")}</div>
+      ) : mode === "map" ? (
+        <CortexRelationWeb entities={entities} relations={relations} selectedId={selectedId} onSelect={setSelectedId} />
+      ) : relations.length === 0 ? (
+        <div className={styles.loadingText}>{t("stats.noRecords")}</div>
+      ) : (
+        <div className={styles.drillList}>
+          {relations.map((relation) => (
+            <RelationDrillRecord key={relation.id} relation={relation}
+              onEdit={() => setEditingRelation(relation)} onDelete={() => setDeleteRelationId(relation.id)} />
+          ))}
+        </div>
+      )}
+      {editingRelation && (
+        <RelationEditorModal chatId={chatId} relation={editingRelation}
+          sourceName={editingRelation.sourceName} targetName={editingRelation.targetName}
+          onClose={() => setEditingRelation(null)}
+          onSaved={() => { setEditingRelation(null); reloadRelations(); }} />
+      )}
+      {creatingRelation && (
+        <RelationCreatorModal chatId={chatId} entities={entities} onClose={() => setCreatingRelation(false)}
+          onSaved={() => { setCreatingRelation(false); reloadRelations(); }} />
+      )}
+      {deleteRelationId && (
+        <ConfirmationModal
+          isOpen={true}
+          title={t("stats.deleteRelationTitle")}
+          message={t("stats.deleteRelationConfirm")}
+          variant="danger"
+          confirmText={tc("actions.delete")}
+          onConfirm={() => { void deleteRelation(deleteRelationId); }}
+          onCancel={() => setDeleteRelationId(null)}
+        />
+      )}
+    </div>
+  );
+}
+
 // ─── Stat Card ─────────────────────────────────────────────────
 
 function StatCard({
@@ -1097,6 +1147,11 @@ function StatCard({
     <div
       className={clsx(styles.statCard, onClick && styles.statCardClickable)}
       onClick={onClick}
+      onKeyDown={onClick && ((event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        onClick();
+      })}
       role={onClick ? "button" : undefined}
       tabIndex={onClick ? 0 : undefined}
     >

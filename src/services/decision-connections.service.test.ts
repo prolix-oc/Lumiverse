@@ -195,7 +195,7 @@ test("worker bridge enforces live permission and account scope on every call", a
   await api.handle({ type: "decisions_providers", requestId: "1" });
   expect(responses.pop().error).toContain("decisions");
   allowed = true; await api.handle({ type: "decisions_providers", requestId: "2" });
-  expect(responses.pop().result.map((provider: { id: string }) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception", "nvidia-nim"]);
+  expect(responses.pop().result.map((provider: { id: string }) => provider.id)).toEqual(["openrouter", "typesafe", "nanogpt", "inception", "nvidia-nim", "google", "openai"]);
   await api.handle({ type: "decisions_connections_list", requestId: "3", userId: "bob" });
   expect(responses.pop().error).toContain("scope denied");
   allowed = false; await api.handle({ type: "decisions_connections_list", requestId: "4" });
@@ -233,4 +233,34 @@ test("Inception profiles discover only decisions and evaluate with the owning ac
   expect(await evaluateDecision("alice", { ...input, connection_id: profile.id })).toMatchObject({ model: "mercury-decide", usage: { input_tokens: 10, output_tokens: 1 } });
   await expect(evaluateDecision("bob", { ...input, connection_id: profile.id })).rejects.toThrow();
   expect(calls).toEqual(["https://api.inceptionlabs.ai/v1/models", "https://api.inceptionlabs.ai/v1/decisions"]);
+});
+
+test.each([
+  { provider: "google", model: "gemini-decision-2", response: { answers: { q0: { type: "noul", noul: 0.92 } } } },
+  { provider: "openai", model: "gpt-6-luna", response: { model: "gpt-6-luna", answers: [{ name: "check", type: "predicate", probability: 0.92 }] } },
+])("$provider works through connection creation, samples and default evaluations", async ({ provider, model, response }) => {
+  const api = app();
+  const created = await api.request("/connections", { method: "POST", body: JSON.stringify({
+    name: "Decision", provider, model, api_key: "secret-for-test", is_default: true,
+  }) });
+  expect(created.status).toBe(201);
+  const profile = await created.json() as { id: string; has_api_key: boolean };
+  expect(profile.has_api_key).toBe(true);
+  expect(profile).not.toHaveProperty("api_key");
+  const calls = mock(async (_url: string, options: RequestInit) => {
+    expect(options.method).toBe("POST");
+    const headers = new Headers(options.headers);
+    if (provider === "google") expect(headers.get("x-goog-api-key")).toBe("secret-for-test");
+    else expect(headers.get("authorization")).toBe("Bearer secret-for-test");
+    return Response.json(response);
+  });
+  globalThis.fetch = calls as unknown as typeof fetch;
+
+  const sample = await api.request(`/connections/${profile.id}/sample`, { method: "POST" });
+  expect(await sample.json()).toEqual({ success: true, message: `Sample decision completed with ${model}`, provider });
+  const evaluation = await api.request("/decisions/evaluate", { method: "POST", body: JSON.stringify(input) });
+  expect(evaluation.status).toBe(200);
+  expect(await evaluation.json()).toEqual({ model, answers: { check: { type: "noul", noul: 0.92 } } });
+  await expect(evaluateDecision("bob", { ...input, connection_id: profile.id })).rejects.toThrow("not found");
+  expect(calls).toHaveBeenCalledTimes(2);
 });

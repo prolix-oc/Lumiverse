@@ -428,3 +428,60 @@ for (const path of ["", "/entries?folder=Characters"]) {
     else expect(payload.entries.data[0]).toMatchObject({ folder: "Locations", tags: ["updated"] });
   });
 }
+
+describe("world-book import route and async chunking", () => {
+  test("POST /import applies originalName and defaultDescription fallbacks and rejects malformed JSON with 400", async () => {
+    const ok = await app.request("/world-books/import?originalName=FromFile&defaultDescription=Uploaded%20now", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ entries: [{ comment: "One", content: "Lore one" }] }),
+    });
+    expect(ok.status).toBe(201);
+    const body = await ok.json() as any;
+    expect(body.world_book.name).toBe("FromFile");
+    expect(body.world_book.description).toBe("Uploaded now");
+    expect(body.entry_count).toBe(1);
+
+    const named = await app.request("/world-books/import?originalName=Ignored&defaultDescription=Ignored", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "Explicit", description: "Explicit desc", entries: [] }),
+    });
+    expect(named.status).toBe(201);
+    expect((await named.json() as any).world_book).toMatchObject({ name: "Explicit", description: "Explicit desc" });
+
+    for (const bad of ["{not-json", "null", "[]", "\"text\""]) {
+      const res = await app.request("/world-books/import", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: bad,
+      });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  test("importWorldBookAsync rolls back all chunks on mid-import error or AbortSignal", async () => {
+    getDb().query(`INSERT INTO "user" (id, name, email, emailVerified, createdAt, updatedAt, username) VALUES (?, 'Test', 'wb@test.local', 1, 1, 1, 'wbtest')`).run(USER_ID);
+    getDb().run("PRAGMA foreign_keys = ON");
+    const existing = svc.createWorldBook(USER_ID, { name: "Keep" });
+    svc.createEntry(USER_ID, existing.id, { content: "Safe" });
+
+    getDb().run(`CREATE TRIGGER fail_async_import BEFORE INSERT ON world_book_entries
+      WHEN NEW.content = 'Boom' BEGIN SELECT RAISE(ABORT, 'boom failure'); END`);
+
+    const failingEntries = Array.from({ length: 505 }, (_, i) => ({ content: i === 504 ? "Boom" : `Lore ${i}` }));
+    await expect(svc.importWorldBookAsync(USER_ID, { name: "Broken", entries: failingEntries })).rejects.toThrow("boom failure");
+    expect(svc.listWorldBooks(USER_ID, { limit: 100, offset: 0 }).data.map((b) => b.name)).toEqual(["Keep"]);
+    expect((getDb().query("SELECT COUNT(*) AS c FROM world_book_entries").get() as { c: number }).c).toBe(1);
+
+    // Abort mid-import after first chunk yields.
+    const controller = new AbortController();
+    const manyEntries = Array.from({ length: 1_500 }, (_, i) => ({ content: `Chunk ${i}` }));
+    setTimeout(() => controller.abort(new DOMException("Client disconnected", "AbortError")), 0);
+    await expect(
+      svc.importWorldBookAsync(USER_ID, { name: "Aborted", entries: manyEntries }, { signal: controller.signal }),
+    ).rejects.toThrow();
+    expect(svc.listWorldBooks(USER_ID, { limit: 100, offset: 0 }).data.map((b) => b.name)).toEqual(["Keep"]);
+    expect((getDb().query("SELECT COUNT(*) AS c FROM world_book_entries").get() as { c: number }).c).toBe(1);
+  });
+});

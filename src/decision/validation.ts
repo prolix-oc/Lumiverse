@@ -99,6 +99,7 @@ export function validateDecisionResult(value: unknown, questions: Record<string,
   if (!isRecord(value) || typeof value.model !== "string" || !value.model.trim() || !sameKeys(value.answers, Object.keys(questions))) fail("Provider returned invalid Decision answers");
   for (const [id, question] of Object.entries(questions)) {
     const answer = value.answers[id];
+    if (isRecord(answer) && answer.type === "refusal") fail(`Provider refused to answer ${id}`);
     if (!isRecord(answer) || answer.type !== question.type) fail(`Provider returned a mismatched answer for ${id}`);
     if (question.type === "noul") {
       if (!probability(answer.noul)) fail(`Provider returned an invalid Noul probability for ${id}`);

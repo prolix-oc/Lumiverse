@@ -45,6 +45,7 @@ import { charactersApi } from '@/api/characters'
 import {
   embeddingsApi,
   EMBEDDING_ERROR_CODES,
+  GOOGLE_EMBEDDING_DEFAULTS,
   buildEmbeddingConfigUpdate,
   isUsableProfileId,
   redactEmbeddingErrorMessage,
@@ -2472,6 +2473,7 @@ const EMBEDDING_LEGACY_PROVIDERS: ReadonlyArray<EmbeddingConfig['provider']> = [
   'electronhub',
   'bananabread',
   'nanogpt',
+  'google',
 ]
 
 function embeddingErrorCode(err: { body?: { code?: unknown }; code?: unknown } | null | undefined): string | null {
@@ -2588,6 +2590,7 @@ function EmbeddingsSettings() {
     bananabread: { api_url: 'http://localhost:8008/v1/embeddings', model: 'mixedbread-ai/mxbai-embed-large-v1' },
     nanogpt: { api_url: 'https://nano-gpt.com/api/v1/embeddings', model: 'text-embedding-3-small' },
     'nvidia-nim': { api_url: 'https://integrate.api.nvidia.com/v1/embeddings', model: 'nvidia/nemotron-3-embed-1b' },
+    google: GOOGLE_EMBEDDING_DEFAULTS,
   }
 
   const providerAllowsCustomApiUrl = (provider: EmbeddingConfig['provider']) => {
@@ -2609,6 +2612,9 @@ function EmbeddingsSettings() {
               ...nextPatch,
               api_url: defaults?.api_url ?? current.api_url,
               model: defaults?.model ?? current.model,
+              dimensions: null,
+              send_dimensions: false,
+              has_api_key: false,
             }
       }
       return { ...current, ...nextPatch }
@@ -2987,7 +2993,10 @@ function EmbeddingsSettings() {
                   <select
                     className={styles.select}
                     value={cfg.provider}
-                    onChange={(e) => update({ provider: e.target.value as EmbeddingConfig['provider'] })}
+                    onChange={(e) => {
+                      setApiKey('')
+                      update({ provider: e.target.value as EmbeddingConfig['provider'] })
+                    }}
                     disabled={inherited}
                   >
                     <option value="openai-compatible">OpenAI Compatible</option>
@@ -2999,6 +3008,7 @@ function EmbeddingsSettings() {
                     <option value="bananabread">BananaBread</option>
                     <option value="nanogpt">Nano-GPT</option>
                     <option value="nvidia-nim">NVIDIA NIM</option>
+                    <option value="google">{GOOGLE_EMBEDDING_DEFAULTS.name}</option>
                   </select>
                 </div>
 

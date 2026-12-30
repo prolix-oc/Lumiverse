@@ -10,7 +10,6 @@ import WorldBookEntriesSection from '@/components/shared/WorldBookEntriesSection
 import ConfirmationModal from '@/components/shared/ConfirmationModal'
 import ImportWorldBookModal, { type WorldBookImportResult } from '@/components/modals/ImportWorldBookModal'
 import { subscribeWindowFileImport } from '@/lib/window-file-import'
-import { worldBookPayloadFromFile } from '@/lib/world-book-file-import'
 import PostImportWorldBookModal from '@/components/shared/PostImportWorldBookModal'
 import NumericInput from '@/components/shared/NumericInput'
 import WorldBookDiagnosticsModal from '@/components/panels/world-book/WorldBookDiagnosticsModal'
@@ -435,7 +434,7 @@ export default function WorldBookPanel() {
   useEffect(() => subscribeWindowFileImport('worldbook', async (files) => {
     for (const file of files) {
       try {
-        const { world_book } = await worldBooksApi.importJson(await worldBookPayloadFromFile(file))
+        const { world_book } = await worldBooksApi.importFile(file)
         handleImport({ books: [world_book], offerAttachment: true })
       } catch (error: any) {
         toast.error(`${file.name}: ${error?.body?.error || error?.message || t('importWorldBook.importFailed', { ns: 'modals' })}`)
