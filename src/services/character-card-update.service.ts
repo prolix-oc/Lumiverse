@@ -348,9 +348,13 @@ export async function findMatchingCharactersForCard(
     creator: string;
     image_id: string | null;
     updated_at: number;
-    extensions: string;
+    source_filename: string | null;
   }>(
-    `SELECT id, name, creator, image_id, updated_at, extensions
+    `SELECT id, name, creator, image_id, updated_at,
+       CASE WHEN json_valid(extensions) THEN
+         CASE WHEN json_type(extensions, '$._lumiverse_source_filename') = 'text'
+           THEN json_extract(extensions, '$._lumiverse_source_filename') END
+       END AS source_filename
      FROM characters
      WHERE user_id = ? AND deleting = 0
      ORDER BY updated_at DESC`,
@@ -364,15 +368,7 @@ export async function findMatchingCharactersForCard(
   const candidates: Array<{ priority: number; candidate: CharacterUpdateMatchCandidate }> = [];
 
   for (const row of rows) {
-    let sourceFilename = "";
-    try {
-      const ext = row.extensions ? JSON.parse(row.extensions) : null;
-      if (typeof ext?._lumiverse_source_filename === "string") {
-        sourceFilename = ext._lumiverse_source_filename.trim();
-      }
-    } catch {
-      // Ignore malformed extensions JSON
-    }
+    const sourceFilename = row.source_filename?.trim();
 
     const rowName = (row.name || "").trim();
     const rowNameLower = rowName.toLocaleLowerCase();
@@ -1120,7 +1116,7 @@ export async function applySelectiveCardUpdate(
     });
     charxAssetsApplied = true;
     if (charxAssetsApplied) {
-      const refreshed = await svc.getCharacterAsync(userId, existing.id);
+      const refreshed = svc.getCharacter(userId, existing.id);
       if (refreshed) latest = refreshed;
       updatedFields.push("charx_assets");
     }

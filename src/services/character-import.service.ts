@@ -38,6 +38,13 @@ function portableLoraSurface(
   return ref ? { lumiverse_lora: ref } : {};
 }
 
+/** Read the committed card on the connection that performed the import. */
+export function getImportedCharacter(userId: string, id: string): Character {
+  const character = characters.getCharacter(userId, id);
+  if (!character) throw new Error("Imported character could not be found");
+  return character;
+}
+
 /**
  * Import one already-bounded character-card file. Transport concerns belong to
  * callers: HTTP bulk jobs stage raw request bodies to disk before invoking this
@@ -122,7 +129,7 @@ export async function importCharacterFile(
     autoImportEmbeddedWorldbook(userId, character.id);
   }
 
-  const imported = (await characters.getCharacterAsync(userId, character.id))!;
+  const imported = getImportedCharacter(userId, character.id);
   const charBook = imported.extensions?.character_book;
   const entryCount = worldBooks.countImportedWorldBookEntries(charBook?.entries);
   const lorebook = entryCount > 0

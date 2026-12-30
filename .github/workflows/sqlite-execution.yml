@@ -60,6 +60,7 @@ jobs:
           src/routes/personas.routes.test.ts
           src/routes/presets.routes.test.ts
           src/routes/characters-batch-delete.routes.test.ts
+          src/routes/characters-import.database-execution.test.ts
           src/routes/deletion-status.routes.test.ts
           src/routes/character-gallery.routes.test.ts
           src/services/characters-bulk-tags.test.ts

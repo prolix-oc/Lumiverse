@@ -129,6 +129,10 @@ export async function applyCharxModulesAndAssets(
   const importWorldBooks = options.importWorldBooks !== false;
   const selective = options.assetMode !== undefined;
   const merge = options.assetMode === "merge";
+  // Attach new assets on the connection that wrote the card, avatar, and
+  // gallery rows. Selective edits can remove existing image references and
+  // use the worker for that cleanup.
+  const updateCharacter = selective ? svc.updateCharacterAsync : svc.updateCharacter;
 
   if (avatarFile && !selective) {
     const image = await images.uploadImage(userId, avatarFile);
@@ -326,7 +330,7 @@ export async function applyCharxModulesAndAssets(
       }
     }
 
-    await svc.updateCharacterAsync(userId, character.id, { extensions });
+    await updateCharacter(userId, character.id, { extensions });
 
     // Bundled regex scripts — rebound to the new character on import
     let regexScriptCount = 0;
@@ -411,7 +415,7 @@ export async function applyCharxModulesAndAssets(
         options.updatedGreetingIndices!.has(index) ? g : character.alternate_greetings[index]);
     }
     if (Object.keys(resolvedFields).length > 0) {
-      await svc.updateCharacterAsync(userId, character.id, resolvedFields);
+      await updateCharacter(userId, character.id, resolvedFields);
     }
 
     const portableToLocal = new Map<string, string>();
@@ -422,7 +426,7 @@ export async function applyCharxModulesAndAssets(
       if (galleryReference) portableToLocal.set(galleryReference, imageId);
     }
     if (Object.keys(risuAssetMap).length > 0) {
-      const char = await svc.getCharacterAsync(userId, character.id);
+      const char = svc.getCharacter(userId, character.id);
       if (char) {
         const extensions: Record<string, any> = {
           ...(char.extensions || {}),
@@ -435,7 +439,7 @@ export async function applyCharxModulesAndAssets(
         if (greetingBackgrounds !== extensions.greeting_backgrounds) {
           extensions.greeting_backgrounds = greetingBackgrounds;
         }
-        await svc.updateCharacterAsync(userId, character.id, {
+        await updateCharacter(userId, character.id, {
           extensions,
         });
       }
@@ -448,7 +452,7 @@ export async function applyCharxModulesAndAssets(
   // characters (detected by prefix grouping), store structured expression_groups
   // instead of a flat expression mapping. Skip if Lumiverse modules already
   // imported expression_groups.
-  const charForExprCheck = await svc.getCharacterAsync(userId, character.id);
+  const charForExprCheck = svc.getCharacter(userId, character.id);
   const hasLumiverseGroups = selective
     ? !!lumiverseModules?.expression_groups
     : !!charForExprCheck?.extensions?.expression_groups;
@@ -470,19 +474,16 @@ export async function applyCharxModulesAndAssets(
       }
     }
 
-    if (Object.keys(expressionGroups).length > 0) {
-      const char = await svc.getCharacterAsync(userId, character.id);
-      if (char) {
-        await svc.updateCharacterAsync(userId, character.id, {
-          extensions: { ...(char.extensions || {}), expression_groups: expressionGroups },
-        });
-      }
+    if (charForExprCheck && Object.keys(expressionGroups).length > 0) {
+      await updateCharacter(userId, character.id, {
+        extensions: { ...charForExprCheck.extensions, expression_groups: expressionGroups },
+      });
     }
   } else if (!selective || (!lumiverseModules?.expressions && !lumiverseModules?.expression_groups)) {
     const keptMappings = charForExprCheck?.extensions?.expressions?.mappings ?? {};
     const assets = merge ? expressionAssets.filter((asset) => !keptMappings[asset.label]) : expressionAssets;
     if (selective && !merge && assets.length) {
-      await svc.updateCharacterAsync(userId, character.id, { extensions: {
+      await updateCharacter(userId, character.id, { extensions: {
         ...charForExprCheck?.extensions,
         expressions: { ...charForExprCheck?.extensions?.expressions, mappings: {} },
       } });

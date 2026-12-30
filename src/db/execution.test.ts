@@ -255,6 +255,23 @@ describe("supervised SQLite execution", () => {
     } finally { release(); }
   });
 
+  test("does not dispatch an expired queued write before its timer callback runs", async () => {
+    await executor.close();
+    const previous = Promise.withResolvers<void>();
+    executor = new DatabaseExecutor(path, {}, previous.promise);
+    const pending = executor.execute(increment, { timeoutMs: 3000 }).catch(error => error);
+    const now = spyOn(performance, "now").mockReturnValue(performance.now() + 4000);
+    try {
+      previous.resolve();
+      expect(await pending).toMatchObject({ code: "DATABASE_QUEUE_TIMEOUT", outcome: "not-started" });
+      expect(db.query("SELECT value FROM probe").get()).toEqual({ value: 0 });
+    } finally {
+      now.mockRestore();
+    }
+    await executor.execute(increment);
+    expect(db.query("SELECT value FROM probe").get()).toEqual({ value: 1 });
+  });
+
   test.each(["request", "startup"])("a missing ready handshake reports startup failure when the %s deadline wins", async (deadline) => {
     await executor.close();
     executor = new DatabaseExecutor(path, {

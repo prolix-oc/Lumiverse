@@ -30,7 +30,7 @@ import { createAvatarResolverResponse } from "../utils/avatar-cache";
 import { buildSlug } from "../lumihub/manifest";
 import { applyCharxModulesAndAssets, autoImportEmbeddedWorldbook } from "../services/charx-import.service";
 import { withDownloadedCharacterCard } from "../services/character-download.service";
-import { importCharacterFile } from "../services/character-import.service";
+import { getImportedCharacter, importCharacterFile } from "../services/character-import.service";
 import { ArchiveUploadError, MAX_PORTABLE_ARCHIVE_BYTES, stageMultipartFiles, withArchiveUpload } from "../services/archive-upload.service";
 import {
   applySelectiveCardUpdate,
@@ -78,6 +78,7 @@ function respondImportError(c: any, err: any, fallbackMessage: string) {
     if (err.status === 429) c.header("Retry-After", "5");
     return c.json({ error: err.message }, err.status);
   }
+  if (isDatabaseUnavailable(err)) throw err;
   // Log every import failure server-side so silent 4xx responses are traceable.
   // Generic 400s from the old code swallowed this — which is how a 500 MB
   // decompression-cap hit looked like "no backend error" to operators.
@@ -364,18 +365,12 @@ async function fetchChubCharacter(chubPath: string, userId: string, libraryScope
 
   // Stamp install source so LumiHub manifest can track this card for updates
   try {
-    const freshChar = await svc.getCharacterAsync(userId, character.id);
-    if (freshChar) {
-      const slug = buildSlug(freshChar.creator, freshChar.name);
-      await svc.updateCharacterAsync(userId, character.id, {
-        extensions: {
-          ...(freshChar.extensions || {}),
-          _lumiverse_install_source: "chub",
-          _lumiverse_install_slug: slug,
-          _lumiverse_chub_slug: chubPath.toLowerCase(),
-        },
-      });
-    }
+    svc.updateCharacterExtensions(userId, character.id, (extensions) => ({
+      ...extensions,
+      _lumiverse_install_source: "chub",
+      _lumiverse_install_slug: buildSlug(character.creator, character.name),
+      _lumiverse_chub_slug: chubPath.toLowerCase(),
+    }));
   } catch {
     // Non-critical — manifest will still work via creator/name derivation
   }
@@ -400,7 +395,7 @@ async function fetchChubCharacter(chubPath: string, userId: string, libraryScope
     }
   }
 
-  return (await svc.getCharacterAsync(userId, character.id))!;
+  return getImportedCharacter(userId, character.id);
 }
 
 // ─── JannyAI character fetcher ────────────────────────────────────────────
@@ -447,7 +442,7 @@ async function fetchJannyCharacter(uuid: string, userId: string, libraryScope: C
   svc.setCharacterAvatar(userId, character.id, image.filename);
 
   autoImportEmbeddedWorldbook(userId, character.id);
-  return (await svc.getCharacterAsync(userId, character.id))!;
+  return getImportedCharacter(userId, character.id);
 }
 
 // ─── Generic URL fetcher (PNG or JSON) ────────────────────────────────────
@@ -467,14 +462,14 @@ async function fetchGenericCharacter(
       svc.setCharacterImage(userId, character.id, image.id);
       svc.setCharacterAvatar(userId, character.id, image.filename);
       autoImportEmbeddedWorldbook(userId, character.id);
-      return (await svc.getCharacterAsync(userId, character.id))!;
+      return getImportedCharacter(userId, character.id);
     }
 
     if (format === "charx" || format === "jpeg_polyglot") {
       await using charxResult = await cardSvc.extractCardFromCharx(file, source);
       const character = svc.createCharacter(userId, { ...charxResult.card, library_scope: libraryScope });
       await applyCharxModulesAndAssets(userId, character, charxResult, { signal: source.signal });
-      return (await svc.getCharacterAsync(userId, character.id))!;
+      return getImportedCharacter(userId, character.id);
     }
 
     let json: unknown;
@@ -486,7 +481,7 @@ async function fetchGenericCharacter(
     const cardInput = cardSvc.parseCardJson(json);
     const character = svc.createCharacter(userId, { ...cardInput, library_scope: libraryScope });
     autoImportEmbeddedWorldbook(userId, character.id);
-    return (await svc.getCharacterAsync(userId, character.id))!;
+    return getImportedCharacter(userId, character.id);
   });
 }
 
@@ -688,6 +683,7 @@ app.post("/import-url", async (c) => {
     character = await fetchGenericCharacter(url, userId, libraryScope || "mine", c.req.raw.signal);
     return c.json({ character, ...loraSurface(character) }, 201);
   } catch (err: any) {
+    if (isDatabaseUnavailable(err)) throw err;
     if (err instanceof ArchiveUploadError || err instanceof cardSvc.CharacterImportError) {
       return respondImportError(c, err, "Failed to import from URL");
     }
@@ -1386,7 +1382,7 @@ app.post("/import", async (c) => {
           svc.setCharacterAvatar(userId, character.id, image.filename);
           importCardRegexBestEffort(userId, character.id, cardInput.extensions);
           autoImportEmbeddedWorldbook(userId, character.id);
-          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          const imported = getImportedCharacter(userId, character.id);
           return c.json({ character: imported, ...loraSurface(imported) }, 201);
         } else if (detectedFormat === "charx" || detectedFormat === "jpeg_polyglot") {
           // CHARX archive (or JPEG+ZIP polyglot) — ZIP with card.json + optional
@@ -1399,7 +1395,7 @@ app.post("/import", async (c) => {
             signal: source.signal,
             emitGalleryProgress: true,
           });
-          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          const imported = getImportedCharacter(userId, character.id);
           return c.json({
             character: imported,
             ...(lumiverseModulesSummary ? { lumiverse_modules: lumiverseModulesSummary } : {}),
@@ -1420,7 +1416,7 @@ app.post("/import", async (c) => {
           const character = svc.createCharacter(userId, { ...cardInput, ...(libraryScope ? { library_scope: libraryScope } : {}) });
           importCardRegexBestEffort(userId, character.id, cardInput.extensions);
           autoImportEmbeddedWorldbook(userId, character.id);
-          const imported = (await svc.getCharacterAsync(userId, character.id))!;
+          const imported = getImportedCharacter(userId, character.id);
           return c.json({ character: imported, ...loraSurface(imported) }, 201);
         }
       });
@@ -1435,7 +1431,7 @@ app.post("/import", async (c) => {
       const character = svc.createCharacter(userId, { ...input, ...(libraryScope ? { library_scope: libraryScope } : {}) });
       importCardRegexBestEffort(userId, character.id, input.extensions);
       autoImportEmbeddedWorldbook(userId, character.id);
-      const imported = (await svc.getCharacterAsync(userId, character.id))!;
+      const imported = getImportedCharacter(userId, character.id);
       return c.json({ character: imported, ...loraSurface(imported) }, 201);
     }
   } catch (err: any) {

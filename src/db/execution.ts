@@ -32,12 +32,13 @@ export function isDatabaseUnavailable(error: unknown): error is Error & { code: 
 interface PendingOperation {
   requestId: string;
   operation: DatabaseOperation;
+  queuedAt: number;
   deadline: number;
   resolve: (result: unknown) => void;
   reject: (error: unknown) => void;
   timer: ReturnType<typeof setTimeout>;
   attempts: number;
-  dispatched: boolean;
+  dispatchedAt?: number;
   interactiveRead?: boolean;
 }
 export interface DatabaseExecutionOptions {
@@ -97,7 +98,7 @@ export class DatabaseExecutor {
   get status() {
     return {
       ready: this.ready, queued: this.queue.length, active: this.active?.operation.kind ?? null,
-      phase: this.active ? (this.active.dispatched ? "running" : "retrying") : "idle",
+      phase: this.active ? (this.active.dispatchedAt === undefined ? "retrying" : "running") : "idle",
       closed: this.closed,
     };
   }
@@ -111,9 +112,10 @@ export class DatabaseExecutor {
     const timeoutMs = options.timeoutMs ?? 10_000;
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return Promise.reject(new RangeError("Database timeout must be positive"));
     return new Promise<T>((resolve, reject) => {
+      const queuedAt = performance.now();
       const item: PendingOperation = {
-        requestId: uuidv4(), operation, deadline: Date.now() + timeoutMs,
-        resolve: resolve as (result: unknown) => void, reject, attempts: 0, dispatched: false,
+        requestId: uuidv4(), operation, queuedAt, deadline: queuedAt + timeoutMs,
+        resolve: resolve as (result: unknown) => void, reject, attempts: 0,
         timer: setTimeout(() => this.expire(item), timeoutMs),
         interactiveRead: options.priority === "interactive" && isReorderableRead(operation),
       };
@@ -154,15 +156,18 @@ export class DatabaseExecutor {
   private expire(item: PendingOperation, reason?: unknown): void {
     if (this.active === item) {
       this.active = null;
-      if (!item.dispatched) {
+      if (item.dispatchedAt === undefined) {
         if (this.retryTimer) clearTimeout(this.retryTimer);
         this.retryTimer = null;
-        this.finish(item, null, reason ?? new DatabaseExecutionError("Database remained locked until the operation deadline", "DATABASE_LOCK_TIMEOUT", "rolled-back"));
+        this.finish(item, null, reason ?? this.lockTimeout());
         this.pump();
         return;
       }
       // Killing the child cannot tell us whether COMMIT reached disk. Never
       // replay this operation automatically, even if it was declared a write.
+      const waitingMs = Math.round(item.dispatchedAt - item.queuedAt);
+      const runningMs = Math.round(performance.now() - item.dispatchedAt);
+      console.warn(`[db] operation ${reason === undefined ? "timed out" : "cancelled"} kind=${item.operation.kind} request=${item.requestId} transport=${this.transport} waitingMs=${waitingMs} runningMs=${runningMs} retries=${item.attempts}`);
       this.finish(item, null, new DatabaseExecutionError("Database operation interrupted; its outcome requires reconciliation", "DATABASE_OUTCOME_UNKNOWN", "unknown"));
       void this.retire().then(() => this.pump());
       return;
@@ -171,9 +176,13 @@ export class DatabaseExecutor {
     if (index < 0) return;
     this.queue.splice(index, 1);
     const starting = !this.ready && !!this.process;
-    this.finish(item, null, reason ?? (starting ? this.startupFailure()
+    this.finish(item, null, reason ?? (item.attempts > 0 ? this.lockTimeout() : starting ? this.startupFailure()
       : new DatabaseExecutionError("Database operation expired before execution", "DATABASE_QUEUE_TIMEOUT", "not-started")));
     if (starting && this.queue.length === 0) void this.retire();
+  }
+
+  private lockTimeout(): DatabaseExecutionError {
+    return new DatabaseExecutionError("Database remained locked until the operation deadline", "DATABASE_LOCK_TIMEOUT", "rolled-back");
   }
 
   private startupFailure(): DatabaseExecutionError {
@@ -251,7 +260,8 @@ export class DatabaseExecutor {
     if (this.active) {
       const item = this.active;
       this.active = null;
-      this.finish(item, null, new DatabaseExecutionError("Database subprocess exited during execution", item.dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_UNAVAILABLE", item.dispatched ? "unknown" : "rolled-back"));
+      const dispatched = item.dispatchedAt !== undefined;
+      this.finish(item, null, new DatabaseExecutionError("Database subprocess exited during execution", dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_UNAVAILABLE", dispatched ? "unknown" : "rolled-back"));
     }
     this.failQueued(new DatabaseExecutionError("Database subprocess exited", "DATABASE_UNAVAILABLE", "not-started"));
   }
@@ -261,7 +271,8 @@ export class DatabaseExecutor {
     if (this.active) {
       const item = this.active;
       this.active = null;
-      this.finish(item, null, new DatabaseExecutionError("Database transport closed during execution", item.dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_UNAVAILABLE", item.dispatched ? "unknown" : "rolled-back"));
+      const dispatched = item.dispatchedAt !== undefined;
+      this.finish(item, null, new DatabaseExecutionError("Database transport closed during execution", dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_UNAVAILABLE", dispatched ? "unknown" : "rolled-back"));
     }
     this.failQueued(new DatabaseExecutionError("Database transport closed", "DATABASE_UNAVAILABLE", "not-started"));
     void this.retire().then(() => this.pump());
@@ -291,11 +302,11 @@ export class DatabaseExecutor {
     this.active = null;
     if (message.type === "error") {
       const error = message.error;
-      if (error.outcome === "rolled-back" && error.code?.startsWith("SQLITE_BUSY") && Date.now() < item.deadline) {
+      if (error.outcome === "rolled-back" && error.code?.startsWith("SQLITE_BUSY") && performance.now() < item.deadline) {
         // Retry the whole transaction only after a confirmed rollback. Reads
         // and maintenance are not silently replayed after partial progress.
         this.active = item;
-        item.dispatched = false;
+        item.dispatchedAt = undefined;
         const delay = Math.min(250, 25 * 2 ** Math.min(item.attempts++, 4));
         this.retryTimer = setTimeout(() => {
           this.retryTimer = null;
@@ -324,6 +335,13 @@ export class DatabaseExecutor {
 
   private pump(): void {
     if (this.closed || this.active || this.stopping) return;
+    // A child result or restart can reach the queue before overdue timers.
+    // Expire those requests while we still know no attempt is in flight.
+    const now = performance.now();
+    for (let index = this.queue.length - 1; index >= 0; index--) {
+      const item = this.queue[index];
+      if (item.deadline <= now) this.expire(item);
+    }
     if (this.queue.length === 0) { this.interactiveReadStreak = 0; return; }
     if (!this.process) { this.spawn(); return; }
     if (!this.ready) return;
@@ -341,7 +359,7 @@ export class DatabaseExecutor {
     // After four interactive reads, give the oldest queued operation a turn.
     this.interactiveReadStreak = item.interactiveRead ? this.interactiveReadStreak + 1 : 0;
     this.active = item;
-    item.dispatched = true;
+    item.dispatchedAt = performance.now();
     try {
       this.sendMessage!({ type: "execute", requestId: item.requestId, operation: item.operation });
     } catch {
@@ -391,7 +409,8 @@ export class DatabaseExecutor {
     if (this.active) {
       const item = this.active;
       this.active = null;
-      this.finish(item, null, new DatabaseExecutionError("Database executor closed during execution", item.dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_CLOSED", item.dispatched ? "unknown" : "rolled-back"));
+      const dispatched = item.dispatchedAt !== undefined;
+      this.finish(item, null, new DatabaseExecutionError("Database executor closed during execution", dispatched ? "DATABASE_OUTCOME_UNKNOWN" : "DATABASE_CLOSED", dispatched ? "unknown" : "rolled-back"));
     }
     await this.retire();
   }

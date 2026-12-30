@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -112,6 +112,25 @@ test("still rejects oversized ordinary character updates", async () => {
   });
   expect(response.status).toBe(413);
   expect(await response.json()).toEqual({ error: "Request body too large" });
+});
+
+test("an unavailable database during import preview returns the database error contract", async () => {
+  const { DatabaseExecutionError } = await import("../db/execution");
+  const cardUpdate = await import("../services/character-card-update.service");
+  const matches = spyOn(cardUpdate, "findMatchingCharactersForCard").mockRejectedValue(
+    new DatabaseExecutionError("Database operation expired before execution", "DATABASE_QUEUE_TIMEOUT", "not-started"),
+  );
+  try {
+    const form = new FormData();
+    form.set("file", new File(['{"name":"Preview"}'], "card.json"));
+    const response = await app.request("http://localhost:7860/api/v1/characters/preview-card-import", {
+      method: "POST", headers: { host: "localhost:7860", cookie }, body: form,
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ code: "DATABASE_QUEUE_TIMEOUT", outcome: "not-started" });
+  } finally {
+    matches.mockRestore();
+  }
 });
 
 test("preserves the JPEG preview bytes when importing a polyglot card", async () => {
