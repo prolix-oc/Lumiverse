@@ -198,7 +198,7 @@ test('WorkerHost propagates macro_interceptor_result errors to OwnedMacroResultE
 
     // Verify WorkerHost advertises owned-preset-evaluation-v1 in init capabilities
     const source = await Bun.file(join(import.meta.dir, 'worker-host.ts')).text();
-    expect(source).toContain('"owned-preset-evaluation-v1": 1');
+    expect(source).toContain('"owned-preset-evaluation-v1": 2');
   } finally {
     macroInterceptorChain.unregisterByExtension(extensionId);
   }

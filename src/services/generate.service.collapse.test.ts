@@ -55,7 +55,8 @@ function fixture(collapseMessages: boolean) {
 for (const collapse of [false, true]) test(`interceptors replace identified history before collapse=${collapse}`, async () => {
   const { old, recent, input } = fixture(collapse);
   let calls = 0;
-  interceptorPipeline.register({ extensionId, priority: 90, handler: async (messages) => {
+  interceptorPipeline.register({ extensionId, priority: 90, match: { isDryRun: true }, handler: async (messages, ctx) => {
+    expect(ctx).toMatchObject({ isDryRun: true, dryRun: true });
     calls++;
     const history = (messages as LlmMessage[]).filter(isChatHistoryMessage);
     expect(history.map(getSourceMessageId)).toEqual([old.id, recent.id]);

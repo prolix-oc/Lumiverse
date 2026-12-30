@@ -243,13 +243,17 @@ export interface MacroEnv {
   signal?: AbortSignal;
   /** Snapshot sent only to the extension evaluating the owned preset. */
   ownedPresetWorldInfoEntries?: readonly OwnedPresetWorldInfoEntry[];
+  ownedPresetFrame?: {
+    contents: ReadonlyMap<string, string>;
+    variables: Readonly<Record<string, string>>;
+  };
   extra: Record<string, any>;
 }
 
 type OwnedPresetWorldInfoEntry = Pick<WorldBookEntry,
   "id" | "uid" | "world_book_id" | "comment" | "content" | "position" | "depth" |
   "role" | "priority" | "order_value" | "outlet_name" | "constant" | "extensions"
-> & { book_source: BookSource | null };
+> & { book_source: BookSource | null; sourceOrder?: number; activationOrder?: number; slotName?: string; ownerData?: Readonly<Record<string, string>> };
 
 /** Read-only placement configuration for the preset block currently rendering. */
 export interface PromptBlockMacroContext {
@@ -277,7 +281,14 @@ export interface MacroDiagnostic {
 // EVALUATE RESULT
 // ============================================================================
 
+export interface OwnedPresetHistory {
+  variables?: Record<string, string>;
+  examples: { role: "system" | "user" | "assistant"; content: string; name?: string }[];
+  turns: { role: "system" | "user" | "assistant"; content: string; nameAdded?: boolean }[];
+}
+
 export interface EvaluateResult {
+  history?: OwnedPresetHistory;
   text: string;
   diagnostics: MacroDiagnostic[];
   /** `<scope>:<key>` variable reads, plus reserved `context:presetHistory:<chatId>`

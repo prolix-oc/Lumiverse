@@ -6,7 +6,7 @@ import type { PromptBehavior } from "../types/preset";
  * the same defaults when editing a preset, but generation must not depend on
  * the editor having opened and re-saved an older or partial preset first.
  */
-export const DEFAULT_PROMPT_BEHAVIOR: PromptBehavior = {
+export const DEFAULT_PROMPT_BEHAVIOR = {
   continueNudge: "[Continue your last message without repeating its original content.]",
   emptySendNudge: "[Write the next reply only as {{char}}.]",
   impersonationPrompt:
@@ -15,11 +15,11 @@ export const DEFAULT_PROMPT_BEHAVIOR: PromptBehavior = {
   newChatPrompt: "[Start a new Chat]",
   newGroupChatPrompt: "[Start a new group chat. Group members: {{group}}]",
   sendIfEmpty: "",
-};
+} satisfies PromptBehavior;
 
 const PROMPT_BEHAVIOR_KEYS = Object.keys(
   DEFAULT_PROMPT_BEHAVIOR,
-) as Array<keyof PromptBehavior>;
+) as Array<keyof typeof DEFAULT_PROMPT_BEHAVIOR>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -38,6 +38,12 @@ export function resolvePromptBehavior(value: unknown): PromptBehavior {
       resolved[key] = value[key] as string;
     }
   }
+
+  if (value.ownerHistory === "all" || value.ownerHistory === "macros") {
+    resolved.ownerHistory = value.ownerHistory;
+  }
+  if (resolved.ownerHistory && value.ownerMessageFrame === true) resolved.ownerMessageFrame = true;
+  if (value.includeNewChatPromptInHistory === true) resolved.includeNewChatPromptInHistory = true;
 
   // Older presets that predate the dedicated group separator used the solo
   // separator as their group fallback. Keep that behavior when a partial

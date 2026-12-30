@@ -16,10 +16,15 @@ const pending = new Map<number, {
 function dispose() {
   clearTimeout(idle);
   const previous = worker;
+  const busy = pending.size > 0;
   worker = undefined;
   for (const job of pending.values()) job.finish(null, new HistoryReadError(503, "History reader unavailable"));
   pending.clear();
-  if (previous) void previous.terminate();
+  if (previous) {
+    // Give idle readers a chance to release SQLite locks before the worker exits.
+    if (busy) void previous.terminate();
+    else previous.postMessage(null);
+  }
 }
 onDbReset(dispose);
 

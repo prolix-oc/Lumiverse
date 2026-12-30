@@ -1,4 +1,4 @@
-import type { MacroEnv } from "../macros/types";
+import type { MacroEnv, OwnedPresetHistory } from "../macros/types";
 import type { Preset } from "../types/preset";
 import { isExtensionPresetMetadataNamespace } from "./preset-metadata-context";
 
@@ -36,6 +36,7 @@ export interface MacroInterceptorCtx {
 }
 
 export interface MacroInterceptorRichResult {
+  history?: OwnedPresetHistory;
   text: string;
   touchedVars?: readonly string[];
   volatile?: boolean;
@@ -44,6 +45,7 @@ export interface MacroInterceptorRichResult {
 export type MacroInterceptorResult = string | MacroInterceptorRichResult | void;
 
 export interface MacroInterceptorRunResult {
+  history?: OwnedPresetHistory;
   text: string;
   touchedVars: readonly string[];
   volatile: boolean;
@@ -107,7 +109,10 @@ class MacroInterceptorChain {
     if (!result || typeof result.text !== "string") {
       throw new OwnedMacroResultError(handler.extensionIdentifier!);
     }
-    return { text: result.text, touchedVars: result.touchedVars ?? [], volatile: result.volatile === true, opaque: false };
+    return {
+      text: result.text, touchedVars: result.touchedVars ?? [], volatile: result.volatile === true, opaque: false,
+      ...(ctx.sourceHint === "prompt_source:preset_history" && result.history ? { history: result.history } : {}),
+    };
   }
 
   async run(ctx: MacroInterceptorCtx): Promise<MacroInterceptorRunResult> {

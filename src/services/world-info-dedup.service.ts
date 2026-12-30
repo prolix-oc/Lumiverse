@@ -63,12 +63,19 @@ export function deduplicateWorldInfoEntries(
   sources: SourceMap,
   bookSourceMap?: Map<string, BookSource>,
   compareRetrieval?: RetrievalComparator,
+  namedOutletIds?: ReadonlySet<string>,
 ): DeduplicationResult {
   if (entries.length <= 1) return { entries: [...entries], removed: [] };
 
   // Partition by position — dedup only within same position
   const byPosition = new Map<number, WorldBookEntry[]>();
+  const survivorIds = new Set<string>();
   for (const e of entries) {
+    // The owner can still target one source by name or index after selection.
+    if (e.runtimeScan?.sourceOrder !== undefined || namedOutletIds?.has(e.id)) {
+      survivorIds.add(e.id);
+      continue;
+    }
     const pos = e.position;
     const list = byPosition.get(pos);
     if (list) list.push(e);
@@ -76,7 +83,6 @@ export function deduplicateWorldInfoEntries(
   }
 
   const removed: DedupRemovalRecord[] = [];
-  const survivorIds = new Set<string>();
 
   for (const [, group] of byPosition) {
     if (group.length <= 1) {

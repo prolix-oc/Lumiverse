@@ -35,8 +35,10 @@ test('resolved lore uses native activation, budget, roles and chat context witho
     putSetting(userId, 'worldInfoSettings', { maxTokenBudget: 40 });
     const metadata = structuredClone(getChat(userId, chat.id)!.metadata);
     const purposes: unknown[] = [];
+    const dryRuns: unknown[] = [];
     unregister = worldInfoInterceptorChain.register({ extensionId: 'resolver', userId, priority: 100, handler: async ctx => {
       purposes.push(ctx.purpose);
+      dryRuns.push(ctx.dryRun);
       return { mutated: [{ id: first.id, content: 'Resolved {{char}} {{user}} {{setchatvar::queryWrite::yes}}', selectionContent: 'Resolved', outputOrder: 'insertion' },
         { id: second.id, outputOrder: 'insertion', placement: { type: 'chat_depth', depth: 0, direction: 'from_end', role: 'user' } }] };
     } });
@@ -65,6 +67,8 @@ test('resolved lore uses native activation, budget, roles and chat context witho
     await expect(getResolvedWorldInfoForChat('other-user', chat.id)).rejects.toThrow('Chat not found');
     const assembled = await assemblePrompt({ userId, chatId: chat.id, generationType: 'normal', macroCommit: false, skipPromptRegex: true });
     expect(purposes.at(-1)).toBe('prompt');
+    expect(dryRuns.at(-1)).toBe(true);
+    expect(getChat(userId, chat.id)!.metadata).toEqual(metadata);
     expect(assembled.messages.filter(row => typeof row.content === 'string' && (row.content.startsWith('Resolved') || row.content === 'Second'))
       .map(row => ({ content: (row.content as string).trim(), role: row.role }))).toEqual(expected);
     const response = await new Promise<any>(resolve => {

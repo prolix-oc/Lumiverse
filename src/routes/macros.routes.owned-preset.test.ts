@@ -9,6 +9,10 @@ import * as personasSvc from "../services/personas.service";
 import * as presetsSvc from "../services/presets.service";
 import { macroInterceptorChain, type MacroInterceptorCtx } from "../spindle/macro-interceptor";
 import type { PromptBlock } from "../types/preset";
+import { createChat, createMessage, getChat } from "../services/chats.service";
+import { createEntry, createWorldBook } from "../services/world-books.service";
+import { worldInfoInterceptorChain } from "../spindle/world-info-interceptor";
+import { setCharacterWorldBookIds } from "../utils/character-world-books";
 import { macrosRoutes } from "./macros.routes";
 
 const USER_ID = "macros-route-owned-user";
@@ -77,6 +81,132 @@ describe("macrosRoutes owned preset preview routing", () => {
       .toMatchObject({ text: "selected-model" });
     expect(await resolve("resolve-batch", { templates: { model: "{{model}}" }, connection_id: selected.id }))
       .toMatchObject({ resolved: { model: "selected-model" } });
+  });
+
+  test("only the owner receives stored and unsaved preview variables before lore selection", async () => {
+    const book = createWorldBook(USER_ID, { name: "Preview" });
+    const row = createEntry(USER_ID, book.id, { constant: true, content: "live" })!;
+    const character = charactersSvc.createCharacter(USER_ID, {
+      name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]),
+    });
+    const chat = createChat(USER_ID, { character_id: character.id });
+    const persona = personasSvc.createPersona(USER_ID, { name: "Harper", description: "Visitor" });
+    await connectionsSvc.createConnection(USER_ID, { name: "Default", provider: "openai", model: "default", is_default: true });
+    const selected = await connectionsSvc.createConnection(USER_ID, { name: "Selected", provider: "openai", model: "chosen" });
+    const toggle = makeBlock({ marker: "category", variables: [
+      { id: "v", type: "switch", name: "toggle_show", label: "Show", defaultValue: 0 },
+    ] });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Preview", provider: "openai", prompt_order: [toggle],
+      metadata: { [OWNER_ID]: { prompt_owner: true, defaultVariables: "mood=calm" },
+        other: { enabled: true }, promptVariables: { [toggle.id]: { toggle_show: 1 } } },
+    });
+    const seen: unknown[] = [];
+    const others: unknown[] = [];
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "observe", extensionIdentifier: "other", priority: 90, userId: USER_ID,
+      handler: async ctx => { others.push(ctx.ownedPreset); },
+    }));
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, priority: 100, userId: USER_ID,
+      handler: async ctx => {
+        seen.push(ctx.ownedPreset);
+        if (!ctx.ownedPreset?.promptVariables.toggle_show) return { disabled: [row.id] };
+      },
+    }));
+    cleanups.push(macroInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, handlesOwnedSources: true,
+      userId: USER_ID, priority: 100, handler: async ctx => {
+        const entries = ctx.env.extra.activatedWorldInfoEntries as unknown[];
+        return String((ctx.env.extra.promptVariables as any).toggle_show) + "/" + entries.length;
+      },
+    }));
+    const resolve = async (batch: boolean, off: boolean) => {
+      const response = await app.request("/macros/" + (batch ? "resolve-batch" : "resolve"), {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, persona_id: persona.id,
+          ...(off ? { connection_id: selected.id } : {}),
+          ...(batch ? { templates: { a: "a" } } : { template: "a" }),
+          ...(off ? { prompt_blocks: [toggle], prompt_variables: { [toggle.id]: { toggle_show: 0 } } } : {}),
+        }),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await resolve(false, false)).toMatchObject({ text: "1/1" });
+    expect(await resolve(true, true)).toMatchObject({ resolved: { a: "0/0" } });
+    expect(await resolve(false, false)).toMatchObject({ text: "1/1" });
+    expect(others).toEqual([undefined, undefined, undefined]);
+    expect(seen).toEqual([1, 0, 1].map(toggle_show => ({
+      id: preset.id, metadata: { prompt_owner: true, defaultVariables: "mood=calm" },
+      promptVariables: { toggle_show }, promptVariableDefaults: { toggle_show: 0 },
+      userName: "Harper", personaText: "Visitor", charName: "Guide", model: toggle_show ? "default" : "chosen",
+    })));
+  });
+
+  test("single and batch previews use the current activated lore without persisting a query", async () => {
+    const book = createWorldBook(USER_ID, { name: "Preview" });
+    createEntry(USER_ID, book.id, { key: ["dragon"], content: "live", sticky: 3 });
+    createEntry(USER_ID, book.id, { key: ["absent"], content: "inactive" });
+    const character = charactersSvc.createCharacter(USER_ID, {
+      name: "Guide", extensions: setCharacterWorldBookIds({}, [book.id]),
+    });
+    const chat = createChat(USER_ID, { character_id: character.id });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Preview", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+    const purposes: unknown[] = [];
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "observe", priority: 100, userId: USER_ID,
+      handler: async ctx => { purposes.push(ctx.purpose); },
+    }));
+    cleanups.push(macroInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, handlesOwnedSources: true,
+      userId: USER_ID, priority: 100, handler: async ctx => {
+        const entries = ctx.env.extra.activatedWorldInfoEntries as { content: string }[] | undefined;
+        return entries ? "[" + entries.map(e => e.content).join(",") + "]" : "missing snapshot";
+      },
+    }));
+    const resolve = async (path: string, body: object) => {
+      const response = await app.request("/macros/" + path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, ...body }),
+      });
+      expect(response.status).toBe(200);
+      return response.json();
+    };
+    expect(await resolve("resolve", { template: "first" })).toMatchObject({ text: "[]" });
+    createMessage(chat.id, { is_user: true, name: "User", content: "dragon" }, USER_ID);
+    expect(await resolve("resolve-batch", { templates: { a: "a", b: "b" } }))
+      .toMatchObject({ resolved: { a: "[live]", b: "[live]" } });
+    expect(purposes).toEqual(["query", "query"]);
+    expect(getChat(USER_ID, chat.id)?.metadata.wi_state).toBeUndefined();
+  });
+
+  test("single and batch previews stop before evaluation on an owner lore error", async () => {
+    const character = charactersSvc.createCharacter(USER_ID, { name: "Guide" });
+    const chat = createChat(USER_ID, { character_id: character.id });
+    const preset = presetsSvc.createPreset(USER_ID, {
+      name: "Owned", provider: "openai", metadata: { [OWNER_ID]: { prompt_owner: true } },
+    });
+    cleanups.push(worldInfoInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, priority: 100, userId: USER_ID,
+      handler: async () => { throw new Error("selection failed"); },
+    }));
+    let evaluated = false;
+    cleanups.push(macroInterceptorChain.register({
+      extensionId: "install-preview", extensionIdentifier: OWNER_ID, handlesOwnedSources: true,
+      userId: USER_ID, priority: 100, handler: async ctx => { evaluated = true; return ctx.template; },
+    }));
+    for (const path of ["resolve", "resolve-batch"]) {
+      const response = await app.request("/macros/" + path, {
+        method: "POST", headers: { "content-type": "application/json" },
+        body: JSON.stringify({ chat_id: chat.id, preset_id: preset.id, template: "a", templates: { a: "a" } }),
+      });
+      expect(response.status).toBe(500);
+      expect((await response.json()).error).toContain("selection failed");
+    }
+    expect(evaluated).toBe(false);
   });
 
   test("POST /macros/resolve routes owned presets including empty templates and preserves whitespace", async () => {

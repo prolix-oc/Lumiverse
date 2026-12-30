@@ -583,6 +583,7 @@ type RuntimeWorkerToHost =
       type: "world_info_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | {
       type: "frontend_process_spawn";
@@ -1475,7 +1476,8 @@ export class WorkerHost {
           "desktop-capture-displays-v1": 1,
           "desktop-capture-approval-status-v1": 1,
           [NATIVE_RUNNER_CAPABILITY]: 1,
-          "owned-preset-evaluation-v1": 1,
+          "owned-preset-evaluation-v1": 2,
+          "presets-preserve-block-links-v1": 1,
           ...(this.sharedRpcEnabled ? { [SHARED_RPC_POOL_CAPABILITY]: 1 as const } : {}),
         }),
         extensionInstallationId: this.extensionId,
@@ -2273,6 +2275,7 @@ export class WorkerHost {
         this.handleRegisterMacroInterceptor(msg.priority, (msg as { handlesOwnedSources?: boolean }).handlesOwnedSources);
         break;
       case "macro_interceptor_result":
+      case "world_info_interceptor_result":
         if ("error" in msg && typeof msg.error === "string") {
           this.rejectRequest(msg.requestId, new Error(msg.error));
         } else {
@@ -2281,9 +2284,6 @@ export class WorkerHost {
         break;
       case "register_world_info_interceptor":
         this.handleRegisterWorldInfoInterceptor(msg.priority);
-        break;
-      case "world_info_interceptor_result":
-        this.resolveRequest(msg.requestId, msg.result);
         break;
       case "tool_invocation_result":
         if (msg.error) {
@@ -3255,6 +3255,11 @@ export class WorkerHost {
         ...(readChats ? { messages: env.extra.messages, authorsNote: env.extra.authorsNote, chatCreatedAt: env.extra.chatCreatedAt } : {}),
         ...(readCharacters ? { characterId: env.extra.characterId, characterTags: env.extra.characterTags } : {}),
         ...(readPersonas ? { personaAddonOutlets: env.extra.personaAddonOutlets } : {}),
+        ...(readPresets && readGeneration ? {
+          presetId: env.extra.presetId,
+          promptVariables: env.extra.promptVariables,
+          promptVariableDefaults: env.extra.promptVariableDefaults,
+        } : {}),
         ...(readPresets && Object.hasOwn(env.extra.presetMetadata ?? {}, this.manifest.identifier)
           ? { presetMetadata: { [this.manifest.identifier]: env.extra.presetMetadata[this.manifest.identifier] } } : {}),
         ...(this.hasInstallationPermission("world_books") ? { activatedWorldInfoEntries: env.extra.activatedWorldInfoEntries } : {}),
@@ -5207,17 +5212,21 @@ export class WorkerHost {
     this.worldInfoInterceptorUnregister?.();
     const unregister = worldInfoInterceptorChain.register({
       extensionId: this.extensionId,
+      extensionIdentifier: this.manifest.identifier,
       userId: this.getScopedUserId(),
       priority: priority ?? 100,
       handler: async (ctx: WorldInfoInterceptorCtxDTO) => {
-        if (this.worldInfoInterceptorUnregister !== unregister || !this.hasInstallationPermission("generation")) return;
+        if (this.worldInfoInterceptorUnregister !== unregister || !this.hasInstallationPermission("generation")) {
+          if (ctx.ownsPreset) throw new Error("World-info interceptor unavailable");
+          return;
+        }
         const requestId = uuidv4();
         return new Promise<WorldInfoInterceptorResultDTO | void>((resolve, reject) => {
           const timeout = setTimeout(() => {
             this.pendingRequests.delete(requestId);
-            console.warn(
-              `[Spindle] World-info interceptor from ${this.manifest.identifier} timed out after 10s; skipping`
-            );
+            const message = `World-info interceptor from ${this.manifest.identifier} timed out after 10s`;
+            if (ctx.ownsPreset) return reject(new Error(message));
+            console.warn(`[Spindle] ${message}, skipping`);
             resolve(undefined);
           }, 10_000);
 
@@ -5231,7 +5240,11 @@ export class WorkerHost {
               clearTimeout(timeout);
               reject(err);
             },
-            onRevoke: { permission: "generation", settle: finish },
+            onRevoke: { permission: "generation", settle: () => {
+              clearTimeout(timeout);
+              if (ctx.ownsPreset) reject(new Error("World-info interceptor permission revoked"));
+              else resolve(undefined);
+            } },
           });
           this.postToWorker({ type: "world_info_interceptor_request", requestId, ctx }, ctx.userId);
         });

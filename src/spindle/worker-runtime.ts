@@ -309,7 +309,7 @@ type SharedRpcPermissionScope = {
 
 type MacroInvocationState = {
   commit: boolean;
-  ownedPreset?: boolean;
+  readOnlyContext?: "owned-macro" | "world-info";
 };
 
 
@@ -518,6 +518,7 @@ type RuntimeWorkerToHost =
       type: "world_info_interceptor_result";
       requestId: string;
       result: unknown;
+      error?: string;
     }
   | {
       type: "frontend_process_spawn";
@@ -1230,8 +1231,12 @@ function createBackendProcessHandle(info: BackendProcessInfo): {
 }
 
 function assertMutationAllowed(operation: string): void {
-  if (macroInvocationScope.getStore()?.commit === false) {
-    throw new Error(`${operation} is not allowed during non-committing macro resolution`);
+  const scope = macroInvocationScope.getStore();
+  if (scope?.commit === false) {
+    const context = scope.readOnlyContext === "world-info"
+      ? "read-only World Info evaluation"
+      : "non-committing macro resolution";
+    throw new Error(`${operation} is not allowed during ${context}`);
   }
 }
 
@@ -4179,7 +4184,7 @@ const spindleApi: RuntimeSpindleAPI = {
     ): Promise<{ text: string; diagnostics: Array<{ message: string; offset: number; length: number }> }> {
       const requestId = uuidv4();
       const scope = macroInvocationScope.getStore();
-      const commit = scope?.ownedPreset && !scope.commit
+      const commit = scope?.readOnlyContext
         ? false
         : options?.commit ?? scope?.commit ?? true;
       const result = await request({
@@ -4253,6 +4258,7 @@ const spindleApi: RuntimeSpindleAPI = {
     worldInfoRuntimePlacement: 1,
     worldInfoOutputOrdering: 1,
     worldInfoAdditionalEntries: 1,
+    worldInfoScanOptions: 1,
     runtimeMessageMutations: 1,
   }),
 
@@ -4953,7 +4959,9 @@ async function handleHostMessage(msg: RuntimeHostToWorker & SharedRpcAccountEnve
         try {
           const ctx = msg.ctx;
           const result = ctx.sourceOwner && ctx.assemblyId
-            ? await macroInvocationScope.run({ commit: ctx.commit, ownedPreset: true }, () => handler(ctx))
+            ? await macroInvocationScope.run({
+                commit: ctx.commit, readOnlyContext: ctx.commit ? undefined : "owned-macro",
+              }, () => handler(ctx))
             : await handler(ctx);
           post({
             type: "macro_interceptor_result",
@@ -4985,26 +4993,34 @@ async function handleHostMessage(msg: RuntimeHostToWorker & SharedRpcAccountEnve
     }
 
     case "world_info_interceptor_request": {
-      if (worldInfoInterceptorFn) {
+      const handler = worldInfoInterceptorFn;
+      const ctx = msg.ctx;
+      if (handler) {
         try {
-          const result = await worldInfoInterceptorFn(msg.ctx);
+          const readOnly = ctx.purpose === "query" || ctx.dryRun === true;
+          const result = readOnly
+            ? await macroInvocationScope.run({ commit: false, readOnlyContext: "world-info" }, () => handler(ctx))
+            : await handler(ctx);
           post({
             type: "world_info_interceptor_result",
             requestId: msg.requestId,
             result,
           });
-        } catch (err: any) {
-          post({
-            type: "log",
-            level: "error",
-            message: `World-info interceptor error: ${err.message}`,
-          });
+        } catch (err) {
+          const error = err instanceof Error ? err.message : String(err);
+          post({ type: "log", level: "error", message: `World-info interceptor error: ${error}` });
           post({
             type: "world_info_interceptor_result",
             requestId: msg.requestId,
             result: undefined,
+            ...(ctx.ownsPreset ? { error } : {}),
           });
         }
+      } else {
+        post({
+          type: "world_info_interceptor_result", requestId: msg.requestId, result: undefined,
+          ...(ctx.ownsPreset ? { error: "World-info interceptor unavailable" } : {}),
+        });
       }
       break;
     }
