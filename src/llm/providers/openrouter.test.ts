@@ -262,6 +262,41 @@ describe("OpenRouter Flex routing at dispatch", () => {
   }
 });
 
+describe("OpenRouter price limits at dispatch", () => {
+  test("maps saved max prompt/completion prices onto the provider max_price filter", async () => {
+    let sent: any;
+    fetchSpy = spyOn(globalThis, "fetch").mockImplementation((async (_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return Response.json({ choices: [{ message: { content: "Hello" }, finish_reason: "stop" }] });
+    }) as typeof fetch);
+    const dispatch = async (routing?: Record<string, unknown>, parameters: Record<string, unknown> = {}) => {
+      injectConnectionMetadataFlags({ provider: "openrouter", metadata: { openrouter: { provider_routing: routing } } }, parameters);
+      await provider.generate("placeholder", "", { model: "openai/gpt-5.4", messages: [{ role: "user" as const, content: "Hello" }], parameters });
+      return sent;
+    };
+    expect((await dispatch({ max_prompt_price: 1.25, max_completion_price: 3.5 })).provider).toEqual({ max_price: { prompt: 1.25, completion: 3.5 } });
+    expect((await dispatch({ sort: "price", max_completion_price: 3.5 })).provider).toEqual({ sort: "price", max_price: { completion: 3.5 } });
+    expect((await dispatch({ max_prompt_price: 0 })).provider).toEqual({ max_price: { prompt: 0 } });
+    expect((await dispatch({ sort: "price" })).provider).toEqual({ sort: "price" });
+    expect(await dispatch()).not.toHaveProperty("provider");
+    const customProvider = {
+      zdr: true,
+      data_collection: "deny",
+      max_price: { prompt: "0.25", completion: 1, image: 0.02, request: 0 },
+    };
+    expect((await dispatch({ max_prompt_price: 0.5, max_completion_price: 0 }, { provider: customProvider })).provider).toEqual({
+      ...customProvider,
+      max_price: { ...customProvider.max_price, completion: 0 },
+    });
+    expect(customProvider.max_price.completion).toBe(1);
+    for (const invalid of [-1, Infinity, null, "2"]) {
+      fetchSpy.mockClear();
+      await expect(dispatch({ max_prompt_price: invalid })).rejects.toThrow("Invalid OpenRouter provider.max_price.prompt");
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe("OpenRouter reasoning_details on tool calls", () => {
   const question = { role: "user" as const, content: "Weather in SF?" };
   const reasoningDetails: Record<string, unknown>[] = [

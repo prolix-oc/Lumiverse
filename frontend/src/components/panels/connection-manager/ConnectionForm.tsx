@@ -509,8 +509,11 @@ export default function ConnectionForm({ providers, profile, initialProvider, on
       const hasRouting = openrouterSettings.provider_routing && Object.values(openrouterSettings.provider_routing).some((v) =>
         Array.isArray(v) ? v.length > 0 : v !== undefined && v !== ''
       )
-      const hasPlugins = openrouterSettings.plugins && openrouterSettings.plugins.some((p) => p.enabled)
-      if (hasRouting || hasPlugins) {
+      const hasPlugins = openrouterSettings.plugins?.some((p) => p.enabled || Object.keys(p).length > 2)
+      const hasReasoning = openrouterSettings.replay_encrypted_reasoning === true
+        || openrouterSettings.auto_continue === true
+        || openrouterSettings.continuation_max_tokens !== undefined
+      if (hasRouting || hasPlugins || hasReasoning) {
         metadata.openrouter = openrouterSettings
       } else {
         delete metadata.openrouter

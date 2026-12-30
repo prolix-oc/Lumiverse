@@ -2,6 +2,8 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ExternalLink, RefreshCw, LogIn, Zap, Settings2, ChevronRight } from 'lucide-react'
 import { FormField, Select, Button, TextInput } from '@/components/shared/FormComponents'
+import formStyles from '@/components/shared/FormComponents.module.css'
+import NumericInput from '@/components/shared/NumericInput'
 import { Toggle } from '@/components/shared/Toggle'
 import { buildOpenRouterOAuthCallbackUrl, openrouterApi, type OpenRouterCreditsInfo, type OpenRouterConnectionSettings, type OpenRouterProviderEntry } from '@/api/openrouter'
 import { Spinner } from '@/components/shared/Spinner'
@@ -330,6 +332,24 @@ export default function OpenRouterSettings({ connectionId, model = '', connectio
               selected={routing.quantizations || []}
               onChange={(v) => updateRouting({ quantizations: v.length ? v : undefined })}
               placeholder={t('openRouterSettings.quantizationsPlaceholder')}
+            />
+          </FormField>
+          <FormField label={t('openRouterSettings.maxPromptPrice')} hint={t('openRouterSettings.maxPromptPriceHint')}>
+            <NumericInput
+              className={formStyles.input}
+              inputMode="decimal" min={0} step="any" allowEmpty validateOnChange
+              aria-label={t('openRouterSettings.maxPromptPrice')}
+              value={routing.max_prompt_price}
+              onChange={(value) => updateRouting({ max_prompt_price: value ?? undefined })}
+            />
+          </FormField>
+          <FormField label={t('openRouterSettings.maxCompletionPrice')} hint={t('openRouterSettings.maxCompletionPriceHint')}>
+            <NumericInput
+              className={formStyles.input}
+              inputMode="decimal" min={0} step="any" allowEmpty validateOnChange
+              aria-label={t('openRouterSettings.maxCompletionPrice')}
+              value={routing.max_completion_price}
+              onChange={(value) => updateRouting({ max_completion_price: value ?? undefined })}
             />
           </FormField>
         </div>

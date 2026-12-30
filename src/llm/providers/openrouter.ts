@@ -41,6 +41,8 @@ export interface OpenRouterProviderRouting {
   only?: string[];
   quantizations?: string[];
   sort?: string;
+  max_prompt_price?: number;
+  max_completion_price?: number;
 }
 
 /** OpenRouter plugin configuration. */
@@ -266,6 +268,27 @@ export class OpenRouterProvider extends OpenAICompatibleProvider {
       if (routing.quantizations?.length) providerObj.quantizations = routing.quantizations;
       if (routing.sort) providerObj.sort = routing.sort;
       if (Object.keys(providerObj).length > 0) body.provider = providerObj;
+      if (routing.max_prompt_price !== undefined || routing.max_completion_price !== undefined) {
+        // Adding a cap must preserve routing constraints from the custom body.
+        const customRouting = request.parameters?.provider;
+        const customProvider = customRouting && typeof customRouting === "object" && !Array.isArray(customRouting) ? customRouting : {};
+        const maxPrice = { ...customProvider.max_price };
+        for (const [key, value] of [
+          ["prompt", routing.max_prompt_price],
+          ["completion", routing.max_completion_price],
+        ] as const) {
+          if (value === undefined) continue;
+          if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+            throw new Error(`Invalid OpenRouter provider.max_price.${key}`);
+          }
+          const customCap = maxPrice[key];
+          const customRate = typeof customCap === "string" && customCap.trim() ? Number(customCap) : customCap;
+          if (typeof customRate !== "number" || !Number.isFinite(customRate) || customRate < 0 || customRate > value) {
+            maxPrice[key] = value;
+          }
+        }
+        body.provider = { ...customProvider, ...providerObj, max_price: maxPrice };
+      }
     }
 
     // Plugins

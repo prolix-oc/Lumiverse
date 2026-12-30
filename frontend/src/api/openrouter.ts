@@ -51,6 +51,8 @@ export interface OpenRouterProviderRouting {
   only?: string[]
   quantizations?: string[]
   sort?: string
+  max_prompt_price?: number
+  max_completion_price?: number
 }
 
 export interface OpenRouterPlugin {
