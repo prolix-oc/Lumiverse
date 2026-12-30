@@ -267,26 +267,45 @@ test('maximum price limits are restored and saved with the connection', async ()
   await settle()
   const prompt = host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxPromptPrice}"]`)!
   const completion = host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxCompletionPrice}"]`)!
-  expect(prompt.value).toBe('0.50')
+  expect(prompt.value).toBe('0.5')
   expect(completion.value).toBe('2.255')
-  await setInput(prompt, '0', true)
+  await act(async () => prompt.focus())
+  await setInput(prompt, '0')
   await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === panels.connectionForm.save)!.click())
   expect(saves[0]?.metadata?.openrouter).toEqual({
     provider_routing: { max_prompt_price: 0, max_completion_price: 2.255 },
   })
 })
 
-test('clearing both maximum prices drops empty OpenRouter metadata on save', async () => {
+test('maximum prices keep small decimals and ignore negative edits', async () => {
+  await render({ provider_routing: { max_prompt_price: 0.0000001 } })
+  await expand()
+  await settle()
+  const prompt = host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxPromptPrice}"]`)!
+  expect(Number(prompt.value)).toBe(0.0000001)
+  await setInput(prompt, '-1', true)
+  expect(Number(prompt.value)).toBe(0.0000001)
+  expect(latest.provider_routing?.max_prompt_price).toBe(0.0000001)
+})
+
+test.each([
+  ['drops empty OpenRouter metadata', {}],
+  ['keeps configured continuation', { auto_continue: true, continuation_max_tokens: 65536 }],
+  ['keeps disabled plugin options', { plugins: [{ id: 'web', enabled: false, max_results: 2 }] }],
+] as const)('clearing both maximum prices %s on save', async (_name, otherSettings) => {
   const profile: ConnectionProfile = {
     ...oauthProfile, id: 'saved', name: 'Price limited', model: 'openai/gpt-5.4',
-    metadata: { openrouter: { provider_routing: { max_prompt_price: 0.5, max_completion_price: 2.25 } } },
+    metadata: { openrouter: { ...otherSettings, provider_routing: { max_prompt_price: 0.5, max_completion_price: 2.25 } } },
   }
   const saves: CreateConnectionProfileInput[] = []
   await mount(<Form providers={[]} profile={profile} onSave={(value) => saves.push(value)} onCancel={() => {}} />)
   await expand()
   await settle()
   await setInput(host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxPromptPrice}"]`)!, '', true)
-  await setInput(host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxCompletionPrice}"]`)!, '', true)
+  await setInput(host.querySelector<HTMLInputElement>(`input[aria-label="${panels.openRouterSettings.maxCompletionPrice}"]`)!, '')
   await act(async () => [...host.querySelectorAll('button')].find((button) => button.textContent === panels.connectionForm.save)!.click())
-  expect(saves[0]?.metadata?.openrouter).toBeUndefined()
+  const saved = saves[0]?.metadata?.openrouter
+  expect(saved && JSON.parse(JSON.stringify(saved))).toEqual(Object.keys(otherSettings).length
+    ? { ...otherSettings, provider_routing: {} }
+    : undefined)
 })

@@ -9,6 +9,8 @@ export interface NumericInputProps extends Omit<InputHTMLAttributes<HTMLInputEle
   integer?: boolean
   /** Keep edits local until blur or Enter; Escape restores the latest value. */
   commitOnBlur?: boolean
+  /** Report valid edits immediately, including clearing an optional input. */
+  validateOnChange?: boolean
 }
 
 function formatValue(value: NumericValue): string {
@@ -27,6 +29,7 @@ export default function NumericInput({
   allowEmpty = false,
   integer = false,
   commitOnBlur = false,
+  validateOnChange = false,
   onBlur,
   onFocus,
   onKeyDown,
@@ -42,6 +45,13 @@ export default function NumericInput({
     }
   }, [value])
 
+  const getValidValue = (input: HTMLInputElement) => {
+    if (!input.validity.valid) return undefined
+    if (input.value === '' && allowEmpty) return null
+    const next = input.valueAsNumber
+    return (integer ? Number.isSafeInteger(next) : Number.isFinite(next)) ? next : undefined
+  }
+
   const handleFocus: FocusEventHandler<HTMLInputElement> = (event) => {
     isEditingRef.current = true
     focusValueRef.current = event.currentTarget.value
@@ -49,9 +59,15 @@ export default function NumericInput({
   }
 
   const handleChange: ChangeEventHandler<HTMLInputElement> = (event) => {
-    const raw = event.target.value
+    const input = event.currentTarget
+    const raw = input.value
     setDraft(raw)
     if (commitOnBlur) return
+    if (validateOnChange) {
+      const next = getValidValue(input)
+      if (next !== undefined && next !== (value ?? null)) onChange(next)
+      return
+    }
     if (raw === '') return
     const parsed = parseValue(raw, integer)
     if (parsed !== null) {
@@ -63,13 +79,17 @@ export default function NumericInput({
     isEditingRef.current = false
     if (commitOnBlur) {
       const input = event.currentTarget
-      const next = input.value === '' && allowEmpty ? null : input.valueAsNumber
-      const valid = input.validity.valid && (next === null || (integer ? Number.isSafeInteger(next) : Number.isFinite(next)))
-      const changed = input.value !== focusValueRef.current && next !== value
-      const formatted = valid && changed ? formatValue(next) : formatValue(value)
+      const next = getValidValue(input)
+      const changed = next !== undefined && input.value !== focusValueRef.current && next !== value
+      const formatted = formatValue(changed ? next : value)
       input.value = formatted
       setDraft(formatted)
-      if (valid && changed) onChange(next)
+      if (changed) onChange(next)
+      onBlur?.(event)
+      return
+    }
+    if (validateOnChange) {
+      setDraft(formatValue(value))
       onBlur?.(event)
       return
     }
