@@ -6,7 +6,7 @@ import { useStore } from '@/store'
 import { charactersApi } from '@/api/characters'
 import { chatsApi } from '@/api/chats'
 import GreetingPickerModal from '@/components/modals/GreetingPickerModal'
-import type { Message, Character } from '@/types/api'
+import type { Message } from '@/types/api'
 import styles from './GreetingNav.module.css'
 import clsx from 'clsx'
 import { applyChatAppearance } from '@/lib/chatAppearance'
@@ -26,28 +26,33 @@ export default function GreetingNav({ message, chatId, variant = 'minimal' }: Gr
   const isGroupChat = useStore((s) => s.isGroupChat)
   const groupCharacterIds = useStore((s) => s.groupCharacterIds)
   const totalChatLength = useStore((s) => s.totalChatLength)
-  const characters = useStore((s) => s.characters)
+  const updateCharacter = useStore((s) => s.updateCharacter)
   const updateMessage = useStore((s) => s.updateMessage)
   const setHighlightedMessageId = useStore((s) => s.setHighlightedMessageId)
-  const [character, setCharacter] = useState<Character | null>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
 
   const greetingCharId = isGroupChat
     ? (typeof message.extra?.greeting_character_id === 'string' ? message.extra.greeting_character_id : activeCharacterId)
     : activeCharacterId
 
+  // Read while rendering, not copied into state by an effect. The message list
+  // is virtual and remounts this row while the reader scrolls up; a button that
+  // arrives after the first paint makes the row grow above the view, and the
+  // text being read jumps down by its height.
+  const character = useStore((s) => greetingCharId
+    ? s.characters.find((c) => c.id === greetingCharId)
+    : undefined)
+
+  // Into the store, like the other loaders of a missing character, so that the
+  // next mount of this row has it at once.
   useEffect(() => {
-    if (!greetingCharId) return
-    const cached = characters.find((c) => c.id === greetingCharId)
-    if (cached) {
-      setCharacter(cached)
-      return
-    }
-    charactersApi
-      .get(greetingCharId)
-      .then(setCharacter)
-      .catch(() => setCharacter(null))
-  }, [greetingCharId, characters])
+    if (!greetingCharId || character) return
+    let cancelled = false
+    charactersApi.get(greetingCharId).then((loaded) => {
+      if (!cancelled) updateCharacter(loaded.id, loaded)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [greetingCharId, character, updateCharacter])
 
   const greetingCount = character
     ? 1 + (character.alternate_greetings?.length || 0)
