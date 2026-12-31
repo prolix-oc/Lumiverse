@@ -177,7 +177,7 @@ The segments tagged _Skip_ are dropped before the request hits the provider, whi
 
 ### Custom spoken tags
 
-Under **Settings → Voice & Speech → Text-to-Speech**, add the tag names your presets wrap dialogue or narration in. For example, add `copper` to include the dialogue inside `<copper:whisper>"Keep quiet."</copper>`. The base name covers every modifier and accepts either closing form, such as `</copper>` or `</copper:whisper>`. Paste several names separated by spaces, commas, semicolons, or line breaks.
+Under **Settings → Voice & Speech → Text-to-Speech**, add the tag names your presets wrap dialogue or narration in. For example, add `copper` to include the dialogue inside `<copper:whisper>"Keep quiet."</copper>`. The base name covers every modifier and accepts either closing form, such as `</copper>` or `</copper:whisper>`. It also covers the double-bracket form, so `[[copper:whisper]]"Keep quiet."[[/copper:whisper]]` reads the same way. Paste several names separated by spaces, commas, semicolons, or line breaks.
 
 Tag wrappers are removed before the usual Speech Detection rules are applied. Unlisted custom blocks, including blocks with modifiers, are skipped as metadata. Nested metadata is still skipped unless its own tag is listed. **Copy all** saves the list to the clipboard so you can paste it back later.
 

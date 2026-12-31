@@ -330,7 +330,7 @@
     "undecorated": "Undecorated text",
     "undecoratedHint": "Plain text without formatting",
     "spokenTags": "Custom spoken tags",
-    "spokenTagsHint": "Contents of HTML formatting tags such as <p>, <span> and <em> are always read aloud. Other tags are treated as metadata and skipped. Add tag names here to read their contents aloud too. Separate several with spaces or commas. A tag also covers its modifiers, so copper covers <copper:whisper>.",
+    "spokenTagsHint": "Contents of HTML formatting tags such as <p>, <span> and <em> are always read aloud. Other tags are treated as metadata and skipped. Add tag names here to read their contents aloud too. Separate several with spaces or commas. A tag also covers its modifiers, so copper covers <copper:whisper>, and it works in double brackets too, as in [[copper]].",
     "spokenTagsPlaceholder": "e.g. speech, copper, amber",
     "spokenTagsAdd": "Add",
     "spokenTagsInputAria": "Tag name to read aloud",

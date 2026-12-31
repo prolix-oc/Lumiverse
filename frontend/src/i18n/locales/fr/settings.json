@@ -330,7 +330,7 @@
     "undecorated": "Texte non décoré",
     "undecoratedHint": "Texte brut sans mise en forme",
     "spokenTags": "Balises lues personnalisées",
-    "spokenTagsHint": "Le contenu des balises de mise en forme HTML comme <p>, <span> et <em> est toujours lu à voix haute. Les autres balises sont considérées comme des métadonnées et ignorées. Ajoutez ici des noms de balises dont le contenu doit aussi être lu. Séparez-en plusieurs par des espaces ou des virgules. Une balise couvre aussi ses modificateurs : copper couvre <copper:whisper>.",
+    "spokenTagsHint": "Le contenu des balises de mise en forme HTML comme <p>, <span> et <em> est toujours lu à voix haute. Les autres balises sont considérées comme des métadonnées et ignorées. Ajoutez ici des noms de balises dont le contenu doit aussi être lu. Séparez-en plusieurs par des espaces ou des virgules. Une balise couvre aussi ses modificateurs : copper couvre <copper:whisper>. Elle fonctionne aussi entre doubles crochets, comme [[copper]].",
     "spokenTagsPlaceholder": "ex. speech, copper, amber",
     "spokenTagsAdd": "Ajouter",
     "spokenTagsInputAria": "Nom de balise à lire",

@@ -330,7 +330,7 @@
     "undecorated": "无标记文本",
     "undecoratedHint": "无格式包裹的纯文本",
     "spokenTags": "自定义朗读标签",
-    "spokenTagsHint": "<p>、<span>、<em> 等 HTML 格式标签的内容总会被朗读。其他标签被视为元数据并跳过。在此添加标签名称，以同时朗读其内容。多个名称用空格或逗号分隔。标签也涵盖其修饰形式，例如 copper 涵盖 <copper:whisper>。",
+    "spokenTagsHint": "<p>、<span>、<em> 等 HTML 格式标签的内容总会被朗读。其他标签被视为元数据并跳过。在此添加标签名称，以同时朗读其内容。多个名称用空格或逗号分隔。标签也涵盖其修饰形式，例如 copper 涵盖 <copper:whisper>。双方括号形式（如 [[copper]]）同样适用。",
     "spokenTagsPlaceholder": "例如 speech, copper, amber",
     "spokenTagsAdd": "添加",
     "spokenTagsInputAria": "要朗读的标签名称",

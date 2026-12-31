@@ -162,6 +162,14 @@ describe('message TTS button with default connection', () => {
       .toEqual([{ text: 'Hello there.', voice: { connectionId: 'default', voice: '' } }])
   })
 
+  test('bracket dialogue tags on the spoken list play as plain dialogue', () => {
+    useStore.setState({ voiceSettings: { ...settings, ttsProseTags: ['jade', 'periwinkle'] } })
+    expect(planMessagePlayback({
+      messageName: 'Alice', messageIsUser: false,
+      messageContent: '[[periwinkle:whisper]]"Stay close."[[/periwinkle:whisper]] [[jade]]"Why?"[[/jade]]',
+    })).toEqual([{ text: 'Stay close. Why?', voice: { connectionId: 'default', voice: '' } }])
+  })
+
   test('ignored tags are never read and settings saved before the field existed still work', () => {
     const messageContent = '"Hello there." [[internal_states]][[loc]]Home[[/loc]][[/internal_states]]'
     useStore.setState({ voiceSettings: { ...settings, ttsIgnoredTags: undefined } })

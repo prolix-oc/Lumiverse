@@ -330,7 +330,7 @@
     "undecorated": "Testo senza formattazione",
     "undecoratedHint": "Testo normale senza formattazione",
     "spokenTags": "Tag letti personalizzati",
-    "spokenTagsHint": "Il contenuto dei tag di formattazione HTML come <p>, <span> ed <em> viene sempre letto ad alta voce. Gli altri tag sono trattati come metadati e saltati. Aggiungi qui i nomi dei tag di cui leggere anche il contenuto. Separane più di uno con spazi o virgole. Un tag copre anche i suoi modificatori: copper copre <copper:whisper>.",
+    "spokenTagsHint": "Il contenuto dei tag di formattazione HTML come <p>, <span> ed <em> viene sempre letto ad alta voce. Gli altri tag sono trattati come metadati e saltati. Aggiungi qui i nomi dei tag di cui leggere anche il contenuto. Separane più di uno con spazi o virgole. Un tag copre anche i suoi modificatori: copper copre <copper:whisper>. Funziona anche tra doppie parentesi quadre, come [[copper]].",
     "spokenTagsPlaceholder": "es. speech, copper, amber",
     "spokenTagsAdd": "Aggiungi",
     "spokenTagsInputAria": "Nome del tag da leggere",

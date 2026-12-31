@@ -330,7 +330,7 @@
     "undecorated": "装飾されていないテキスト",
     "undecoratedHint": "書式設定されていないプレーン テキスト",
     "spokenTags": "読み上げるカスタムタグ",
-    "spokenTagsHint": "<p>、<span>、<em> などの HTML 書式タグの内容は常に読み上げられます。その他のタグはメタデータとして扱われ、スキップされます。内容も読み上げたいタグ名をここに追加してください。複数ある場合はスペースまたはカンマで区切ります。タグは修飾子付きの形も含むため、copper で <copper:whisper> も対象になります。",
+    "spokenTagsHint": "<p>、<span>、<em> などの HTML 書式タグの内容は常に読み上げられます。その他のタグはメタデータとして扱われ、スキップされます。内容も読み上げたいタグ名をここに追加してください。複数ある場合はスペースまたはカンマで区切ります。タグは修飾子付きの形も含むため、copper で <copper:whisper> も対象になります。[[copper]] のような二重角括弧の形にも対応しています。",
     "spokenTagsPlaceholder": "例: speech, copper, amber",
     "spokenTagsAdd": "追加",
     "spokenTagsInputAria": "読み上げるタグ名",

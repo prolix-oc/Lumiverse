@@ -126,6 +126,45 @@ describe('custom spoken tags', () => {
     ])
   })
 
+  test('a listed name also unwraps its [[name]] form and keeps the contents', () => {
+    const palette = { proseTags: ['jade', 'periwinkle'] }
+    const text = 'He leaned in. [[periwinkle:whisper]]"Stay close."[[/periwinkle:whisper]] She froze. [[jade]]"Why?"[[/jade]]'
+    expect(sanitizeForTts(text, palette)).toBe('He leaned in. "Stay close." She froze. "Why?"')
+    expect(parseSegments(sanitizeForTts(text, palette), rules)).toEqual([
+      { text: 'He leaned in.', type: 'undecorated', action: 'narration' },
+      { text: 'Stay close.', type: 'quoted', action: 'speech' },
+      { text: 'She froze.', type: 'undecorated', action: 'narration' },
+      { text: 'Why?', type: 'quoted', action: 'speech' },
+    ])
+  })
+
+  test.each([
+    ['closer with the base name only', '[[jade:bite]]"Hi."[[/jade]]'],
+    ['any case and inner spaces', '[[ JADE ]]"Hi."[[ / Jade ]]'],
+    ['no closer, as in a cut-off reply', '[[jade]]"Hi."'],
+    ['both forms nested', '<jade>[[jade:bite]]"Hi."[[/jade:bite]]</jade>'],
+  ])('bracket markers unwrap with %s', (_label, text) => {
+    expect(sanitizeForTts(text, { proseTags: ['jade'] })).toBe('"Hi."')
+  })
+
+  test('other bracket text is untouched, including [name] directions and longer names', () => {
+    const text = '[jade] [[jade-green]] [[jade tree]] [[note]] kept'
+    expect(sanitizeForTts(text, { proseTags: ['jade'] })).toBe(text)
+    expect(sanitizeForTts('[[jade]] kept')).toBe('[[jade]] kept')
+  })
+
+  test('metadata inside a bracket tag is still removed, and an ignored name still wins', () => {
+    expect(sanitizeForTts('[[jade]]Before <tracker>Hidden</tracker> after.[[/jade]]', { proseTags: ['jade'] })).toBe('Before after.')
+    expect(sanitizeForTts('A [[jade]]"Hi."[[/jade]] B', { proseTags: ['jade'], ignoredTags: ['jade'] })).toBe('A B')
+    expect(sanitizeForTts('A [[state]][[jade]]"Hi."[[/jade]][[/state]] B', { proseTags: ['jade'], ignoredTags: ['state'] })).toBe('A B')
+  })
+
+  test('Fish models do not receive an unwrapped bracket tag as a direction', () => {
+    const fish = { proseTags: ['jade'], fishModel: 's2-pro' }
+    expect(parseSegments(sanitizeForTts('[[jade]][quiet] "Hi."[[/jade]]', fish), rules, fish))
+      .toEqual([{ text: '[quiet] Hi.', type: 'quoted', action: 'speech' }])
+  })
+
   test('modified tags whose base is not listed are metadata, not read as raw markup', () => {
     expect(sanitizeForTts('A <amber:bite>"Enough."</amber> B')).toBe('A B')
     expect(sanitizeForTts('A <span:x>"hi"</span> B')).toBe('A "hi" B')
@@ -156,8 +195,11 @@ describe('custom spoken tags', () => {
     expect(normalizeTtsTagName('<inner-voice>')).toBe('inner-voice')
     expect(normalizeTtsTagName('</ooc_note >')).toBe('ooc_note')
     expect(normalizeTtsTagName('<copper:whisper>')).toBe('copper')
+    expect(normalizeTtsTagName('[[Jade]]')).toBe('jade')
+    expect(normalizeTtsTagName('[[/periwinkle:whisper]]')).toBe('periwinkle')
     for (const invalid of ['', '  ', '<>', '1st', '-dash', 'two words', 'a"b', '<a href>', 'https://example.test',
-      '<speech', 'speech>', 'speech:', '<speech:bad/modifier>', '</speech/>']) {
+      '<speech', 'speech>', 'speech:', '<speech:bad/modifier>', '</speech/>',
+      '[[speech', '[speech]', '[[speech]', '[[two words]]', '[[]]']) {
       expect(normalizeTtsTagName(invalid)).toBeNull()
     }
   })
