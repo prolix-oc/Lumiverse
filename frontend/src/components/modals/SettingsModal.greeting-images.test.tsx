@@ -1,7 +1,6 @@
 import { afterAll, afterEach, expect, mock, test } from 'bun:test'
 import { JSDOM } from 'jsdom'
 import { act } from 'react'
-import { createRoot } from 'react-dom/client'
 import i18n from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import settings from '@/i18n/locales/en/settings.json'
@@ -24,6 +23,8 @@ Object.assign(globalThis, {
   cancelAnimationFrame: (id: ReturnType<typeof setTimeout>) => clearTimeout(id),
   IS_REACT_ACT_ENVIRONMENT: true,
 })
+// React detects input-event support when the DOM renderer loads.
+const { createRoot } = await import('react-dom/client')
 
 await i18n.use(initReactI18next).init({
   lng: 'en',
@@ -51,7 +52,10 @@ const setSetting = useStore.getState().setSetting
 const settingChanges = mock(setSetting)
 const root = createRoot(document.getElementById('root')!)
 
-afterEach(() => resetSettingsPersistence())
+afterEach(() => {
+  resetSettingsPersistence()
+  settingChanges.mockClear()
+})
 afterAll(async () => {
   await act(async () => root.unmount())
   useStore.setState({ setSetting })
@@ -104,6 +108,43 @@ test('Chat settings opt in to greeting art and retain the selected placement whe
   await act(async () => checkbox!.click())
   expect(placementButton('Bottom of message').getAttribute('aria-pressed')).toBe('true')
   expect(useStore.getState().greetingImagePosition).toBe('bottom')
+})
+
+test('Messages Per Page keeps the custom slider mounted at preset values', async () => {
+  await act(async () => root.render(null))
+  useStore.setState({ settingsActiveView: 'chat', messagesPerPage: 75, setSetting: settingChanges })
+  await act(async () => root.render(<SettingsModal onClose={() => {}} />))
+
+  const slider = () => document.querySelector<HTMLInputElement>('#messages-per-page-custom')
+  const pageSizeButton = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('[aria-labelledby="messages-per-page-label"] button')]
+    .find(button => button.textContent === label)!
+  const input = slider()!
+  expect(input.value).toBe('75')
+
+  const setRangeValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+  for (const value of [50, 25, 10, 100, 200, 500, 200]) {
+    await act(async () => {
+      setRangeValue.call(input, String(value))
+      input.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    expect(settingChanges.mock.calls.at(-1)).toEqual(['messagesPerPage', value])
+    expect(useStore.getState().messagesPerPage).toBe(value)
+    expect(slider()).toBe(input)
+  }
+
+  const custom = pageSizeButton(settings.display.modalWidth.custom)
+  const preset = pageSizeButton('200')
+  expect(custom.getAttribute('aria-pressed')).toBe('true')
+  expect(preset.getAttribute('aria-pressed')).toBe('false')
+  await act(async () => preset.click())
+  expect(slider()).toBeNull()
+  expect(preset.getAttribute('aria-pressed')).toBe('true')
+
+  const writes = settingChanges.mock.calls.length
+  await act(async () => custom.click())
+  expect(custom.getAttribute('aria-pressed')).toBe('true')
+  expect(slider()?.value).toBe('200')
+  expect(settingChanges.mock.calls).toHaveLength(writes)
 })
 
 test('Quick Replies retains the open editor across category changes and resets when settings close', async () => {

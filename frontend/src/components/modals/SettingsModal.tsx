@@ -981,6 +981,8 @@ function CompletionSoundUploader({ disabled, current, onChange, onError, onSucce
   )
 }
 
+const MESSAGE_PAGE_SIZE_PRESETS = [25, 50, 100, 200]
+
 function ChatSettings() {
   const { t } = useTranslation('settings')
   const { t: tc } = useTranslation('common')
@@ -1002,11 +1004,13 @@ function ChatSettings() {
   const chatWidthMode = useStore((s) => s.chatWidthMode)
   const chatContentMaxWidth = useStore((s) => s.chatContentMaxWidth)
   const centerChatWithSidebar = useStore((s) => s.centerChatWithSidebar)
-  const messagesPerPage = useStore((s) => s.messagesPerPage)
+  const messagesPerPage = useStore((s) => s.messagesPerPage) ?? 50
   const regenFeedback = useStore((s) => s.regenFeedback)
   const suppressContextDropWarnings = useStore((s) => s.suppressContextDropWarnings)
   const setSetting = useStore((s) => s.setSetting)
   const setInputBarEnterToSend = useStore((s) => s.setInputBarEnterToSend)
+  const [editingCustomPageSize, setEditingCustomPageSize] = useState(false)
+  const showCustomPageSize = editingCustomPageSize || !MESSAGE_PAGE_SIZE_PRESETS.includes(messagesPerPage)
 
   return (
     <div className={styles.settingsSection}>
@@ -1247,42 +1251,54 @@ function ChatSettings() {
       </p>
 
       <div className={styles.field}>
-        <label className={styles.fieldLabel}>{t('chat.messagesPerPage')}</label>
-        <div className={styles.segmented}>
-          {[25, 50, 100, 200].map((value) => (
-            <button
-              key={value}
-              type="button"
-              className={clsx(styles.segmentedBtn, !![25, 50, 100, 200].includes(messagesPerPage ?? 50) && (messagesPerPage ?? 50) === value && styles.segmentedBtnActive)}
-              onClick={() => setSetting('messagesPerPage', value)}
-            >
-              {value}
-            </button>
-          ))}
+        <span id="messages-per-page-label" className={styles.fieldLabel}>{t('chat.messagesPerPage')}</span>
+        <div className={styles.segmented} role="group" aria-labelledby="messages-per-page-label">
+          {MESSAGE_PAGE_SIZE_PRESETS.map((value) => {
+            const selected = !showCustomPageSize && messagesPerPage === value
+            return (
+              <button
+                key={value}
+                type="button"
+                className={clsx(styles.segmentedBtn, selected && styles.segmentedBtnActive)}
+                aria-pressed={selected}
+                onClick={() => {
+                  setEditingCustomPageSize(false)
+                  setSetting('messagesPerPage', value)
+                }}
+              >
+                {value}
+              </button>
+            )
+          })}
           <button
             type="button"
-            className={clsx(styles.segmentedBtn, ![25, 50, 100, 200].includes(messagesPerPage ?? 50) && styles.segmentedBtnActive)}
-            onClick={() => { if ([25, 50, 100, 200].includes(messagesPerPage ?? 50)) setSetting('messagesPerPage', 75) }}
+            className={clsx(styles.segmentedBtn, showCustomPageSize && styles.segmentedBtnActive)}
+            aria-pressed={showCustomPageSize}
+            onClick={() => setEditingCustomPageSize(true)}
           >
             {t('display.modalWidth.custom')}
           </button>
         </div>
       </div>
 
-      {![25, 50, 100, 200].includes(messagesPerPage ?? 50) && (
+      {showCustomPageSize && (
         <div className={styles.field}>
-          <label className={styles.fieldLabel}>{t('chat.customValue')}</label>
+          <label htmlFor="messages-per-page-custom" className={styles.fieldLabel}>{t('chat.customValue')}</label>
           <div className={styles.rangeRow}>
             <input
+              id="messages-per-page-custom"
               type="range"
               className={styles.rangeSlider}
               min={10}
               max={500}
               step={5}
-              value={messagesPerPage ?? 50}
-              onChange={(e) => setSetting('messagesPerPage', parseInt(e.target.value, 10))}
+              value={messagesPerPage}
+              onChange={(e) => {
+                setEditingCustomPageSize(true)
+                setSetting('messagesPerPage', e.currentTarget.valueAsNumber)
+              }}
             />
-            <span className={styles.rangeValue}>{messagesPerPage ?? 50}</span>
+            <span className={styles.rangeValue}>{messagesPerPage}</span>
           </div>
         </div>
       )}
