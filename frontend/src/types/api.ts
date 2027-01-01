@@ -245,6 +245,7 @@ export interface MessageExtra {
     script_id: string;
     action_id: string;
     used_at: number;
+    source_instance_id?: string;
   }>;
   [key: string]: any;
 }

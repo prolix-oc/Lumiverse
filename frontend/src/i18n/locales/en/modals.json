@@ -831,6 +831,8 @@
     "actionSend": "Send now",
     "actionAppend": "Append next",
     "actionEffects": "Effects only",
+    "actionClaimGroup": "Claim group (optional)",
+    "actionClaimGroupHint": "Buttons with the same group share one use per match. Leave blank to claim the entire match.",
     "actionMultiSelect": "Multi-select option",
     "actionMultiSelectHint": "Stage this option independently; click again to remove it before the next Send signal.",
     "actionCost": "Selection cost",

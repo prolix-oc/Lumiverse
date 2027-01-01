@@ -831,6 +831,8 @@
     "actionSend": "立即傳送",
     "actionAppend": "附加至下一則",
     "actionEffects": "僅效果",
+    "actionClaimGroup": "選擇群組（選填）",
+    "actionClaimGroupHint": "同一群組的按鈕在每次比對中共用一次使用機會。留空則消耗整個比對。",
     "actionMultiSelect": "多選選項",
     "actionMultiSelectHint": "獨立暫存此選項；再次點擊可在下次「傳送」訊號前移除。",
     "actionCost": "選擇成本",

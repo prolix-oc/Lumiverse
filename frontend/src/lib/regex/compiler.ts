@@ -3,11 +3,13 @@ import type { DisplayMacroContext } from '@/lib/resolveDisplayMacros'
 import { isDisplayChatOwned, getDisplayResolverForChat } from '@/lib/spindle/display-resolver-registry'
 import type { SpindleDisplayContext } from 'lumiverse-spindle-types'
 import { getRegexSearchEnd, replaceWithinRegexSearchWindow } from './search-window'
+import { regexActionSourceInstanceId } from '../../../../src/shared/regex-action-usage'
 
 interface DisplayRegexMatch {
   fullMatch: string
   groups: Array<string | undefined>
   offset: number
+  matchIndex: number
   namedGroups?: Record<string, string | undefined>
 }
 
@@ -33,7 +35,7 @@ function escapeHtmlAttribute(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[]): string {
+function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[], matchIndex: number): string {
   if (actions.length === 0 || !html.includes('<')) return html
   const byId = new Map(actions.map((action) => [action.id, action]))
   const limits = actions
@@ -41,6 +43,9 @@ function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[]): 
     .map((action) => resolveActionLimit(action.limit))
     .filter((limit): limit is number => limit !== null)
   const blockLimit = limits.length > 0 ? Math.min(...limits) : 0
+  const sourceInstanceId = actions.some(action => action.claim_group)
+    ? regexActionSourceInstanceId(actions[0].scriptId, matchIndex)
+    : undefined
   return html.replace(REGEX_ACTION_OPEN_TAG_RE, (tag) => {
     if (/^<\//.test(tag) || /\bdata-lumiverse-regex-action\s*=/.test(tag)) return tag
     const association = tag.match(REGEX_ACTION_ATTR_RE)?.[2]
@@ -48,6 +53,7 @@ function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[]): 
     if (!action) return tag
     const encoded = encodeURIComponent(JSON.stringify({
       ...action,
+      sourceInstanceId,
       cost: resolveActionCost(action.cost, 1),
       limit: blockLimit,
     }))
@@ -89,7 +95,7 @@ function resolveRegexActions(script: RegexScript, match: DisplayRegexMatch, inpu
 
 function decorateMatchReplacement(replacement: string, script: RegexScript, match: DisplayRegexMatch, input: string): string {
   return script.actions.length > 0
-    ? decorateRegexActionHtml(replacement, resolveRegexActions(script, match, input))
+    ? decorateRegexActionHtml(replacement, resolveRegexActions(script, match, input), match.matchIndex)
     : replacement
 }
 
@@ -222,7 +228,7 @@ export function collectRegexMatches(
       args.pop() as string
       const offset = args.pop() as number
       const groups = args as Array<string | undefined>
-      matches.push({ fullMatch, groups, offset, namedGroups })
+      matches.push({ fullMatch, groups, offset, namedGroups, matchIndex: matches.length })
       return fullMatch
     })
   } finally {
@@ -556,6 +562,7 @@ export function applyDisplayRegex(
       if (behaviorResult.handled) {
         result = behaviorResult.content
       } else if (script.substitute_macros === 'raw') {
+        let matchIndex = 0
         result = replaceWithinRegexSearchWindow(result, regex, findRegex, script.flags, replaceString, (fullMatch, ...args) => {
           const hasNamedGroups = typeof args[args.length - 1] === 'object' && args[args.length - 1] !== null
           const namedGroups = hasNamedGroups ? args.pop() as Record<string, string | undefined> : undefined
@@ -569,7 +576,7 @@ export function applyDisplayRegex(
           return decorateMatchReplacement(
             replacement,
             script,
-            { fullMatch, groups, offset, namedGroups },
+            { fullMatch, groups, offset, namedGroups, matchIndex: matchIndex++ },
             input,
           )
         })

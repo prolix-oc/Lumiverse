@@ -831,6 +831,8 @@
     "actionSend": "Envoyer maintenant",
     "actionAppend": "Ajouter au suivant",
     "actionEffects": "Effets uniquement",
+    "actionClaimGroup": "Groupe de choix (facultatif)",
+    "actionClaimGroupHint": "Les boutons du même groupe partagent une seule utilisation par correspondance. Laissez vide pour utiliser toute la correspondance.",
     "actionMultiSelect": "Option à sélection multiple",
     "actionMultiSelectHint": "Préparez cette option indépendamment ; cliquez à nouveau pour la retirer avant le prochain signal d'envoi.",
     "actionCost": "Coût de la sélection",

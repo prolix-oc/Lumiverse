@@ -413,6 +413,68 @@ describe('MessageContent inline HTML rendering', () => {
       })
     }
   })
+
+  test('a used group disables its buttons after offsets move without disabling another match', async () => {
+    const { REGEX_ACTION_EVENT } = await import('@/lib/regex/actionBus')
+    const chatId = 'grouped-chat'
+    const messageId = 'grouped-message'
+    const scriptId = 'game-rule'
+    const sourceInstanceId = `${scriptId}:match:0`
+    const previousOffset = `${scriptId}:20:25`
+    const currentOffset = `${scriptId}:0:5`
+    const base = { type: 'effects', multi_select: false, cost: 1, limit: 0, content: '', title: '', subtitle: '',
+      effects: [{ type: 'set_state', key: 'played', value: 'yes' }] }
+    const actions = [
+      { ...base, id: 'play', claim_group: 'first-card' },
+      { ...base, id: 'discard', claim_group: 'first-card' },
+      { ...base, id: 'second', claim_group: 'second-card' },
+    ]
+    const button = (label: string, action: typeof actions[number], instanceId: string, sourceId: string) => {
+      const payload = encodeURIComponent(JSON.stringify({ ...action, scriptId, instanceId, sourceInstanceId: sourceId }))
+      return `<button data-lumiverse-regex-action="${payload}">${label}</button>`
+    }
+    const html = actions.map(action => button(action.id, action, currentOffset, sourceInstanceId)).join('') +
+      button('next match', actions[0], previousOffset, `${scriptId}:match:1`)
+    const usage = { script_id: scriptId, action_id: 'play', used_at: 1, source_instance_id: sourceInstanceId }
+    const previous = useStore.getState()
+    useStore.setState({ activeChatId: chatId, activeChatDisplayOwner: 'grouped-owner',
+      messages: [{ id: messageId, content: 'choice', is_user: false, swipe_id: 0, swipes: ['choice'],
+        extra: { associative_regex_action_usage: {
+          [`${sourceInstanceId}:group/first-card`]: usage,
+          [`${previousOffset}:group/first-card`]: usage,
+        } } }] as any,
+      regexScripts: [{ id: scriptId, disabled: false, scope: 'global', target: ['display'], placement: ['ai_output'], find_regex: 'choice',
+        replace_string: '', flags: 'g', substitute_macros: 'none', trim_strings: [], min_depth: null, max_depth: null, actions }] as any,
+    })
+    const dispose = registerDisplayResolver('grouped-owner', { ready: () => true,
+      resolveBody: async () => ({ content: 'choice' }), resolveTemplates: async () => ({ resolved: {} }), applyScripts: async () => ({ content: html }) })
+    const activations: any[] = []
+    const record = (event: Event) => activations.push((event as CustomEvent).detail)
+    window.addEventListener(REGEX_ACTION_EVENT, record)
+    try {
+      await act(async () => { root?.render(<MessageContent content="choice" isUser={false} userName="Reader" chatId={chatId} messageId={messageId} />) })
+      const buttons = () => [...host.querySelectorAll('button[data-lumiverse-regex-action]'),
+        ...Array.from(host.querySelectorAll('[data-lumiverse-html-island]')).flatMap(island =>
+          Array.from(island.shadowRoot?.querySelectorAll('button[data-lumiverse-regex-action]') ?? []))]
+      for (let i = 0; i < 40 && buttons().length < 4; i++) await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+      expect(buttons().map(element => [element.textContent, element.getAttribute('aria-disabled')])).toEqual([
+        ['play', 'true'], ['discard', 'true'], ['second', null], ['next match', null],
+      ])
+      for (const element of buttons()) {
+        element.dispatchEvent(new domWindow.MouseEvent('click', { bubbles: true, composed: true }))
+      }
+      expect(activations.map(({ id, sourceInstanceId }) => [id, sourceInstanceId])).toEqual([
+        ['second', `${scriptId}:match:0`], ['play', `${scriptId}:match:1`],
+      ])
+    } finally {
+      await act(async () => {
+        root?.unmount(); root = null; dispose()
+        window.removeEventListener(REGEX_ACTION_EVENT, record)
+        useStore.setState({ activeChatId: previous.activeChatId, activeChatDisplayOwner: previous.activeChatDisplayOwner, messages: previous.messages, regexScripts: previous.regexScripts })
+      })
+    }
+  })
+
   test('read-only previews resolve owned display but never deliver tags or activate regex actions', async () => {
     const { registerTagInterceptor } = await import('@/lib/spindle/message-interceptors')
     const { REGEX_ACTION_EVENT } = await import('@/lib/regex/actionBus')

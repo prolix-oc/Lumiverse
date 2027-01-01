@@ -12,7 +12,7 @@ const USER_ID = "charx-regex-actions-user";
 const actions: RegexAction[] = [
   { id: "send", type: "send", multi_select: false, cost: "1", limit: "3", title: "Choose $1", subtitle: "Continue", content: "Take $1" },
   { id: "option", type: "append", multi_select: true, cost: "$2", limit: "5", title: "Equip $1", subtitle: "Loadout", content: "Bring $1", effects: [{ type: "set_state", key: "loadout", value: "$1" }] },
-  { id: "state", type: "effects", multi_select: false, cost: "1", limit: "3", title: "Prepare", subtitle: "", content: "", effects: [
+  { id: "state", type: "effects", claim_group: "preparation", multi_select: false, cost: "1", limit: "3", title: "Prepare", subtitle: "", content: "", effects: [
     { type: "set_state", key: "scene", value: "$1" },
     { type: "draft", content: "I choose $1", mode: "replace" },
     { type: "fork" },
@@ -75,7 +75,7 @@ describe("CHARX character regex actions", () => {
       effects: [{ type: "set_state", key: "loadout", value: "lantern" }],
     });
     expect(renderedActions[2]).toMatchObject({
-      type: "effects", effects: [
+      type: "effects", claim_group: "preparation", sourceInstanceId: `${restored.id}:match:0`, effects: [
         { type: "set_state", key: "scene", value: "lantern" },
         { type: "draft", content: "I choose lantern", mode: "replace" }, { type: "fork" },
       ],

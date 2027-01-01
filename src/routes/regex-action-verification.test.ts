@@ -5,6 +5,7 @@ import { closeDatabase, getDb, initDatabase } from "../db/connection";
 import * as chats from "../services/chats.service";
 import * as presets from "../services/presets.service";
 import * as regex from "../services/regex-scripts.service";
+import * as actionReplay from "../services/associative-regex-effects.service";
 import { messageContentProcessorChain } from "../spindle/message-content-processor";
 import { regexActionSignature } from "../utils/regex-action-signature";
 import { chatsRoutes } from "./chats.routes";
@@ -86,10 +87,10 @@ async function render(f: Fixture, rawContent = f.message.content, honorPreset = 
   return [...html.matchAll(/data-lumiverse-regex-action="([^"]+)"/g)].map(match => JSON.parse(decodeURIComponent(match[1])));
 }
 function selection(f: Fixture, payload: any) {
-  return { message_id: f.message.id, script_id: f.script.id, action_id: "go", instance_id: payload.instanceId,
-    action_signature: regexActionSignature(payload) };
+  return { message_id: f.message.id, script_id: f.script.id, action_id: payload.id, instance_id: payload.instanceId,
+    action_signature: regexActionSignature(payload), source_instance_id: payload.sourceInstanceId };
 }
-function claim(f: Fixture, payload: any, overrides: Record<string, unknown> = {}) {
+async function claim(f: Fixture, payload: any, overrides: Record<string, unknown> = {}) {
   return app.request(`http://localhost/${f.chat.id}/messages/${f.message.id}/regex-action`, json({ ...selection(f, payload), ...overrides }));
 }
 
@@ -256,4 +257,85 @@ test("changed source captures and malformed signatures cannot apply stale effect
   expect((await claim(f, payload)).status).toBe(404);
   expect((await claim(f, payload, { action_signature: {} })).status).toBe(400);
   expect(chats.getChat(user, f.chat.id)!.metadata.chat_variables).toEqual({ label: "hello" });
+});
+
+function groupedBoard(content = "choice") {
+  const f = fixture(content);
+  const base = { type: "effects", multi_select: false, cost: "1", limit: "3", title: "", subtitle: "", content: "" } as const;
+  const script = regex.updateRegexScript(user, f.script.id, {
+    substitute_macros: "raw",
+    replace_string: '{{if::{{getchatvar::locked}}}}{{else}}<button data-regex-action="go">Play</button><button data-regex-action="discard">Discard</button><button data-regex-action="other">Other card</button>{{/if}}<button data-regex-action="glass">Glass</button>',
+    actions: [
+      { ...base, id: "go", claim_group: "slot-1", effects: [{ type: "set_state", key: "slot1", value: "played" }] },
+      { ...base, id: "discard", claim_group: "slot-1", effects: [{ type: "set_state", key: "slot1", value: "discarded" }] },
+      { ...base, id: "other", claim_group: "slot-2", effects: [{ type: "set_state", key: "slot2", value: "played" }] },
+      { ...base, id: "glass", claim_group: "glasses", effects: [{ type: "set_state", key: "locked", value: "1" }] },
+    ],
+  });
+  if (!script || typeof script === "string") throw new Error(String(script));
+  return { ...f, script };
+}
+
+test("one match supports concurrent independent plays and rejects alternatives in a used group", async () => {
+  const f = groupedBoard();
+  const [play, discard, other, glass] = await render(f);
+  const results = await Promise.all([claim(f, play), claim(f, discard), claim(f, other)]);
+  expect(results.slice(0, 2).map(result => result.status).sort()).toEqual([200, 409]);
+  expect(results[2].status).toBe(200);
+  const slot1 = results[0].status === 200 ? "played" : "discarded";
+  const state = () => chats.getChat(user, f.chat.id)!.metadata.chat_variables;
+  expect(state()).toMatchObject({ slot1, slot2: "played" });
+  expect((await claim(f, glass, { claim_group: "client-cannot-choose" })).status).toBe(200);
+  expect((await claim(f, glass, { claim_group: "another-group" })).status).toBe(409);
+  expect(state()).toMatchObject({ slot1, slot2: "played", locked: "1" });
+});
+
+test("group claims follow their match when earlier replacements change length or hide buttons", async () => {
+  const f = groupedBoard("lead choice:hidden choice:visible");
+  const prefix = regex.createRegexScript(user, { name: "Lead", target: ["display"], placement: ["ai_output"],
+    find_regex: "lead", replace_string: "{{getchatvar::label}}", substitute_macros: "raw", sort_order: -1 });
+  if (typeof prefix === "string") throw new Error(prefix);
+  regex.updateRegexScript(user, f.script.id, {
+    find_regex: "choice:(\\w+)",
+    replace_string: '{{if::$1 == visible}}<button data-regex-action="go">Play</button>{{else}}{{if::{{getchatvar::hide}}}}{{else}}<button data-regex-action="go">Play</button>{{/if}}{{/if}}',
+  });
+  const [first, second] = await render(f);
+  expect([first.sourceInstanceId, second.sourceInstanceId]).toEqual([`${f.script.id}:match:0`, `${f.script.id}:match:1`]);
+  expect((await claim(f, second)).status).toBe(200);
+  chats.updateChat(user, f.chat.id, { metadata: { chat_variables: { label: "A longer opening", hide: "1" } } });
+  const remaining = await render(f);
+  expect(remaining).toHaveLength(1);
+  expect(remaining[0].sourceInstanceId).toBe(second.sourceInstanceId);
+  expect(remaining[0].instanceId).not.toBe(second.instanceId);
+  expect((await claim(f, remaining[0])).status).toBe(409);
+  expect((await claim(f, first)).status).toBe(404);
+});
+
+test("the transaction replays a verified play if a glass claim locks the turn first", async () => {
+  const f = groupedBoard();
+  const [play, , , glass] = await render(f);
+  const verified = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const realResolve = actionReplay.resolveRegexActionEffects;
+  const replay = spyOn(actionReplay, "resolveRegexActionEffects").mockImplementation(async (...args) => {
+    const result = await realResolve(...args);
+    if (args[4] === "go" && result.status === "resolved") {
+      verified.resolve();
+      await release.promise;
+    }
+    return result;
+  });
+  cleanups.push(() => replay.mockRestore());
+  const pendingPlay = claim(f, play);
+  try {
+    await Promise.race([verified.promise, pendingPlay.then(() => { throw new Error("Play was not verified"); })]);
+    expect((await claim(f, glass)).status).toBe(200);
+  } finally {
+    release.resolve();
+  }
+  expect((await pendingPlay).status).toBe(404);
+  expect(chats.getChat(user, f.chat.id)!.metadata.chat_variables).toEqual({ label: "hello", locked: "1" });
+  const usedActions = Object.values(chats.getMessage(user, f.message.id)!.extra.associative_regex_action_usage)
+    .map((usage: any) => usage.action_id);
+  expect([...new Set(usedActions)]).toEqual(["glass"]);
 });

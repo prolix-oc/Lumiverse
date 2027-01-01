@@ -48,6 +48,8 @@ export interface RegexAction {
   type: RegexActionType;
   /** When true, this option is claimed independently and staged until the next send signal. */
   multi_select: boolean;
+  /** Effects-only actions with this name share a one-shot claim within the match. */
+  claim_group?: string;
   /** Capture-aware numeric cost template used by multi-select actions. */
   cost: string;
   /** Capture-aware positive total-cost bound for the rendered action block. */

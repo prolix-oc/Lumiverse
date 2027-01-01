@@ -831,6 +831,8 @@
     "actionSend": "지금 전송",
     "actionAppend": "다음 턴에 덧붙이기",
     "actionEffects": "효과만 적용",
+    "actionClaimGroup": "선택 그룹 (선택 사항)",
+    "actionClaimGroupHint": "같은 그룹의 버튼은 정규식 일치 항목마다 한 번만 사용할 수 있습니다. 비워 두면 일치 항목 전체를 사용합니다.",
     "actionMultiSelect": "다중 선택 옵션",
     "actionMultiSelectHint": "이 옵션을 개별적으로 준비 단계에 추가합니다. 다음 전송 신호 전에 다시 클릭하여 제거할 수 있습니다.",
     "actionCost": "선택 비용",

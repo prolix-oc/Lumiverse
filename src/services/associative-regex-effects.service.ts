@@ -5,6 +5,7 @@ import * as chatsSvc from "./chats.service";
 import * as regexScriptsSvc from "./regex-scripts.service";
 import { readMessagePresetContext } from "../types/preset-context";
 import { regexActionSignature } from "../utils/regex-action-signature";
+import { isRegexActionSourceInstanceId, regexActionSourceInstanceId } from "../shared/regex-action-usage";
 
 /** Check the effective source pipeline, including a message's inactive preset. */
 export function getMessageDisplayScripts(userId: string, chatId: string, messageId: string) {
@@ -21,7 +22,7 @@ const ACTION_PAYLOAD_RE = /\bdata-lumiverse-regex-action="([^"]+)"/g;
 const MAX_RESOLVED_STATE_VALUE_LENGTH = 10_000;
 
 export type ResolveRegexActionEffectsResult =
-  | { status: "resolved"; effects: RegexActionEffect[]; instanceAliases: string[]; usageInstanceId?: string }
+  | { status: "resolved"; effects: RegexActionEffect[]; instanceAliases: string[]; sourceInstanceId: string }
   | { status: "not_found" | "user_source" | "unavailable" };
 
 /**
@@ -37,6 +38,7 @@ export async function resolveRegexActionEffects(
   actionId: string,
   instanceId: string,
   actionSignature?: string,
+  requestedSourceInstanceId?: string,
 ): Promise<ResolveRegexActionEffectsResult> {
   const chat = await chatsSvc.getChatAsync(userId, chatId);
   const source = chatsSvc.getMessage(userId, messageId);
@@ -82,16 +84,17 @@ export async function resolveRegexActionEffects(
     dynamicMacros: { chat_index: String(messageIndex), role: source.is_user ? "user" : "assistant" },
   });
 
-  type Candidate = { instanceId: string; blockIndex: number; signature: string; effects: RegexActionEffect[] };
+  type Candidate = { instanceId: string; sourceInstanceId: string; signature: string; effects: RegexActionEffect[] };
   const candidatesFrom = (html: string): Candidate[] => {
     const blocks = new Set<string>();
-    const candidates: Omit<Candidate, "blockIndex">[] = [];
+    const candidates: Array<Omit<Candidate, "sourceInstanceId"> & { sourceInstanceId?: string }> = [];
     for (const match of html.matchAll(new RegExp(ACTION_PAYLOAD_RE))) {
       try {
         const payload = JSON.parse(decodeURIComponent(match[1])) as {
           id?: unknown;
           scriptId?: unknown;
           instanceId?: unknown;
+          sourceInstanceId?: unknown;
           effects?: unknown;
           type?: unknown;
           content?: unknown;
@@ -148,8 +151,9 @@ export async function resolveRegexActionEffects(
         }
         if (valid) candidates.push({
           instanceId: payload.instanceId,
+          sourceInstanceId: isRegexActionSourceInstanceId(payload.sourceInstanceId, scriptId) ? payload.sourceInstanceId : undefined,
           signature: regexActionSignature({ type: configuredAction.type, content: payload.content,
-            title: payload.title, subtitle: payload.subtitle, effects }),
+            title: payload.title, subtitle: payload.subtitle, effects, claim_group: configuredAction.claim_group }),
           effects,
         });
       } catch {
@@ -159,10 +163,17 @@ export async function resolveRegexActionEffects(
     // Match order, rather than HTML order, also handles move_top/move_bottom scripts.
     const orderedBlocks = [...blocks].sort((a, b) => Number(a.slice(scriptId.length + 1).split(":")[0])
       - Number(b.slice(scriptId.length + 1).split(":")[0]));
-    return candidates.map(candidate => ({ ...candidate, blockIndex: orderedBlocks.indexOf(candidate.instanceId) }));
+    const indices = new Map(orderedBlocks.map((block, index) => [block, index]));
+    return candidates.map(candidate => ({
+      ...candidate,
+      sourceInstanceId: candidate.sourceInstanceId ?? regexActionSourceInstanceId(scriptId, indices.get(candidate.instanceId)!),
+    }));
   };
   const select = (candidates: Candidate[]) => {
     const matches = candidates.filter(candidate => actionSignature === undefined || candidate.signature === actionSignature);
+    if (requestedSourceInstanceId !== undefined) {
+      return matches.find(candidate => candidate.sourceInstanceId === requestedSourceInstanceId);
+    }
     const exact = matches.find(candidate => candidate.instanceId === instanceId);
     if (exact) return exact;
     // Older clients cannot describe captured values. Relocate only constant effects
@@ -181,10 +192,10 @@ export async function resolveRegexActionEffects(
   }
   if (selected) return {
     status: "resolved", effects: selected.effects,
-    usageInstanceId: `${scriptId}:match:${selected.blockIndex}`,
+    sourceInstanceId: selected.sourceInstanceId,
     instanceAliases: [...new Set([
       selected.instanceId,
-      ...primary.filter(candidate => candidate.blockIndex === selected.blockIndex).map(candidate => candidate.instanceId),
+      ...primary.filter(candidate => candidate.sourceInstanceId === selected.sourceInstanceId).map(candidate => candidate.instanceId),
     ])],
   };
   return { status: "unavailable" };

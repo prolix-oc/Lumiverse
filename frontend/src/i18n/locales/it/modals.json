@@ -847,6 +847,8 @@
     "actionSend": "Invia subito",
     "actionAppend": "Aggiungi al prossimo",
     "actionEffects": "Solo effetti",
+    "actionClaimGroup": "Gruppo di scelta (facoltativo)",
+    "actionClaimGroupHint": "I pulsanti dello stesso gruppo condividono un solo utilizzo per corrispondenza. Lascia vuoto per consumare l’intera corrispondenza.",
     "actionMultiSelect": "Opzione a selezione multipla",
     "actionMultiSelectHint": "Prepara questa opzione in modo indipendente; clicca di nuovo per rimuoverla prima del prossimo segnale di invio.",
     "actionCost": "Costo della selezione",

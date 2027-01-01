@@ -37,6 +37,8 @@ import type { RegexActionEffect } from "../types/regex-script";
 import { dispatchEditAndSendRequest } from "../services/edit-and-send-dispatcher.service";
 import { getMessagePresetContext } from "../services/message-preset-context.service";
 import { isValidRegexActionSignature } from "../utils/regex-action-signature";
+import { getDatabaseChangeVersion } from "../db/connection";
+import { isRegexActionSourceInstanceId } from "../shared/regex-action-usage";
 
 async function runMessageContentProcessors(
   ctx: MessageContentProcessorCtx,
@@ -1052,8 +1054,16 @@ app.post("/:chatId/messages", async (c) => {
   return c.json(msg, 201);
 });
 
-// POST /:chatId/messages/:id/regex-action — atomically consume a rendered
-// associative-regex choice block before the client sends or queues its effect.
+async function retryRegexActionClaim(c: Context, claim: (version: string) => Promise<Response | undefined>) {
+  // Display macros and extensions can yield. Retry the replay if any of its
+  // stored inputs could have changed before the claim transaction acquired its lock.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const response = await claim(getDatabaseChangeVersion());
+    if (response) return response;
+  }
+  return c.json({ error: "The chat changed while verifying this choice. Try again." }, 409);
+}
+
 app.post("/:chatId/messages/regex-actions/claim", async (c) => {
   const userId = c.get("userId");
   const chatId = c.req.param("chatId");
@@ -1063,65 +1073,77 @@ app.post("/:chatId/messages/regex-actions/claim", async (c) => {
     return c.json({ error: "selections must contain between 1 and 64 actions" }, 400);
   }
 
-  const selections: svc.AssociativeRegexActionBatchInput[] = [];
-  for (const raw of rawSelections) {
-    const messageId = typeof raw?.message_id === "string" ? raw.message_id : "";
-    const scriptId = typeof raw?.script_id === "string" ? raw.script_id : "";
-    const actionId = typeof raw?.action_id === "string" ? raw.action_id : "";
-    const instanceId = typeof raw?.instance_id === "string" ? raw.instance_id : "";
-    if (!isValidRegexActionSignature(raw?.action_signature)) return c.json({ error: "invalid regex action signature" }, 400);
-    if (!messageId || !scriptId || !actionId || !instanceId ||
-      !instanceId.startsWith(`${scriptId}:`) ||
-      !/^\d+:\d+$/.test(instanceId.slice(scriptId.length + 1))) {
-      return c.json({ error: "invalid regex action selection" }, 400);
-    }
-    const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
-    const action = script?.actions.find((candidate) => candidate.id === actionId);
-    const presetContext = getMessagePresetContext(userId, chatId, messageId);
-    if (!script || !action || (presetContext
-      ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
-      : script.disabled || !script.target.includes("display"))) {
-      return c.json({ error: "regex action is no longer available" }, 404);
-    }
-    if (!action.multi_select && action.type !== "send") {
-      return c.json({ error: "only Send actions can trigger a mixed batch claim" }, 400);
-    }
-    let stateEffects: Array<{ key: string; value: string }> | undefined;
-    let instanceAliases: string[] | undefined;
-    let usageInstanceId: string | undefined;
-    if (action.effects?.length || raw.action_signature !== undefined) {
-      const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId, raw.action_signature);
-      if (resolved.status === "user_source") {
-        return c.json({ error: "composable effects require an assistant source message" }, 403);
+  return retryRegexActionClaim(c, async (version) => {
+    const selections: svc.AssociativeRegexActionBatchInput[] = [];
+    let verified = false;
+    for (const raw of rawSelections) {
+      const messageId = typeof raw?.message_id === "string" ? raw.message_id : "";
+      const scriptId = typeof raw?.script_id === "string" ? raw.script_id : "";
+      const actionId = typeof raw?.action_id === "string" ? raw.action_id : "";
+      const instanceId = typeof raw?.instance_id === "string" ? raw.instance_id : "";
+      const requestedSourceInstanceId = raw?.source_instance_id;
+      if (requestedSourceInstanceId !== undefined && !isRegexActionSourceInstanceId(requestedSourceInstanceId, scriptId)) {
+        return c.json({ error: "invalid regex action source instance" }, 400);
       }
-      if (resolved.status !== "resolved") {
-        return c.json({ error: "regex action could not be verified from its source message" }, 404);
+      if (!isValidRegexActionSignature(raw?.action_signature)) return c.json({ error: "invalid regex action signature" }, 400);
+      if (!messageId || !scriptId || !actionId || !instanceId ||
+        !instanceId.startsWith(`${scriptId}:`) ||
+        !/^\d+:\d+$/.test(instanceId.slice(scriptId.length + 1))) {
+        return c.json({ error: "invalid regex action selection" }, 400);
       }
-      stateEffects = resolved.effects
-        .filter((effect) => effect.type === "set_state")
-        .map(({ key, value }) => ({ key, value }));
-      instanceAliases = resolved.instanceAliases;
-      usageInstanceId = resolved.usageInstanceId;
+      const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
+      const action = script?.actions.find((candidate) => candidate.id === actionId);
+      const presetContext = getMessagePresetContext(userId, chatId, messageId);
+      if (!script || !action || (presetContext
+        ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
+        : script.disabled || !script.target.includes("display"))) {
+        return c.json({ error: "regex action is no longer available" }, 404);
+      }
+      if (!action.multi_select && action.type !== "send") {
+        return c.json({ error: "only Send actions can trigger a mixed batch claim" }, 400);
+      }
+      let stateEffects: Array<{ key: string; value: string }> | undefined;
+      let instanceAliases: string[] | undefined;
+      let sourceInstanceId: string | undefined;
+      if (action.effects?.length || raw.action_signature !== undefined || requestedSourceInstanceId !== undefined ||
+        script.actions.some(item => item.claim_group)) {
+        verified = true;
+        const resolved = await resolveRegexActionEffects(
+          userId, chatId, messageId, scriptId, actionId, instanceId, raw.action_signature, requestedSourceInstanceId,
+        );
+        if (resolved.status === "user_source") {
+          return c.json({ error: "composable effects require an assistant source message" }, 403);
+        }
+        if (resolved.status !== "resolved") {
+          return c.json({ error: "regex action could not be verified from its source message" }, 404);
+        }
+        stateEffects = resolved.effects
+          .filter((effect) => effect.type === "set_state")
+          .map(({ key, value }) => ({ key, value }));
+        instanceAliases = resolved.instanceAliases;
+        sourceInstanceId = resolved.sourceInstanceId;
+      }
+      selections.push({
+        messageId,
+        scriptId,
+        actionId,
+        instanceId,
+        ...(instanceAliases ? { instanceAliases } : {}),
+        ...(sourceInstanceId ? { sourceInstanceId } : {}),
+        multiSelect: action.multi_select,
+        ...(stateEffects ? { stateEffects } : {}),
+      });
     }
-    selections.push({
-      messageId,
-      scriptId,
-      actionId,
-      instanceId,
-      ...(instanceAliases ? { instanceAliases } : {}),
-      ...(usageInstanceId ? { usageInstanceId } : {}),
-      multiSelect: action.multi_select,
-      ...(stateEffects ? { stateEffects } : {}),
-    });
-  }
 
-  const result = svc.claimAssociativeRegexActions(userId, chatId, selections);
-  if (result.status === "not_found") return c.json({ error: "Source message not found", messages: result.messages }, 404);
-  if (result.status === "forbidden") return c.json({ error: "composable effects require an assistant source message", messages: result.messages }, 403);
-  if (result.status === "used") {
-    return c.json({ error: "One or more choices have already been used", messages: result.messages, usage: result.usage }, 409);
-  }
-  return c.json({ messages: result.messages, usages: result.usages });
+    const result = svc.claimAssociativeRegexActions(userId, chatId, selections, verified ? version : undefined);
+    if (result.status === "stale") return;
+    if (result.status === "not_found") return c.json({ error: "Source message not found", messages: result.messages }, 404);
+    if (result.status === "forbidden") return c.json({ error: "composable effects require an assistant source message", messages: result.messages }, 403);
+    if (result.status === "used") {
+      return c.json({ error: "One or more choices have already been used", messages: result.messages, usage: result.usage }, 409);
+    }
+    return c.json({ messages: result.messages, usages: result.usages });
+  });
 });
 
 app.post("/:chatId/messages/:id/regex-action", async (c) => {
@@ -1140,61 +1162,73 @@ app.post("/:chatId/messages/:id/regex-action", async (c) => {
     return c.json({ error: "invalid regex action instance" }, 400);
   }
 
-  const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
-  const action = script?.actions.find((candidate) => candidate.id === actionId);
-  const presetContext = getMessagePresetContext(userId, chatId, messageId);
-  if (!script || !action || (presetContext
-    ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
-    : script.disabled || !script.target.includes("display"))) {
-    return c.json({ error: "regex action is no longer available" }, 404);
-  }
-  if (action.multi_select) {
-    return c.json({ error: "multi-select actions must be finalized with the batch claim endpoint" }, 400);
+  const requestedSourceInstanceId = body.source_instance_id;
+  if (requestedSourceInstanceId !== undefined && !isRegexActionSourceInstanceId(requestedSourceInstanceId, scriptId)) {
+    return c.json({ error: "invalid regex action source instance" }, 400);
   }
 
-  let resolvedEffects: RegexActionEffect[] = [];
-  let stateEffects: Array<{ key: string; value: string }> | undefined;
-  let instanceAliases: string[] | undefined;
-  let usageInstanceId: string | undefined;
-  if (action.effects?.length || body.action_signature !== undefined) {
-    const resolved = await resolveRegexActionEffects(userId, chatId, messageId, scriptId, actionId, instanceId, body.action_signature);
-    if (resolved.status === "user_source") {
-      return c.json({ error: "composable effects require an assistant source message" }, 403);
+  return retryRegexActionClaim(c, async (version) => {
+    const script = await regexScriptsSvc.getRegexScriptAsync(userId, scriptId);
+    const action = script?.actions.find((candidate) => candidate.id === actionId);
+    const presetContext = getMessagePresetContext(userId, chatId, messageId);
+    if (!script || !action || (presetContext
+      ? !getMessageDisplayScripts(userId, chatId, messageId).some(s => s.id === scriptId)
+      : script.disabled || !script.target.includes("display"))) {
+      return c.json({ error: "regex action is no longer available" }, 404);
     }
-    if (resolved.status !== "resolved") {
-      return c.json({ error: "regex action could not be verified from its source message" }, 404);
+    if (action.multi_select) {
+      return c.json({ error: "multi-select actions must be finalized with the batch claim endpoint" }, 400);
     }
-    resolvedEffects = resolved.effects;
-    instanceAliases = resolved.instanceAliases;
-    usageInstanceId = resolved.usageInstanceId;
-    stateEffects = resolvedEffects
-      .filter((effect) => effect.type === "set_state")
-      .map(({ key, value }) => ({ key, value }));
-  }
 
-  const result = svc.claimAssociativeRegexAction(userId, chatId, messageId, {
-    instanceId,
-    ...(instanceAliases ? { instanceAliases } : {}),
-    ...(usageInstanceId ? { usageInstanceId } : {}),
-    scriptId,
-    actionId,
-    multiSelect: false,
-    ...(stateEffects ? { stateEffects } : {}),
-    ...(resolvedEffects.length > 0 ? {
-      requiresAssistantSource: true,
-      fork: resolvedEffects.some((effect) => effect.type === "fork"),
-    } : {}),
-  });
-  if (result.status === "not_found") return c.json({ error: "Message not found" }, 404);
-  if (result.status === "forbidden") return c.json({ error: "composable effects require an assistant source message" }, 403);
-  if (result.status === "used") {
-    return c.json({ error: "This choice has already been used", message: result.message, usage: result.usage }, 409);
-  }
-  return c.json({
-    message: result.message,
-    usage: result.usage,
-    ...(resolvedEffects.length > 0 ? { effects: resolvedEffects } : {}),
-    ...(result.forkedChat ? { forked_chat: result.forkedChat } : {}),
+    let resolvedEffects: RegexActionEffect[] = [];
+    let stateEffects: Array<{ key: string; value: string }> | undefined;
+    let instanceAliases: string[] | undefined;
+    let sourceInstanceId: string | undefined;
+    const verify = !!action.effects?.length || body.action_signature !== undefined || requestedSourceInstanceId !== undefined ||
+      script.actions.some(item => item.claim_group);
+    if (verify) {
+      const resolved = await resolveRegexActionEffects(
+        userId, chatId, messageId, scriptId, actionId, instanceId, body.action_signature, requestedSourceInstanceId,
+      );
+      if (resolved.status === "user_source") {
+        return c.json({ error: "composable effects require an assistant source message" }, 403);
+      }
+      if (resolved.status !== "resolved") {
+        return c.json({ error: "regex action could not be verified from its source message" }, 404);
+      }
+      resolvedEffects = resolved.effects;
+      instanceAliases = resolved.instanceAliases;
+      sourceInstanceId = resolved.sourceInstanceId;
+      stateEffects = resolvedEffects
+        .filter((effect) => effect.type === "set_state")
+        .map(({ key, value }) => ({ key, value }));
+    }
+
+    const result = svc.claimAssociativeRegexAction(userId, chatId, messageId, {
+      instanceId,
+      ...(instanceAliases ? { instanceAliases } : {}),
+      ...(sourceInstanceId ? { sourceInstanceId } : {}),
+      scriptId,
+      actionId,
+      ...(action.claim_group ? { claimGroup: action.claim_group } : {}),
+      ...(stateEffects ? { stateEffects } : {}),
+      ...(resolvedEffects.length > 0 ? {
+        requiresAssistantSource: true,
+        fork: resolvedEffects.some((effect) => effect.type === "fork"),
+      } : {}),
+    }, verify ? version : undefined);
+    if (result.status === "stale") return;
+    if (result.status === "not_found") return c.json({ error: "Message not found" }, 404);
+    if (result.status === "forbidden") return c.json({ error: "composable effects require an assistant source message" }, 403);
+    if (result.status === "used") {
+      return c.json({ error: "This choice has already been used", message: result.message, usage: result.usage }, 409);
+    }
+    return c.json({
+      message: result.message,
+      usage: result.usage,
+      ...(resolvedEffects.length > 0 ? { effects: resolvedEffects } : {}),
+      ...(result.forkedChat ? { forked_chat: result.forkedChat } : {}),
+    });
   });
 });
 

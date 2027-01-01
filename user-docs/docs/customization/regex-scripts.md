@@ -168,6 +168,7 @@ Each action has these fields:
 | **Type: Append** | Waits for the user's next message, then adds hidden content to that generation's prompt. |
 | **Type: Effects only** | Claims the choice without sending a message. Use this for state, editable drafts, forks, or combinations of them. |
 | **Multi-select option** | Lets this option be selected independently. Multi-select actions are staged instead of generating immediately, then stacked on the next Send. |
+| **Claim group (optional)** | Effects-only buttons with the same group share one immediate use per match. Buttons in other groups stay available. |
 | **Selection cost** | Numeric cost of a multi-select option. Accepts a literal such as `2` or a capture such as `$3`, allowing the regex creator or generated output to set the price. |
 | **Block cost limit** | Positive total-cost bound for the rendered block. Accepts literals and captures. If options resolve different limits, the lowest positive value is enforced. |
 | **Title / Subtitle** | Labels and hover text for the action. These may contain capture references. |
@@ -223,6 +224,10 @@ The state update and fork are committed together. The new branch inherits the up
 ### One-shot behavior
 
 Each rendered regex match is a stateful action block. A normal action consumes the entire block when selected. Multi-select choices remain provisional until Send: click an option once to add it and click it again to remove it. At Send, the selected options are claimed together and become one-shot.
+
+Use **Claim group** (`claim_group` in JSON) to put several independently playable choices in one match. For a hand of cards, give every target and discard button for the first card `"claim_group": "slot-1"` and use `"slot-2"` for the second card. Playing or discarding the first card uses up that slot's buttons and leaves the second slot available. Give the shot-glass alternatives their own shared group if they live in the same match. Each group is scoped to its own script match, and names follow the same format as action IDs.
+
+Grouped effects fire on click. Use a `raw` replacement with macro conditions when a state update should reveal, hide, or change later choices. The server rechecks the displayed action before applying its effects. An ungrouped, single-choice action still claims the whole match and conflicts with any group already used in it.
 
 Used choices stay disabled when the user scrolls away, refreshes, or opens the chat on another client. This prevents an old scene card from triggering the same generation influence more than once. If normal and multi-select actions are mixed in one block, a normal **Send** action acts as the commit trigger: its content and all staged modifiers are claimed and sent together. A normal **Append** action is non-triggering and cannot replace staged selections from its own block.
 

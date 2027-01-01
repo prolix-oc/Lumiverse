@@ -51,6 +51,7 @@ export interface RegexAction {
   id: string
   type: RegexActionType
   multi_select: boolean
+  claim_group?: string
   cost: string
   limit: string
   title: string

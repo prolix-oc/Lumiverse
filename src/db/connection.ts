@@ -87,6 +87,13 @@ export function getDbGeneration(): number {
   return _generation;
 }
 
+/** Includes commits from this connection and from supervised database workers. */
+export function getDatabaseChangeVersion(): string {
+  const { changes, data_version } = getDb().query("SELECT total_changes() AS changes, data_version FROM pragma_data_version")
+    .get() as { changes: number; data_version: number };
+  return `${getDbGeneration()}:${data_version}:${changes}`;
+}
+
 /** Subscribe to DB-reset events. Returns an unsubscribe function. */
 export function onDbReset(listener: () => void): () => void {
   _resetListeners.add(listener);

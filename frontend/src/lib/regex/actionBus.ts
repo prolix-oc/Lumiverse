@@ -1,4 +1,5 @@
 import type { RegexActionEffect } from '@/types/regex'
+import { regexActionClaimKey } from '../../../../src/shared/regex-action-usage'
 
 export type ResolvedRegexActionType = 'send' | 'append' | 'effects'
 
@@ -13,6 +14,8 @@ export interface ResolvedRegexActionPayload {
   content: string
   scriptId: string
   instanceId: string
+  sourceInstanceId?: string
+  claim_group?: string
   effects?: RegexActionEffect[]
 }
 
@@ -71,12 +74,19 @@ export function consumeRegexActionDraft(chatId: string): RegexActionDraft | null
 }
 
 function selectionKey(action: RegexActionActivation): string {
-  const claimKey = action.multi_select ? `${action.instanceId}:${action.id}` : action.instanceId
+  const claimKey = regexActionClaimKey(action.sourceInstanceId ?? action.instanceId, {
+    actionId: action.id,
+    multiSelect: action.multi_select,
+  })
   return `${action.messageId || ''}:${claimKey}`
 }
 
+function localBlockKey(action: RegexActionActivation): string {
+  return `${action.messageId || ''}:${action.sourceInstanceId ?? action.instanceId}`
+}
+
 function sameBlock(a: RegexActionActivation, b: RegexActionActivation): boolean {
-  return a.messageId === b.messageId && a.instanceId === b.instanceId
+  return localBlockKey(a) === localBlockKey(b)
 }
 
 function emitSelectionsChanged(chatId: string): void {
@@ -89,7 +99,7 @@ function isLocallyUsed(action: RegexActionActivation): boolean {
     const parsed = JSON.parse(localStorage.getItem(USED_STORAGE_PREFIX + action.chatId) || '{}')
     const used = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, number> : {}
     const instanceKey = selectionKey(action)
-    const blockKey = `${action.messageId || ''}:${action.instanceId}`
+    const blockKey = localBlockKey(action)
     return action.multi_select
       ? !!used[blockKey] || !!used[instanceKey]
       : Object.keys(used).some((key) => key === blockKey || key.startsWith(`${blockKey}:`))
@@ -106,7 +116,7 @@ export function dispatchRegexAction(action: RegexActionActivation): void {
 export function claimLocalRegexAction(action: RegexActionActivation): boolean {
   const key = USED_STORAGE_PREFIX + action.chatId
   const instanceKey = selectionKey(action)
-  const blockPrefix = `${action.messageId || ''}:${action.instanceId}`
+  const blockPrefix = localBlockKey(action)
   try {
     const parsed = JSON.parse(localStorage.getItem(key) || '{}')
     const used = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, number> : {}
@@ -132,7 +142,7 @@ export function claimLocalRegexActions(actions: RegexActionActivation[]): boolea
     const used = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, number> : {}
     for (const action of actions) {
       const instanceKey = selectionKey(action)
-      const blockKey = `${action.messageId || ''}:${action.instanceId}`
+      const blockKey = localBlockKey(action)
       const blockUsed = Object.keys(used).some((storedKey) => (
         storedKey === blockKey || storedKey.startsWith(`${blockKey}:`)
       ))
@@ -246,7 +256,7 @@ export function clearRegexSelectionForSource(action: RegexActionActivation): voi
     readPending(action.chatId).filter((item) => (
       action.multi_select
         ? selectionKey(item) !== sourceKey
-        : item.messageId !== action.messageId || item.instanceId !== action.instanceId
+        : !sameBlock(item, action)
     )),
   )
 }

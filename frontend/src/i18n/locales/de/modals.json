@@ -831,6 +831,8 @@
     "actionSend": "Sofort senden",
     "actionAppend": "Als Nächstes anhängen",
     "actionEffects": "Nur Effekte",
+    "actionClaimGroup": "Auswahlgruppe (optional)",
+    "actionClaimGroupHint": "Schaltflächen derselben Gruppe teilen sich eine Nutzung pro Treffer. Leer lassen, um den gesamten Treffer zu verbrauchen.",
     "actionMultiSelect": "Mehrfachauswahl-Option",
     "actionMultiSelectHint": "Diese Option unabhängig vormerken; erneut klicken, um sie vor dem nächsten Senden-Signal zu entfernen.",
     "actionCost": "Auswahlkosten",

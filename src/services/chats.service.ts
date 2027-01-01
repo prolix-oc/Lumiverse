@@ -7,7 +7,8 @@ import { executeDatabaseOperation, type DatabaseExecutionOptions } from "../db/e
 import { createHash } from "node:crypto";
 import { shieldMessageLiterals, withMessageLiteralExtra, type MessageLiteralContent } from "../macros/message-literals";
 import type { VariableValues } from "../utils/variable-checkpoint";
-import { getDatabasePath, getDb, getDbGeneration, onDbReset } from "../db/connection";
+import { getDatabaseChangeVersion, getDatabasePath, getDb, getDbGeneration, onDbReset } from "../db/connection";
+import { findRegexActionUsage, regexActionClaimKey } from "../shared/regex-action-usage";
 import { healCorruptDatabase } from "../db/maintenance";
 import { eventBus } from "../ws/bus";
 import { EventType } from "../ws/events";
@@ -863,9 +864,7 @@ onDbReset(() => recentSummaryCache.clear());
 
 function recentChatSummaryRows(userId: string): any[] {
   const db = getDb();
-  const changeState = db.query('SELECT total_changes() AS changes, data_version FROM pragma_data_version')
-    .get() as { data_version: number; changes: number };
-  const version = `${getDbGeneration()}:${changeState.data_version}:${changeState.changes}`;
+  const version = getDatabaseChangeVersion();
   const cached = recentSummaryCache.get(userId);
   if (cached?.version === version) return cached.rows;
   const rows = withRecentChatRecovery("loading grouped recent chats", () => db.query(`
@@ -2383,45 +2382,47 @@ function hasValidAssociativeRegexStateEffects(
 export type ClaimAssociativeRegexActionResult =
   | { status: "claimed"; message: Message; usage: AssociativeRegexActionUsage; forkedChat?: Chat }
   | { status: "used"; message: Message; usage: AssociativeRegexActionUsage }
+  | { status: "stale" }
   | { status: "forbidden" }
   | { status: "not_found" };
 
-export interface AssociativeRegexActionBatchInput {
-  messageId: string;
+interface AssociativeRegexActionClaimInput {
   instanceId: string;
   /** Server-reconstructed identities for the same block after display transforms. */
   instanceAliases?: string[];
-  usageInstanceId?: string;
+  sourceInstanceId?: string;
   scriptId: string;
   actionId: string;
-  multiSelect: boolean;
+  multiSelect?: boolean;
   stateEffects?: Array<{ key: string; value: string }>;
 }
 
-function regexActionInstances(input: { instanceId: string; instanceAliases?: string[]; usageInstanceId?: string }): string[] {
-  return [...new Set([input.instanceId, ...(input.usageInstanceId ? [input.usageInstanceId] : []), ...(input.instanceAliases ?? [])])];
+export interface AssociativeRegexActionBatchInput extends AssociativeRegexActionClaimInput {
+  messageId: string;
+  multiSelect: boolean;
 }
 
-function priorRegexActionUsage(
-  usage: Record<string, AssociativeRegexActionUsage>,
-  input: { instanceId: string; instanceAliases?: string[]; usageInstanceId?: string; actionId: string; multiSelect?: boolean },
-  includePartialBlock = true,
-): AssociativeRegexActionUsage | undefined {
-  for (const instance of regexActionInstances(input)) {
-    const belongsToBlock = (prior: AssociativeRegexActionUsage | undefined) => prior && typeof prior === "object" && (
-      !input.usageInstanceId || (prior.source_instance_id ? prior.source_instance_id === input.usageInstanceId
-        // Pre-upgrade numeric keys came from the server's source coordinates.
-        : instance !== input.instanceId || input.instanceAliases?.includes(instance))
-    );
-    const prior = usage[instance] ?? usage[`${instance}:${input.actionId}`]
-      ?? (!input.multiSelect && includePartialBlock ? Object.entries(usage).find(([key, value]) => key.startsWith(`${instance}:`) && belongsToBlock(value))?.[1] : undefined);
-    if (belongsToBlock(prior)) return prior;
+function recordRegexActionUsage(
+  usageByInstance: Record<string, AssociativeRegexActionUsage>,
+  input: AssociativeRegexActionClaimInput & { claimGroup?: string },
+  usedAt: number,
+): AssociativeRegexActionUsage {
+  const usage: AssociativeRegexActionUsage = {
+    script_id: input.scriptId,
+    action_id: input.actionId,
+    used_at: usedAt,
+    ...(input.sourceInstanceId ? { source_instance_id: input.sourceInstanceId } : {}),
+  };
+  for (const instance of new Set([input.instanceId, input.sourceInstanceId ?? input.instanceId])) {
+    usageByInstance[regexActionClaimKey(instance, input)] = usage;
   }
+  return usage;
 }
 
 export type ClaimAssociativeRegexActionsResult =
   | { status: "claimed"; messages: Message[]; usages: AssociativeRegexActionUsage[]; chat?: Chat }
   | { status: "used"; messages: Message[]; usage: AssociativeRegexActionUsage }
+  | { status: "stale" }
   | { status: "forbidden"; messages: Message[] }
   | { status: "not_found"; messages: Message[] };
 
@@ -2430,10 +2431,12 @@ export function claimAssociativeRegexActions(
   userId: string,
   chatId: string,
   inputs: AssociativeRegexActionBatchInput[],
+  verificationVersion?: string,
 ): ClaimAssociativeRegexActionsResult {
   if (inputs.length === 0) return { status: "claimed", messages: [], usages: [] };
   const db = getDb();
   const outcome = db.transaction(() => {
+    if (verificationVersion !== undefined && getDatabaseChangeVersion() !== verificationVersion) return { status: "stale" as const };
     const chatBefore = getChat(userId, chatId);
     if (!chatBefore) return { status: "not_found" as const };
     const messages = new Map<string, Message>();
@@ -2454,12 +2457,11 @@ export function claimAssociativeRegexActions(
       }
 
       const usageByInstance = usageMaps.get(input.messageId)!;
-      const instance = input.usageInstanceId ?? input.instanceId;
-      const claimKey = input.multiSelect ? `${instance}:${input.actionId}` : instance;
+      const claimKey = regexActionClaimKey(input.sourceInstanceId ?? input.instanceId, input);
       const uniqueKey = `${input.messageId}:${claimKey}`;
       if (seenClaims.has(uniqueKey)) continue;
       seenClaims.add(uniqueKey);
-      const prior = priorRegexActionUsage(usageByInstance, input);
+      const prior = findRegexActionUsage(usageByInstance, input);
       if (prior && typeof prior === "object") return { status: "used" as const, usage: prior };
     }
 
@@ -2471,16 +2473,8 @@ export function claimAssociativeRegexActions(
     const now = Math.floor(Date.now() / 1000);
     for (const input of inputs) {
       const usageByInstance = usageMaps.get(input.messageId)!;
-      if (priorRegexActionUsage(usageByInstance, input, false)) continue;
-      const usage: AssociativeRegexActionUsage = {
-        script_id: input.scriptId,
-        action_id: input.actionId,
-        used_at: now,
-        ...(input.usageInstanceId ? { source_instance_id: input.usageInstanceId } : {}),
-      };
-      for (const instance of new Set([input.instanceId, input.usageInstanceId ?? input.instanceId])) {
-        usageByInstance[input.multiSelect ? `${instance}:${input.actionId}` : instance] = usage;
-      }
+      if (findRegexActionUsage(usageByInstance, input, false)) continue;
+      const usage = recordRegexActionUsage(usageByInstance, input, now);
       usages.push(usage);
       for (const effect of input.stateEffects ?? []) {
         if (chatVariables[effect.key] === effect.value) continue;
@@ -2505,8 +2499,9 @@ export function claimAssociativeRegexActions(
         .run(JSON.stringify(metadata), now, chatId, userId);
     }
     return { status: "claimed" as const, usages, chatBefore, chatStateChanged };
-  })();
+  }).immediate();
 
+  if (outcome.status === "stale") return outcome;
   const messageIds = [...new Set(inputs.map((input) => input.messageId))];
   const messages = messageIds
     .map((messageId) => getMessage(userId, messageId))
@@ -2533,20 +2528,16 @@ export function claimAssociativeRegexAction(
   userId: string,
   chatId: string,
   messageId: string,
-  input: {
-    instanceId: string;
-    instanceAliases?: string[];
-    usageInstanceId?: string;
-    scriptId: string;
-    actionId: string;
-    multiSelect?: boolean;
-    stateEffects?: Array<{ key: string; value: string }>;
+  input: AssociativeRegexActionClaimInput & {
+    claimGroup?: string;
     requiresAssistantSource?: boolean;
     fork?: boolean;
   },
+  verificationVersion?: string,
 ): ClaimAssociativeRegexActionResult {
   const db = getDb();
   const outcome = db.transaction(() => {
+    if (verificationVersion !== undefined && getDatabaseChangeVersion() !== verificationVersion) return { status: "stale" as const };
     if (!hasValidAssociativeRegexStateEffects(input.stateEffects)) return { status: "forbidden" as const };
     const chatBefore = getChat(userId, chatId);
     if (!chatBefore) return { status: "not_found" as const };
@@ -2561,20 +2552,12 @@ export function claimAssociativeRegexAction(
       stored && typeof stored === "object" && !Array.isArray(stored)
         ? { ...stored }
         : {};
-    const prior = priorRegexActionUsage(usageByInstance, input);
+    const prior = findRegexActionUsage(usageByInstance, input);
     if (prior && typeof prior === "object") {
       return { status: "used" as const, usage: prior };
     }
 
-    const usage: AssociativeRegexActionUsage = {
-      script_id: input.scriptId,
-      action_id: input.actionId,
-      used_at: Math.floor(Date.now() / 1000),
-      ...(input.usageInstanceId ? { source_instance_id: input.usageInstanceId } : {}),
-    };
-    for (const instance of new Set([input.instanceId, input.usageInstanceId ?? input.instanceId])) {
-      usageByInstance[input.multiSelect ? `${instance}:${input.actionId}` : instance] = usage;
-    }
+    const usage = recordRegexActionUsage(usageByInstance, input, Math.floor(Date.now() / 1000));
     const nextExtra = normalizeStoredMessageExtra(
       { ...(existing.extra || {}), associative_regex_action_usage: usageByInstance },
       existing.swipes.length,
@@ -2602,9 +2585,9 @@ export function claimAssociativeRegexAction(
       ? createChatBranchRows(userId, { ...chatBefore, metadata }, existing)
       : undefined;
     return { status: "claimed" as const, usage, chatBefore, chatStateChanged, branchCreated };
-  })();
+  }).immediate();
 
-  if (outcome.status === "not_found" || outcome.status === "forbidden") return outcome;
+  if (outcome.status === "not_found" || outcome.status === "forbidden" || outcome.status === "stale") return outcome;
   const message = getMessage(userId, messageId);
   if (!message) return { status: "not_found" };
   if (outcome.status === "used") return { status: "used", usage: outcome.usage, message };

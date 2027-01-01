@@ -41,7 +41,7 @@ import {
 import { useDeviceFrameRadius } from '@/hooks/useDeviceFrameRadius'
 import { useComposerDraft } from '@/hooks/useComposerDraft'
 import useIsMobile from '@/hooks/useIsMobile'
-import type { MessageAttachment, PersonaAddon, GlobalAddon, AttachedGlobalAddon } from '@/types/api'
+import type { Message, MessageAttachment, PersonaAddon, GlobalAddon, AttachedGlobalAddon } from '@/types/api'
 import type { LoomPreset, PromptVariableValues } from '@/lib/loom/types'
 import AuthorsNotePanel from './AuthorsNotePanel'
 import ReasoningBlock from './ReasoningBlock'
@@ -121,6 +121,19 @@ interface InputAreaProps {
   chatId: string
   onNavigateHome?: () => void
   onOpenChatFind?: () => void
+}
+
+function applyRegexActionUsage(message: Message): void {
+  const usage = message.extra?.associative_regex_action_usage
+  if (!usage) return
+  const { messages, updateMessage } = useStore.getState()
+  const current = messages.find(item => item.id === message.id)
+  if (!current) return
+  // A WebSocket edit may have delivered another claim before this HTTP response.
+  updateMessage(message.id, { extra: {
+    ...current.extra,
+    associative_regex_action_usage: { ...usage, ...current.extra?.associative_regex_action_usage },
+  } })
 }
 
 type ComposerPopover = 'guides' | 'quick' | 'persona' | 'tools' | 'extras' | 'altFields' | 'addons'
@@ -312,7 +325,6 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
   const personaTagBindings = useStore((s) => s.personaTagBindings)
   const messages = useStore((s) => s.messages)
   const addMessage = useStore((s) => s.addMessage)
-  const updateMessage = useStore((s) => s.updateMessage)
   const beginStreaming = useStore((s) => s.beginStreaming)
   const startStreaming = useStore((s) => s.startStreaming)
   const stopStreaming = useStore((s) => s.stopStreaming)
@@ -1644,14 +1656,15 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
           script_id: selection.scriptId,
           action_id: selection.id,
           instance_id: selection.instanceId,
+          source_instance_id: selection.sourceInstanceId,
           action_signature: selection.actionSignature,
         }] : []
       )))
-      for (const message of result.messages) updateMessage(message.id, { extra: message.extra })
+      for (const message of result.messages) applyRegexActionUsage(message)
       return true
     } catch (error: any) {
       for (const message of error?.body?.messages || []) {
-        if (message?.id && message?.extra) updateMessage(message.id, { extra: message.extra })
+        if (message?.id) applyRegexActionUsage(message)
       }
       if (error?.status === 404 || error?.status === 409) {
         for (const selection of multiSelections) clearRegexSelectionForSource(selection)
@@ -1660,7 +1673,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
       toast.info(error?.body?.error || t('toast.regexActionClaimFailed'))
       return false
     }
-  }, [chatId, mpIsHost, mpRoomId, t, updateMessage])
+  }, [chatId, mpIsHost, mpRoomId, t])
 
   // Multiplayer room send. Returns 'sent' (routed to the room — caller stops),
   // 'blocked' (off-turn / closed freeform window — caller stops), or 'local'
@@ -2024,7 +2037,8 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
           toast.info(action.subtitle || t('toast.regexActionMultiQueued', {
             cost: action.cost,
             total: result.items
-              .filter((item) => item.messageId === action.messageId && item.instanceId === action.instanceId)
+              .filter((item) => item.messageId === action.messageId &&
+                (item.sourceInstanceId ?? item.instanceId) === (action.sourceInstanceId ?? action.instanceId))
               .reduce((sum, item) => sum + item.cost, 0),
             limit: action.limit,
           }), {
@@ -2039,10 +2053,15 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
             script_id: action.scriptId,
             action_id: action.id,
             instance_id: action.instanceId,
+            source_instance_id: action.sourceInstanceId,
             action_signature: action.actionSignature,
           })
-          updateMessage(claimed.message.id, { extra: claimed.message.extra })
+          applyRegexActionUsage(claimed.message)
           const draft = claimed.effects?.find((effect) => effect.type === 'draft')
+          if (useStore.getState().activeChatId !== chatId) {
+            if (draft) queueRegexActionDraft(claimed.forked_chat?.id ?? chatId, draft)
+            return
+          }
           if (claimed.forked_chat) {
             if (draft) queueRegexActionDraft(claimed.forked_chat.id, draft)
             navigate(`/chat/${claimed.forked_chat.id}`)
@@ -2086,9 +2105,10 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
             script_id: action.scriptId,
             action_id: action.id,
             instance_id: action.instanceId,
+            source_instance_id: action.sourceInstanceId,
             action_signature: action.actionSignature,
           })
-          updateMessage(claimed.message.id, { extra: claimed.message.extra })
+          applyRegexActionUsage(claimed.message)
           queueRegexSelection(action)
           setPendingRegexVisibleCount(getPendingRegexSelections(chatId).filter((item) => item.type === 'send').length)
           toast.info(action.subtitle || t('toast.regexActionQueued'), {
@@ -2101,7 +2121,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
         await handleSend(action.content, action)
       } catch (error: any) {
         const current = error?.body?.message
-        if (current?.id && current?.extra) updateMessage(current.id, { extra: current.extra })
+        if (current?.id) applyRegexActionUsage(current)
         toast.info(error?.body?.error || t('toast.regexActionClaimFailed'))
       } finally {
         regexActionHandlingRef.current = false
@@ -2109,7 +2129,7 @@ function InputAreaNative({ chatId, onNavigateHome, onOpenChatFind }: InputAreaPr
     }
     window.addEventListener(REGEX_ACTION_EVENT, handleRegexAction)
     return () => window.removeEventListener(REGEX_ACTION_EVENT, handleRegexAction)
-  }, [chatId, handleSend, isGeneratingInChat, mpIsHost, mpRoomId, navigate, resizeTextarea, t, updateMessage, setText])
+  }, [chatId, handleSend, isGeneratingInChat, mpIsHost, mpRoomId, navigate, resizeTextarea, t, setText])
 
   const finalizeSTTTranscript = useCallback(() => {
     const { text: transcript, shouldSend } = parseSTTTranscript(sttFinalSegmentsRef.current.join(' '))

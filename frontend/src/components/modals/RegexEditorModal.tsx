@@ -582,14 +582,14 @@ export default function RegexEditorModal() {
                         <button
                           type="button"
                           className={clsx(styles.segmentedBtn, action.type === 'send' && styles.segmentedBtnActive)}
-                          onClick={() => updateAction(index, { type: 'send' })}
+                          onClick={() => updateAction(index, { type: 'send', claim_group: undefined })}
                         >
                           {tr('actionSend')}
                         </button>
                         <button
                           type="button"
                           className={clsx(styles.segmentedBtn, action.type === 'append' && styles.segmentedBtnActive)}
-                          onClick={() => updateAction(index, { type: 'append' })}
+                          onClick={() => updateAction(index, { type: 'append', claim_group: undefined })}
                         >
                           {tr('actionAppend')}
                         </button>
@@ -611,7 +611,20 @@ export default function RegexEditorModal() {
                         <Trash2 size={14} />
                       </button>
                     </div>
-                    {action.type !== 'effects' && (
+                    {action.type === 'effects' ? (
+                      <label className={styles.field}>
+                        <span className={styles.fieldLabel}>{tr('actionClaimGroup')}</span>
+                        <input
+                          className={clsx(styles.fieldInput, styles.monoText)}
+                          value={action.claim_group ?? ''}
+                          onChange={(event) => updateAction(index, {
+                            claim_group: event.target.value.replace(/^[^A-Za-z]+/, '').replace(/[^A-Za-z0-9_:.-]/g, '').slice(0, 64) || undefined,
+                          })}
+                          placeholder="slot-1"
+                        />
+                        <span className={styles.fieldHint}>{tr('actionClaimGroupHint')}</span>
+                      </label>
+                    ) : (
                       <Toggle.Checkbox
                         checked={action.multi_select}
                         onChange={(checked) => updateAction(index, { multi_select: checked })}

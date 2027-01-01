@@ -302,6 +302,7 @@ export const messagesApi = {
     script_id: string
     action_id: string
     instance_id: string
+    source_instance_id?: string
     action_signature?: string
   }) {
     return post<{
@@ -317,6 +318,7 @@ export const messagesApi = {
     script_id: string
     action_id: string
     instance_id: string
+    source_instance_id?: string
     action_signature?: string
   }>) {
     return post<{

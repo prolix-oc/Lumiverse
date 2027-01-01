@@ -831,6 +831,8 @@
     "actionSend": "今すぐ送信",
     "actionAppend": "次に追記",
     "actionEffects": "効果のみ",
+    "actionClaimGroup": "選択グループ（任意）",
+    "actionClaimGroupHint": "同じグループのボタンはマッチごとに1回の使用を共有します。空欄にするとマッチ全体を消費します。",
     "actionMultiSelect": "複数選択オプション",
     "actionMultiSelectHint": "このオプションを独立して選択状態にします。次の送信シグナルの前に再度クリックすると解除されます。",
     "actionCost": "選択コスト",

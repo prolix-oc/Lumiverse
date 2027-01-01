@@ -51,6 +51,7 @@ import {
 } from '@/lib/regex/actionBus'
 import { attachRegexActionLongPress } from '@/lib/regex/actionLongPress'
 import { regexActionSignature } from '../../../../src/utils/regex-action-signature'
+import { findRegexActionUsage, isRegexActionSourceInstanceId } from '../../../../src/shared/regex-action-usage'
 import { toast } from '@/lib/toast'
 import { OOCBlock as OOCBlockComponent, OOCIrcChatRoom } from './ooc'
 import type { IrcEntry } from './ooc'
@@ -2035,6 +2036,7 @@ export default function MessageContent({
           (payload.type !== 'send' && payload.type !== 'append' && payload.type !== 'effects') ||
           typeof payload.id !== 'string' || typeof payload.scriptId !== 'string' ||
           typeof payload.instanceId !== 'string' ||
+          (payload.sourceInstanceId !== undefined && !isRegexActionSourceInstanceId(payload.sourceInstanceId, payload.scriptId)) ||
           typeof payload.multi_select !== 'boolean' ||
           typeof payload.cost !== 'number' || !Number.isFinite(payload.cost) || payload.cost <= 0 ||
           typeof payload.limit !== 'number' || !Number.isFinite(payload.limit) || payload.limit < 0 ||
@@ -2042,7 +2044,8 @@ export default function MessageContent({
         ) return null
         const configured = findConfiguredAction(payload)
         if (!configured) return null
-        if (configured.type !== payload.type || configured.multi_select !== payload.multi_select) return null
+        if (configured.type !== payload.type || configured.multi_select !== payload.multi_select ||
+          configured.claim_group !== payload.claim_group) return null
         return { payload: payload as ResolvedRegexActionPayload, configured }
       } catch {
         return null
@@ -2050,13 +2053,14 @@ export default function MessageContent({
     }
 
     const isUsedOrDisabled = (target: Element, configured: ConfiguredAction, payload: ResolvedRegexActionPayload): boolean => {
-      const usageKey = configured.multi_select ? `${payload.instanceId}:${payload.id}` : payload.instanceId
-      const blockHasSelection = Object.keys(actionUsage || {}).some((key) => (
-        key === payload.instanceId || key.startsWith(`${payload.instanceId}:`)
-      ))
-      const alreadyUsed = configured.multi_select
-        ? !!actionUsage?.[payload.instanceId] || !!actionUsage?.[usageKey]
-        : blockHasSelection
+      const alreadyUsed = !!findRegexActionUsage(actionUsage, {
+        instanceId: payload.instanceId,
+        instanceAliases: [payload.instanceId],
+        sourceInstanceId: payload.sourceInstanceId,
+        actionId: payload.id,
+        multiSelect: configured.multi_select,
+        claimGroup: configured.claim_group,
+      })
       return target.getAttribute('aria-disabled') === 'true' || alreadyUsed
     }
 
@@ -2073,6 +2077,7 @@ export default function MessageContent({
         content: payload.content,
         scriptId: payload.scriptId,
         instanceId: payload.instanceId,
+        sourceInstanceId: payload.sourceInstanceId,
         chatId,
         messageId,
         ...(configured.effects?.length ? { effects: configured.effects } : {}),
@@ -2168,6 +2173,7 @@ export default function MessageContent({
         const payload = JSON.parse(decodeURIComponent(encoded)) as Partial<ResolvedRegexActionPayload>
         if (
           !payload.instanceId || !payload.id || !payload.scriptId ||
+          (payload.sourceInstanceId !== undefined && !isRegexActionSourceInstanceId(payload.sourceInstanceId, payload.scriptId)) ||
           (payload.type !== 'send' && payload.type !== 'append' && payload.type !== 'effects') ||
           typeof payload.cost !== 'number' || typeof payload.limit !== 'number'
         ) continue
@@ -2175,13 +2181,14 @@ export default function MessageContent({
           .find((script) => script.id === payload.scriptId)
           ?.actions.find((action) => action.id === payload.id)
         if (!configured) continue
-        const usageKey = configured.multi_select ? `${payload.instanceId}:${payload.id}` : payload.instanceId
-        const blockHasSelection = Object.keys(actionUsage || {}).some((key) => (
-          key === payload.instanceId || key.startsWith(`${payload.instanceId}:`)
-        ))
-        const used = configured.multi_select
-          ? !!actionUsage?.[payload.instanceId] || !!actionUsage?.[usageKey]
-          : blockHasSelection
+        const used = !!findRegexActionUsage(actionUsage, {
+          instanceId: payload.instanceId,
+          instanceAliases: [payload.instanceId],
+          sourceInstanceId: payload.sourceInstanceId,
+          actionId: payload.id,
+          multiSelect: configured.multi_select,
+          claimGroup: configured.claim_group,
+        })
         const activation: RegexActionActivation = {
           id: payload.id,
           type: payload.type,
@@ -2193,6 +2200,7 @@ export default function MessageContent({
           content: typeof payload.content === 'string' ? payload.content : '',
           scriptId: payload.scriptId,
           instanceId: payload.instanceId,
+          sourceInstanceId: payload.sourceInstanceId,
           chatId: chatId || '',
           messageId,
         }

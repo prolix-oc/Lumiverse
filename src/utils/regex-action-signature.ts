@@ -6,6 +6,7 @@ export function regexActionSignature(action: {
   content: string;
   title?: string;
   subtitle?: string;
+  claim_group?: string;
   effects?: ReadonlyArray<{ type: string; key?: string; value?: string; mode?: string; content?: string }>;
 }): string {
   return JSON.stringify([
@@ -13,6 +14,7 @@ export function regexActionSignature(action: {
     (Array.isArray(action.effects) ? action.effects : []).map(effect => effect?.type === "set_state"
       ? [effect.type, effect.key, effect.value]
       : effect?.type === "draft" ? [effect.type, effect.mode, effect.content] : [effect?.type]),
+    ...(action.claim_group ? [action.claim_group] : []),
   ]);
 }
 

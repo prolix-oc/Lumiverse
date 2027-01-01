@@ -1,6 +1,7 @@
 import { uuidv4 } from "./uuid";
 import type { RegexAction } from "../types/regex-script";
 import type { SandboxCaptureReplacement } from "./regex-sandbox";
+import { regexActionSourceInstanceId } from "../shared/regex-action-usage";
 
 export interface ResolvedRegexAction extends RegexAction {
   scriptId: string;
@@ -28,7 +29,7 @@ function escapeHtmlAttribute(value: string): string {
     .replace(/>/g, "&gt;");
 }
 
-export function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[]): string {
+export function decorateRegexActionHtml(html: string, actions: ResolvedRegexAction[], matchIndex: number): string {
   if (actions.length === 0 || !html.includes("<")) return html;
   const byId = new Map(actions.map((action) => [action.id, action]));
   const limits = actions
@@ -36,6 +37,9 @@ export function decorateRegexActionHtml(html: string, actions: ResolvedRegexActi
     .map((action) => resolveLimit(action.limit))
     .filter((limit): limit is number => limit !== null);
   const blockLimit = limits.length > 0 ? Math.min(...limits) : 0;
+  const sourceInstanceId = actions.some(action => action.claim_group)
+    ? regexActionSourceInstanceId(actions[0]!.scriptId, matchIndex)
+    : undefined;
 
   return html.replace(OPEN_TAG_RE, (tag) => {
     if (/^<\//.test(tag) || /\bdata-lumiverse-regex-action\s*=/.test(tag)) return tag;
@@ -46,6 +50,7 @@ export function decorateRegexActionHtml(html: string, actions: ResolvedRegexActi
 
     const encoded = encodeURIComponent(JSON.stringify({
       ...action,
+      sourceInstanceId,
       cost: resolveCost(action.cost, 1),
       limit: blockLimit,
     }));
@@ -149,5 +154,6 @@ export function decorateRegexActionReplacements(
           `${scriptId}:${actionMatches[index].index}:${actionMatches[index].index + actionMatches[index].matchLength}`,
         )
       : [],
+    index,
   ));
 }

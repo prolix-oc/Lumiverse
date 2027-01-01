@@ -115,6 +115,28 @@ describe('carry-forward match replacement', () => {
 })
 
 describe('associative regex action captures', () => {
+  test('keeps grouped actions attached to their match when earlier replacement text grows', async () => {
+    const board = script({
+      id: 'board', find_regex: 'choice', substitute_macros: 'raw',
+      replace_string: '<button data-regex-action="play">Play</button>',
+      actions: [{
+        id: 'play', type: 'effects', claim_group: 'card', multi_select: false, cost: '1', limit: '3',
+        title: '', subtitle: '', content: '', effects: [{ type: 'set_state', key: 'played', value: 'yes' }],
+      }],
+    })
+    const prefix = script({ find_regex: 'lead', replace_string: 'A much longer lead', substitute_macros: 'none' })
+    const context = { isUser: false, depth: 0 }
+    const payloads = (output: string) => [...output.matchAll(/data-lumiverse-regex-action="([^"]+)"/g)]
+      .map(match => JSON.parse(decodeURIComponent(match[1])))
+    const before = payloads(applyDisplayRegex('lead choice choice', [board], context))
+    const after = payloads(applyDisplayRegex('lead choice choice', [prefix, board], context))
+    expect(after.map(action => action.sourceInstanceId)).toEqual(['board:match:0', 'board:match:1'])
+    expect(after.map(action => action.sourceInstanceId)).toEqual(before.map(action => action.sourceInstanceId))
+    expect(after.map(action => action.instanceId)).not.toEqual(before.map(action => action.instanceId))
+    const asyncOutput = await applyDisplayRegexLocalLoop('lead choice choice', [prefix, board], context, async () => ({}))
+    expect(payloads(asyncOutput.result)).toEqual(after)
+  })
+
   test('empties an optional named capture that did not participate in the match', () => {
     const output = applyDisplayRegex(
       '<choice>North</choice>',

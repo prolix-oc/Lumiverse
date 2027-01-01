@@ -831,6 +831,8 @@
     "actionSend": "立即发送",
     "actionAppend": "追加到下一轮",
     "actionEffects": "仅效果",
+    "actionClaimGroup": "选择组（可选）",
+    "actionClaimGroupHint": "同一组的按钮在每次匹配中共享一次使用机会。留空则消耗整个匹配。",
     "actionMultiSelect": "多选选项",
     "actionMultiSelectHint": "独立暂存此选项；在下次发送信号前再次点击可移除。",
     "actionCost": "选择消耗",
