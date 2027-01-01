@@ -11,42 +11,38 @@ const ReviewStory = lazy(() => import('./year-in-review/ReviewStory'))
 export default function YearInReviewSettings() {
   const { t, i18n } = useTranslation('settings')
   const currentYear = new Date().getFullYear()
-  const [year, setYear] = useState(currentYear)
-  const [review, setReview] = useState<YearInReview | null>(null)
+  const previousYear = currentYear - 1
+  const [selectedYear, setSelectedYear] = useState<number | null>(null)
+  const year = selectedYear ?? previousYear
+  const [loadedReview, setLoadedReview] = useState<YearInReview | null>(null)
   const [availableYears, setAvailableYears] = useState<number[]>([])
-  const [loading, setLoading] = useState(true)
   const [error, setError] = useState(false)
   const [retry, setRetry] = useState(0)
   const [story, setStory] = useState<{ data: YearInReview; demo: boolean } | null>(null)
   const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
   useEffect(() => {
-    let cancelled = false
     const controller = new AbortController()
-    setLoading(true)
     setError(false)
-    setReview(null)
+    setLoadedReview(null)
     yearInReviewApi
       .get(year, timeZone, controller.signal)
       .then(data => {
-        if (!cancelled) {
-          setReview(data)
-          setAvailableYears(data.availableYears)
-        }
+        if (controller.signal.aborted) return
+        const latestCompletedYear = data.availableYears.find(value => value < currentYear)
+        setLoadedReview(data)
+        setAvailableYears(data.availableYears)
+        setSelectedYear(selection => selection ?? latestCompletedYear ?? currentYear)
       })
       .catch(() => {
-        if (!cancelled) setError(true)
+        if (!controller.signal.aborted) setError(true)
       })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-      controller.abort()
-    }
-  }, [year, timeZone, retry])
+    return () => controller.abort()
+  }, [year, currentYear, timeZone, retry])
 
-  const years = [...new Set([currentYear, year, ...availableYears])].sort((a, b) => b - a)
+  const years = [...new Set([currentYear, previousYear, year, ...availableYears])].sort((a, b) => b - a)
+  const review = loadedReview?.year === year ? loadedReview : null
+  const loading = !review && !error
   const hasActivity = !!review && (review.messages > 0 || review.modelReplies + review.unknownModelReplies > 0)
   const estimatedCost = review?.tokens?.estimatedCost
   const previewUsd = estimatedCost
@@ -64,7 +60,7 @@ export default function YearInReviewSettings() {
         </div>
         <label className={styles.yearPicker}>
           {t('yearInReview.year', 'Year')}
-          <select value={year} onChange={event => setYear(Number(event.target.value))}>
+          <select value={year} onChange={event => setSelectedYear(Number(event.target.value))}>
             {years.map(value => (
               <option key={value} value={value}>
                 {value}

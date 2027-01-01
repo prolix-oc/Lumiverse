@@ -1,8 +1,10 @@
 # Your year in Lumiverse
 
 Open **Settings → Year in Review**, choose a year, and select **Unwrap my year**.
-The current year is available as a year-to-date review. **Try a demo** opens a
-preview with fictional statistics, even if you have no saved chats yet.
+The page defaults to your most recent completed year with saved chat activity.
+The current year is available in the picker as a year-to-date review and is selected
+by default if you have no completed recap. **Try a demo** opens a preview with
+fictional statistics, even if you have no saved chats yet.
 
 Chapters advance automatically with a live progress bar at the top—press **Pause**
 in the header (or the **Space** bar), hold down on the stage, or interact with any
