@@ -11,6 +11,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 public static class NativePipeHost {
@@ -27,6 +28,12 @@ public static class NativePipeHost {
         }
         result.Append('\\', slashes * 2);
         return result.Append('"').ToString();
+    }
+
+    private static Task RunPipe(Action forward) {
+        // These reads can block for the child's entire lifetime. Give each
+        // stream a worker so a blocked input cannot delay output or errors.
+        return Task.Factory.StartNew(forward, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
     public static int Run(string executable, string[] arguments) {
@@ -47,7 +54,7 @@ public static class NativePipeHost {
                 RedirectStandardError = true
             };
             process.Start();
-            Task.Run(() => {
+            RunPipe(() => {
                 try {
                     var input = Console.OpenStandardInput();
                     var destination = process.StandardInput.BaseStream;
@@ -63,8 +70,8 @@ public static class NativePipeHost {
                 catch (IOException) { }
                 finally { try { process.StandardInput.Close(); } catch (InvalidOperationException) { } }
             });
-            var stdout = Task.Run(() => process.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput()));
-            var stderr = Task.Run(() => process.StandardError.BaseStream.CopyTo(Console.OpenStandardError()));
+            var stdout = RunPipe(() => process.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput()));
+            var stderr = RunPipe(() => process.StandardError.BaseStream.CopyTo(Console.OpenStandardError()));
             process.WaitForExit();
             Task.WaitAll(stdout, stderr);
             return process.ExitCode;

@@ -5,6 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { CookieJar } from "jsdom";
+import { smokePhase, smokeReplyTimeoutMs, smokeStartupTimeoutMs, terminateSmokeProcess } from "../src/runtime/test-fixtures/bundle-smoke-process";
 
 // The shared scripts config includes DOM types; this script runs in Bun, whose
 // WebSocket constructor also accepts HTTP headers for browser-session tests.
@@ -26,8 +27,9 @@ const argumentsForRun = ["--no-open", "--config-dir", join(temporary, "config"),
 const unexpectedEnv = "OWNER_PASSWORD=unexpected-autoload-password\nPORT=1\n";
 await Bun.write(join(temporary, ".env"), unexpectedEnv);
 let server: Bun.Subprocess | undefined;
-let nativeInput: { end(): unknown } | undefined;
+let nativeInput: Bun.FileSink | undefined;
 let output = "";
+const shutdownTimeoutMs = 25_000;
 
 function launch(args: string[]) {
   const child = Bun.spawn([binary, ...argumentsForRun, ...args], { cwd: temporary, env, stdin: "ignore", stdout: "pipe", stderr: "pipe", ipc() {} });
@@ -53,14 +55,16 @@ async function until<T>(read: () => T | undefined | Promise<T | undefined>, labe
 async function stop(viaIpc = process.platform === "win32"): Promise<void> {
   if (!server || server.exitCode !== null) return;
   const child = server;
-  if (nativeInput) nativeInput.end();
-  else if (viaIpc) child.send({ type: "lumiverse-shutdown" });
-  else child.kill("SIGTERM");
-  const timer = setTimeout(() => {
-    if (process.platform === "win32") Bun.spawnSync([join(windowsSystem, "taskkill.exe"), "/PID", String(child.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore" });
-    else child.kill("SIGKILL");
-  }, 25_000);
-  try { await child.exited; } finally { clearTimeout(timer); }
+  try {
+    await smokePhase("server shutdown", async () => {
+      if (nativeInput) await nativeInput.end();
+      else if (viaIpc) child.send({ type: "lumiverse-shutdown" });
+      else child.kill("SIGTERM");
+      await child.exited;
+    }, shutdownTimeoutMs);
+  } finally {
+    await terminateSmokeProcess(child, windowsSystem);
+  }
 }
 
 /** Respect browser cookie rules rather than manually forwarding rejected Secure cookies. */
@@ -221,11 +225,13 @@ try {
   let native = nativeLaunch();
   const callback = async (type: string, payload?: unknown) => {
     const id = randomBytes(8).toString("hex");
-    native.child.stdin.write(JSON.stringify({ id, type, payload }) + "\n");
-    await native.child.stdin.flush();
-    return until(() => frames.find((frame) => frame.id === id), `native ${type} callback`, 15_000);
+    await smokePhase(`writing the native ${type} request`, async () => {
+      await native.child.stdin.write(JSON.stringify({ id, type, payload }) + "\n");
+      await native.child.stdin.flush();
+    });
+    return until(() => frames.find((frame) => frame.id === id), `native ${type} callback`, smokeReplyTimeoutMs);
   };
-  await until(() => frames.some((frame) => frame.type === "setup") ? true : undefined, "native setup request", 120_000);
+  await until(() => frames.some((frame) => frame.type === "setup") ? true : undefined, "native setup request", smokeStartupTimeoutMs);
   assert.equal((await callback("defaults")).success, true);
   const nativeSettings = { username: "native_owner", password, dataDir: join(temporary, "native-data"), port, host: "127.0.0.1" };
   assert.equal((await callback("configure", { ...nativeSettings, password: "short" })).success, false);
@@ -236,7 +242,7 @@ try {
   assert.equal((await fetch(origin)).status, 200);
   await browserSignIn(`http://localhost:${port}`, "native_owner", password);
   assert.equal((await callback("shutdown")).success, true);
-  assert.equal(await native.child.exited, 0);
+  assert.equal(await smokePhase("native server shutdown", () => native.child.exited, shutdownTimeoutMs), 0);
   await native.drained;
   assert.match(output, /\[Shutdown\] Cleanup complete/);
   frames.length = 0; output = "";
@@ -253,6 +259,9 @@ try {
   console.error(output);
   throw error;
 } finally {
-  await stop();
-  rmSync(temporary, { recursive: true, force: true });
+  try {
+    await stop();
+  } finally {
+    rmSync(temporary, { recursive: true, force: true });
+  }
 }

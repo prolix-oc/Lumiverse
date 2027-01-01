@@ -41,6 +41,8 @@ on:
       - "scripts/windows-native-pipe-host*"
       - "scripts/smoke-test-server.ts"
       - "src/main.ts"
+      - "src/runtime/bundle-desktop.test.ts"
+      - "src/runtime/test-fixtures/bundle-smoke-process.ts"
       - "src/services/operator.service.ts"
       - "src/services/runner-channel.ts"
       - "src/services/runner-control-transport.ts"
