@@ -80,7 +80,8 @@
   "deleteLabelChat": "{{name}} 님과의 채팅",
   "deleteAllChats": "모든 채팅 삭제",
   "deleteAllChatsTitle": "모든 채팅 삭제",
-  "deleteAllChatsConfirm": "{{name}} 님과의 채팅 {{count}}개를 모두 영구적으로 삭제합니다. 이 작업은 취소할 수 없습니다.",
+  "deleteAllChatsConfirm_one": "{{name}} 님과의 채팅 {{count}}개를 모두 영구적으로 삭제합니다. 이 작업은 취소할 수 없습니다.",
+  "deleteAllChatsConfirm_other": "{{name}} 님과의 채팅 {{count}}개를 모두 영구적으로 삭제합니다. 이 작업은 취소할 수 없습니다.",
   "removeFromRecent": "최근 채팅에서 제거",
   "untitled": "제목 없음",
   "logOut": {

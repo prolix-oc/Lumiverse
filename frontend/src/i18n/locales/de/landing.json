@@ -80,7 +80,8 @@
   "deleteLabelChat": "Chat mit {{name}}",
   "deleteAllChats": "Alle Chats löschen",
   "deleteAllChatsTitle": "Alle Chats löschen",
-  "deleteAllChatsConfirm": "Dadurch werden alle {{count}} Chats mit {{name}} dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
+  "deleteAllChatsConfirm_one": "Dadurch wird {{count}} Chat mit {{name}} dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
+  "deleteAllChatsConfirm_other": "Dadurch werden alle {{count}} Chats mit {{name}} dauerhaft gelöscht. Diese Aktion kann nicht rückgängig gemacht werden.",
   "removeFromRecent": "Aus letzten Chats entfernen",
   "untitled": "Ohne Titel",
   "logOut": {

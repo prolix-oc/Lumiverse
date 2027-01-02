@@ -80,7 +80,8 @@
   "deleteLabelChat": "chat con {{name}}",
   "deleteAllChats": "Elimina tutte le chat",
   "deleteAllChatsTitle": "Elimina tutte le chat",
-  "deleteAllChatsConfirm": "Eliminerà definitivamente tutte le {{count}} chat con {{name}}. Questa azione non può essere annullata.",
+  "deleteAllChatsConfirm_one": "Eliminerà definitivamente l'unica {{count}} chat con {{name}}. Questa azione non può essere annullata.",
+  "deleteAllChatsConfirm_other": "Eliminerà definitivamente tutte le {{count}} chat con {{name}}. Questa azione non può essere annullata.",
   "removeFromRecent": "Rimuovi dalle chat recenti",
   "untitled": "Senza titolo",
   "logOut": {

@@ -80,7 +80,8 @@
   "deleteLabelChat": "chat with {{name}}",
   "deleteAllChats": "Delete all chats",
   "deleteAllChatsTitle": "Delete All Chats",
-  "deleteAllChatsConfirm": "This will permanently delete all {{count}} chats with {{name}}. This action cannot be undone.",
+  "deleteAllChatsConfirm_one": "This will permanently delete all {{count}} chat with {{name}}. This action cannot be undone.",
+  "deleteAllChatsConfirm_other": "This will permanently delete all {{count}} chats with {{name}}. This action cannot be undone.",
   "removeFromRecent": "Remove from recent chats",
   "untitled": "Untitled",
   "logOut": {
