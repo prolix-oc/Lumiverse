@@ -1,0 +1,111 @@
+/* Mirrors the safe-theme banner: a single flex row above <main>, never overlapping content. */
+.banner {
+  position: relative;
+  z-index: 100;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--lumiverse-danger, #ef4444) 40%, transparent);
+  background: color-mix(in srgb, var(--lumiverse-danger, #ef4444) 14%, var(--lumiverse-bg-deep));
+  color: var(--lumiverse-text);
+  font-size: calc(12px * var(--lumiverse-font-scale, 1));
+  line-height: 1.4;
+}
+
+.icon {
+  flex: 0 0 auto;
+  color: var(--lumiverse-danger, #ef4444);
+}
+
+.text {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.body {
+  opacity: 0.8;
+}
+
+.detail {
+  font-family: var(--lumiverse-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(11px * var(--lumiverse-font-scale, 1));
+  opacity: 0.65;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border: 1px solid color-mix(in srgb, var(--lumiverse-danger, #ef4444) 45%, transparent);
+  border-radius: var(--lumiverse-radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.action:hover:not(:disabled) {
+  background: var(--lumiverse-danger-015, rgba(239, 68, 68, 0.15));
+}
+
+.action:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.dismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: var(--lumiverse-radius-sm, 6px);
+  background: transparent;
+  color: inherit;
+  opacity: 0.6;
+  cursor: pointer;
+}
+
+.dismiss:hover {
+  opacity: 1;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.spinning {
+  animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 640px) {
+  .banner {
+    flex-wrap: wrap;
+  }
+
+  .text {
+    flex-basis: calc(100% - 48px);
+  }
+}

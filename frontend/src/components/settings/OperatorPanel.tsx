@@ -57,6 +57,7 @@ import {
 import { wsClient } from '@/ws/client'
 import { EventType } from '@/ws/events'
 import styles from './OperatorPanel.module.css'
+import StorageStatusSection from './StorageStatusSection'
 import clsx from 'clsx'
 
 const OPERATOR_OPERATION_LABELS: Record<string, string> = {
@@ -1601,6 +1602,8 @@ export default function OperatorPanel() {
           {effectiveBusyMessage ?? busyMessage(effectiveBusy)}
         </div>
       )}
+
+      <StorageStatusSection />
 
       {/* Controls */}
       <div className={styles.section}>

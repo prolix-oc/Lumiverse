@@ -6,6 +6,13 @@
     "server": "Safe theme mode is active for this server. Custom CSS and component overrides are temporarily suppressed; unset LUMIVERSE_SAFE_THEME and restart to restore them.",
     "both": "Safe theme mode is active from both the URL and server controls. Custom CSS and component overrides are temporarily suppressed."
   },
+  "storageBanner": {
+    "title": "Image storage is unreachable",
+    "body": "Pictures you already have still load from the cache. Anything new stays on the server and is copied across once storage is back.",
+    "retry": "Check now",
+    "checking": "Checking…",
+    "dismiss": "Dismiss"
+  },
   "windowFileDrop": {
     "dropToImport": "Drop files to import",
     "chooseDestination": "Where should these files be imported?",

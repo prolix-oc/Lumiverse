@@ -1716,6 +1716,29 @@
     "vectorNotInit": "초기화된 벡터 저장소가 없습니다. 임베딩을 처음 사용할 때 자동으로 생성됩니다.",
     "vectorLoading": "벡터 저장소 상태를 불러오는 중..."
   },
+  "storageStatus": {
+    "title": "이미지 저장소",
+    "driverLabel": "드라이버",
+    "statusLabel": "상태",
+    "reachable": "연결됨",
+    "unreachable": "연결 안 됨",
+    "localOnly": "로컬 전용",
+    "lastCheck": "마지막 확인",
+    "lastWrite": "마지막 업로드",
+    "materialised": "저장소에서 불러옴",
+    "persisted": "저장소에 업로드됨",
+    "check": "확인",
+    "checking": "확인 중…",
+    "requestFailed": "상태 확인 엔드포인트에 연결할 수 없습니다: {{error}}",
+    "degradedHint": "오브젝트 저장소가 마지막 확인에 응답하지 않았습니다. 캐시된 이미지는 계속 표시되며, 새 업로드는 복구될 때까지 이 서버에 보관됩니다.",
+    "localHint": "이미지는 이 서버의 디스크에 저장됩니다. MEDIA_STORAGE=s3 와 MEDIA_S3_* 변수를 설정하면 S3 호환 버킷에 보관할 수 있습니다.",
+    "loading": "아직 서버 응답이 없습니다.",
+    "driver": {
+      "local": "로컬 디스크",
+      "s3": "S3 호환 버킷",
+      "unknown": "알 수 없음"
+    }
+  },
   "embeddings": {
     "title": "임베딩",
     "loading": "임베딩 설정을 불러오는 중...",

@@ -6,6 +6,13 @@
     "server": "此服务器已启用安全主题模式。自定义 CSS 和组件覆盖已暂时停用；请取消 LUMIVERSE_SAFE_THEME 并重启以恢复。",
     "both": "URL 和服务器均已启用安全主题模式。自定义 CSS 和组件覆盖已暂时停用。"
   },
+  "storageBanner": {
+    "title": "图片存储无法连接",
+    "body": "已有图片仍会从缓存加载。新上传的文件会保留在服务器上，存储恢复后再同步过去。",
+    "retry": "立即检查",
+    "checking": "检查中…",
+    "dismiss": "关闭"
+  },
   "windowFileDrop": {
     "dropToImport": "拖放文件以导入",
     "chooseDestination": "要将这些文件导入到哪里？",
