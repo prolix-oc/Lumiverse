@@ -302,7 +302,19 @@ app.get("/:id", async (c) => {
   if (!row) return c.json({ error: "Not found" }, 404);
 
   const filepath = await svc.getImageFilePath(userId, id, tier, requestedCodec ?? undefined);
-  if (!filepath) return c.json({ error: "Not found" }, 404);
+  if (!filepath) {
+    // The row exists but the bytes could not be produced. If the durable store is
+    // unreachable that is a storage outage, not a deleted picture, and the shell
+    // should be able to tell the difference (and retry) instead of showing a
+    // permanent gap.
+    const { getMediaStorage } = await import("../storage/media-storage");
+    const health = await getMediaStorage().health();
+    if (health.durable && !health.ok) {
+      c.header("Retry-After", "30");
+      return c.json({ error: "Media storage unavailable", code: "storage_unavailable" }, 503);
+    }
+    return c.json({ error: "Not found" }, 404);
+  }
 
   const file = Bun.file(filepath);
   const totalSize = file.size;

@@ -67,6 +67,21 @@ await initVapidKeys();
 const db = initDatabase(undefined, { busyTimeoutMs: 5000 });
 await runMigrations(db);
 
+// Media storage: local disk by default, or an S3-compatible bucket used as the
+// durable copy behind the local cache. Installed before any route can serve an
+// image so the first request already sees the configured driver.
+{
+  const { createMediaStorage, setMediaStorage } = await import("./storage/media-storage");
+  const storage = createMediaStorage({
+    driver: env.mediaStorageDriver,
+    s3: env.mediaS3 ?? undefined,
+  });
+  setMediaStorage(storage);
+  if (storage.durable) {
+    console.log(`[startup] Media storage: s3 (${env.mediaS3?.bucket} at ${env.mediaS3?.endpoint})`);
+  }
+}
+
 const {
   describeImageProcessingRecovery,
   getImageProcessingRecovery,

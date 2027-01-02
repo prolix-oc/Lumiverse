@@ -25,6 +25,8 @@ import type { Image } from "../types/image";
 import { createWriteStream, mkdirSync, existsSync, lstatSync, readdirSync, statSync, unlinkSync } from "fs";
 import { lstat, rename, unlink } from "fs/promises";
 import { join, extname } from "path";
+import { basename } from "path";
+import { getMediaStorage, mediaKey } from "../storage/media-storage";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
@@ -223,6 +225,35 @@ function ensureDir(dir: string): void {
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
 }
 
+/**
+ * Media storage integration.
+ *
+ * `data/images` stays the working copy — every code path above still reads and
+ * writes ordinary files — while the configured driver decides whether those
+ * files are the durable copy (local) or a cache of one (s3). Thumbnails are
+ * deliberately never persisted: they are derived, cheap to regenerate from a
+ * materialised original, and persisting them would double the object count.
+ */
+async function ensureLocalImageFile(filename: string): Promise<boolean> {
+  const storage = getMediaStorage();
+  return storage.materialize(mediaKey(filename), join(getImagesDir(), filename));
+}
+
+async function persistImageFile(filename: string): Promise<void> {
+  const storage = getMediaStorage();
+  if (!storage.durable || isThumbnailFilename(filename)) return;
+  await storage.persist(mediaKey(filename), join(getImagesDir(), filename));
+}
+
+function forgetRemoteImageFile(filename: string): void {
+  const storage = getMediaStorage();
+  if (!storage.durable || isThumbnailFilename(filename)) return;
+  void storage.remove(mediaKey(filename)).catch(() => {
+    // A delete that cannot reach the store is retried by the next sync; it must
+    // never fail the request that removed the local file.
+  });
+}
+
 function getImagesDir(): string {
   const dir = join(env.dataDir, IMAGES_DIR);
   ensureDir(dir);
@@ -246,6 +277,7 @@ async function writeImageFile(filepath: string, data: UploadImagesItem["data"], 
     signal?.throwIfAborted();
     try {
       await rename(data.stagedPath, filepath);
+      await persistImageFile(basename(filepath));
       return expectedBytes;
     } catch (error) {
       // Some operators mount the gallery on a separate filesystem.
@@ -273,7 +305,10 @@ async function writeImageFile(filepath: string, data: UploadImagesItem["data"], 
   } catch (err) {
     throw new Error(`Image file was not created at ${filepath}`, { cause: err });
   }
-  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) return actualBytes;
+  if (bytesWritten === expectedBytes && actualBytes === expectedBytes) {
+    await persistImageFile(basename(filepath));
+    return actualBytes;
+  }
 
   // The filename is a new UUID. Remove incomplete files before returning an error.
   await unlink(filepath).catch(() => {});
@@ -1267,6 +1302,7 @@ export async function getImageFilePathPublic(id: string, tier?: ThumbTier): Prom
   if (classifyUserMediaContentType(row.mime_type) === "active") return null;
 
   const dir = getImagesDir();
+  if (!existsSync(join(dir, row.filename))) await ensureLocalImageFile(row.filename);
   if (tier) {
     const originalPath = join(dir, row.filename);
     if (row.skip_thumbnail_processing) {
@@ -1332,6 +1368,7 @@ export async function getImageFilePath(
   if (!image) return null;
 
   const dir = getImagesDir();
+  if (!existsSync(join(dir, image.filename))) await ensureLocalImageFile(image.filename);
 
   if (tier) {
     const originalPath = join(dir, image.filename);
@@ -1522,8 +1559,12 @@ function unlinkPathsSync(paths: readonly string[]): void {
     for (const p of pending) {
       try {
         unlinkSync(p);
+        forgetRemoteImageFile(basename(p));
       } catch (err: any) {
-        if (err?.code === "ENOENT" || imagePathIsGone(p)) continue;
+        if (err?.code === "ENOENT" || imagePathIsGone(p)) {
+          forgetRemoteImageFile(basename(p));
+          continue;
+        }
         if (
           TRANSIENT_UNLINK_CODES.has(err?.code)
           && !imagePathIsDirectory(p)
