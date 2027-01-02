@@ -92,6 +92,8 @@ const OPENING_TAG_RE = new RegExp(String.raw`<(${TAG_NAME})${OPENING_TAG_END}`, 
 const CLOSING_TAG_RE = new RegExp(String.raw`<\/(${TAG_NAME})\s*>`, 'gi')
 /** HTML or cue marker; whether it survives depends on its syntax and context. */
 const ANY_TAG_MARKER_RE = new RegExp(String.raw`<\/?(${TAG_NAME})${TAG_ATTRIBUTES}\s*\/?>`, 'gi')
+/** `[[TAG]]` or `[[/TAG]]`, the bracket form some presets use for dialogue tags. */
+const BRACKET_TAG_MARKER_RE = new RegExp(String.raw`\[\[\s*(?:\/\s*)?(${TAG_NAME})\s*\]\]`, 'gi')
 
 const FENCED_CODE_RE = /```[\s\S]*?```/g
 const INLINE_CODE_RE = /`[^`\n]*`/g
@@ -134,7 +136,8 @@ export interface TtsTextOptions {
   ignoredTags?: readonly string[]
   /**
    * Extra user-configured tag names whose contents are read aloud, on top of
-   * the built-in prose tags. Names are compared case-insensitively.
+   * the built-in prose tags. Each name matches `<name>` and `[[name]]` markers,
+   * plus `name:modifier` variants. Compared case-insensitively.
    */
   proseTags?: readonly string[]
   /** The selected Fish model determines which text controls survive. */
@@ -174,7 +177,7 @@ function protectMarkers(text: string, pattern: RegExp) {
 }
 
 /** Tag names users can add: the same shape the tag sweeps recognize. */
-const TTS_TAG_INPUT_RE = new RegExp(String.raw`^(${TAG_NAME})$|^<\s*(?:\/\s*(${TAG_NAME})\s*|(${TAG_NAME})\s*\/?\s*)>$`, 'i')
+const TTS_TAG_INPUT_RE = new RegExp(String.raw`^(${TAG_NAME})$|^<\s*(?:\/\s*(${TAG_NAME})\s*|(${TAG_NAME})\s*\/?\s*)>$|^\[\[\s*(?:\/\s*)?(${TAG_NAME})\s*\]\]$`, 'i')
 
 /**
  * Accepted ignored-tag input: a bare name, a `[[name]]` / `[name]` wrapper
@@ -284,14 +287,14 @@ function baseTagName(tag: string): string {
 }
 
 /**
- * Normalize user input such as `Speech`, `<speech>`, `</speech>` or
+ * Normalize user input such as `Speech`, `<speech>`, `[[/speech]]` or
  * `<copper:whisper>` to a bare lowercase base tag name. Modifiers are dropped
  * because the base name already covers every `name:modifier` variant.
  * Returns null when the input can't be a tag name.
  */
 export function normalizeTtsTagName(input: string): string | null {
   const match = TTS_TAG_INPUT_RE.exec(input.trim())
-  return match ? baseTagName(match[1] ?? match[2] ?? match[3]) : null
+  return match ? baseTagName(match[1] ?? match[2] ?? match[3] ?? match[4]) : null
 }
 
 /** Normalized, de-duplicated custom tags; invalid and built-in names are dropped. */
@@ -405,6 +408,11 @@ export function sanitizeForTts(text: string, options: TtsTextOptions = {}): stri
   out = out.replace(ANY_TAG_MARKER_RE, (match, tag) => (
     isProse(tag, extra) || VOID_HTML_TAGS.has(baseTagName(tag)) ? ' ' : match
   ))
+  // Only listed names unwrap in bracket form. Fish models would otherwise read
+  // a leftover `[[name]]` as a delivery direction.
+  if (extra.size) {
+    out = out.replace(BRACKET_TAG_MARKER_RE, (match, tag) => (extra.has(baseTagName(tag)) ? ' ' : match))
+  }
 
   // An explicitly configured prose tag takes precedence over provider markup.
   // The remaining Fish delivery tags survive for S3 Pro and Drama, and the

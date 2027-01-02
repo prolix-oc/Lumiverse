@@ -327,7 +327,7 @@
     "undecorated": "Unformatierter Text",
     "undecoratedHint": "Einfacher Text ohne Formatierung",
     "spokenTags": "Eigene vorgelesene Tags",
-    "spokenTagsHint": "Inhalte von HTML-Formatierungs-Tags wie <p>, <span> und <em> werden immer vorgelesen. Andere Tags gelten als Metadaten und werden übersprungen. Füge hier Tag-Namen hinzu, deren Inhalt ebenfalls vorgelesen werden soll. Trenne mehrere mit Leerzeichen oder Kommas. Ein Tag gilt auch mit Modifikatoren, copper deckt also <copper:whisper> ab.",
+    "spokenTagsHint": "Inhalte von HTML-Formatierungs-Tags wie <p>, <span> und <em> werden immer vorgelesen. Andere Tags gelten als Metadaten und werden übersprungen. Füge hier Tag-Namen hinzu, deren Inhalt ebenfalls vorgelesen werden soll. Trenne mehrere mit Leerzeichen oder Kommas. Ein Tag gilt auch mit Modifikatoren, copper deckt also <copper:whisper> ab, und funktioniert ebenso in doppelten eckigen Klammern wie [[copper]].",
     "spokenTagsPlaceholder": "z. B. speech, copper, amber",
     "spokenTagsAdd": "Hinzufügen",
     "spokenTagsInputAria": "Vorzulesender Tag-Name",
