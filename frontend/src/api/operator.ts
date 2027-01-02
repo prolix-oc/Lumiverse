@@ -68,6 +68,71 @@ export interface ThumbnailQueueSnapshot {
   recovery: ThumbnailQueueRecovery
 }
 
+export interface ImageCleanupRequest {
+  minAgeMinutes?: number
+  includeExtensionOwned?: boolean
+  extensionOwners?: string[]
+  includeUntrackedFiles?: boolean
+  includeStaleThumbnails?: boolean
+  includeDbRows?: boolean
+}
+
+export interface ExtensionOrphanSummary {
+  owner: string
+  count: number
+  files: number
+  bytes: number
+}
+
+export interface OperatorImageCleanupScanResponse {
+  scannedAtMs: number
+  minAgeMinutes: number
+  totalDbImages: number
+  referencedDbImages: number
+  protectedWallpapers: number
+  skippedRecentDbImages: number
+  skippedRecentDiskFiles: number
+  skippedSpecialEntries: number
+  protectedExtensionOwned: ExtensionOrphanSummary[]
+  extensionOwnedBreakdown: ExtensionOrphanSummary[]
+  totals: {
+    orphanDbRows: number
+    orphanDbFiles: number
+    orphanDbBytes: number
+    untrackedFiles: number
+    untrackedBytes: number
+    staleThumbnails: number
+    staleThumbnailBytes: number
+    reclaimableFiles: number
+    reclaimableBytes: number
+  }
+  samples: {
+    orphanDbImages: Array<{
+      id: string
+      filename: string
+      originalFilename: string
+      mimeType: string
+      ownerExtensionIdentifier: string | null
+      fileCount: number
+      totalBytes: number
+      createdAt: number
+    }>
+    untrackedFiles: Array<{ name: string; size: number }>
+    staleThumbnails: Array<{ name: string; size: number }>
+  }
+}
+
+export interface OperatorImageCleanupApplyResponse {
+  applied: {
+    deletedDbRows: number
+    deletedFiles: number
+    reclaimedBytes: number
+    failedRows: Array<{ id: string; error: string }>
+    failedFiles: Array<{ name: string; error: string }>
+  }
+  scan: OperatorImageCleanupScanResponse
+}
+
 export interface DnsSettings {
   dohFallbackEnabled?: boolean
   dohEndpoint?: string
@@ -324,6 +389,7 @@ export interface BrokerOriginsUpdateResponse {
 
 // Update and branch-switch responses wait for the destination Bun preflight.
 const updateRequestOptions = { timeout: 300_000 }
+const imageCleanupRequestOptions = { timeout: 120_000 }
 
 export const operatorApi = {
   getStatus: () => get<OperatorStatus>('/operator/status'),
@@ -336,6 +402,10 @@ export const operatorApi = {
   putSharp: (settings: SharpSettings) => put<OperatorSharpStatus>('/operator/sharp', settings),
   recoverThumbnailQueue: () => post<ThumbnailQueueSnapshot>('/operator/sharp/queue/recover'),
   discardThumbnailQueue: () => post<ThumbnailQueueSnapshot>('/operator/sharp/queue/discard'),
+  scanImageCleanup: (body?: ImageCleanupRequest) =>
+    post<OperatorImageCleanupScanResponse>('/operator/images/cleanup/scan', body ?? {}, imageCleanupRequestOptions),
+  applyImageCleanup: (body?: ImageCleanupRequest) =>
+    post<OperatorImageCleanupApplyResponse>('/operator/images/cleanup/apply', body ?? {}, imageCleanupRequestOptions),
   getDns: () => get<OperatorDnsStatus>('/operator/dns'),
   putDns: (settings: DnsSettings) => put<OperatorDnsStatus>('/operator/dns', settings),
   getDiskWarning: () => get<OperatorDiskWarningStatus>('/operator/disk-warning'),

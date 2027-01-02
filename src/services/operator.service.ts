@@ -19,6 +19,14 @@ import type { DatabaseSnapshot } from "../db/execution-protocol";
 import { getAutomaticDatabaseMaintenanceStatus } from "../db/maintenance-scheduler";
 import { getGitMetadata } from "../utils/git-metadata";
 import {
+  applyOrphanImageCleanupAsync,
+  scanOrphanImagesAsync,
+  toOperatorImageCleanupScanPayload,
+  type ImageCleanupOptions,
+  type OperatorImageCleanupApplyPayload,
+  type OperatorImageCleanupScanPayload,
+} from "./image-cleanup.service";
+import {
   onRunnerMessage,
   runnerChannelAvailable,
   sendRunnerMessage,
@@ -248,6 +256,31 @@ class OperatorService {
         tuning,
         statsBefore: { ...result.statsBefore, mmapSize: mmapSizeBefore },
         statsAfter: { ...result.statsAfter, mmapSize: getDatabaseMmapSize(db) },
+      };
+    });
+  }
+
+  async scanOrphanImages(
+    options: Omit<ImageCleanupOptions, "dataDir" | "userId"> = {},
+  ): Promise<OperatorImageCleanupScanPayload> {
+    const scan = await scanOrphanImagesAsync(options);
+    return toOperatorImageCleanupScanPayload(scan);
+  }
+
+  async applyOrphanImageCleanup(
+    options: Omit<ImageCleanupOptions, "dataDir" | "userId"> = {},
+  ): Promise<OperatorImageCleanupApplyPayload> {
+    return this.runOperation("image-cleanup", async () => {
+      const { applied, scanAfter } = await applyOrphanImageCleanupAsync(options);
+      return {
+        applied: {
+          deletedDbRows: applied.deletedDbRows,
+          deletedFiles: applied.deletedFiles,
+          reclaimedBytes: applied.reclaimedBytes,
+          failedRows: applied.failedRows,
+          failedFiles: applied.failedFiles.map((f) => ({ name: f.name, error: f.error })),
+        },
+        scan: toOperatorImageCleanupScanPayload(scanAfter),
       };
     });
   }

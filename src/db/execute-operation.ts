@@ -7,6 +7,7 @@ import { putSettingsWithDb } from "./settings-operations";
 import { mutatePersonaWithDb } from "./persona-operations";
 import { mutateGlobalAddonWithDb } from "./global-addon-operations";
 import { findReferencedImageIds } from "./image-reference-operations";
+import { deleteOrphanImageRowsWithDb, scanImageCleanupDb } from "./image-cleanup-operations";
 import { deleteRegexScriptsWithDb, mutateRegexWithDb } from "./regex-operations";
 import { mutatePresetWithDb } from "./preset-operations";
 import { mutateChatWithDb, clearRemovedChatAvatarReferencesWithDb } from "./chat-operations";
@@ -61,6 +62,8 @@ export function executeOperation(db: Database, path: string, operation: Database
     case "preset-mutation": return mutatePresetWithDb(db, operation.mutation);
     case "regex-delete": return deleteRegexScriptsWithDb(db, operation.userId, operation.ids, operation.context);
     case "image-references": return [...findReferencedImageIds(db, operation.userId, new Set(operation.ids), diagnostics)];
+    case "image-cleanup-scan": return scanImageCleanupDb(db, operation.options);
+    case "image-cleanup-delete": return deleteOrphanImageRowsWithDb(db, operation.ids);
     case "global-addon-mutation": return mutateGlobalAddonWithDb(db, operation.mutation);
     case "persona-mutation": return mutatePersonaWithDb(db, operation.mutation);
     case "pagination": return db.transaction(() => {
@@ -98,5 +101,5 @@ export function executeOperation(db: Database, path: string, operation: Database
 }
 
 export function isTransactionalOperation(operation: DatabaseOperation): boolean {
-  return ["connection-organization-edit", "gallery-remove", "character-delete-start", "deletion-status", "transaction", "pagination", "image-references", "settings-put", "persona-mutation", "global-addon-mutation", "regex-delete", "regex-mutation", "preset-mutation", "chat-mutation", "chat-clear-avatars", "character-tags", "character-update"].includes(operation.kind);
+  return ["connection-organization-edit", "gallery-remove", "character-delete-start", "deletion-status", "transaction", "pagination", "image-references", "image-cleanup-delete", "settings-put", "persona-mutation", "global-addon-mutation", "regex-delete", "regex-mutation", "preset-mutation", "chat-mutation", "chat-clear-avatars", "character-tags", "character-update"].includes(operation.kind);
 }
