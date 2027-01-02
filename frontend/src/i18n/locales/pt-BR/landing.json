@@ -1,0 +1,91 @@
+{
+  "groupChat": "Chat em grupo",
+  "active": "Ativo",
+  "galleryWidth": {
+    "compact": "Usar largura compacta da galeria",
+    "expanded": "Expandir galeria para largura total"
+  },
+  "account": "Conta",
+  "subtitle": {
+    "chooseGroupThreads": "Escolha entre conversas de grupo",
+    "resumeGroupThread": "Retome a conversa de grupo mais recente",
+    "chooseConversations": "Escolha entre conversas recentes",
+    "resumeConversation": "Retome a conversa"
+  },
+  "empty": {
+    "title": "Nenhum chat recente",
+    "description": "Inicie uma conversa com um personagem para começar",
+    "noMatchesTitle": "Nenhum chat encontrado",
+    "noMatchesDescription": "Tente outro personagem ou nome de chat"
+  },
+  "searchPlaceholder": "Buscar chats recentes",
+  "sort": {
+    "title": "Ordenar chats recentes",
+    "name": "Nome",
+    "recent": "Atividade recente",
+    "created": "Data de criação",
+    "ascending": "Crescente",
+    "descending": "Decrescente"
+  },
+  "addFavorite": "Adicionar aos favoritos",
+  "removeFavorite": "Remover dos favoritos",
+  "editCharacter": "Editar personagem",
+  "editFailed": "Falha ao carregar o editor de personagem",
+  "duplicateCharacter": "Duplicar personagem",
+  "duplicateSuccess": "{{name}} foi criado",
+  "duplicateFailed": "Falha ao duplicar o personagem",
+  "hideCharacter": "Ocultar personagem da tela inicial",
+  "hiddenCharacter": "{{name}} está oculto da tela inicial",
+  "hiddenChat": "Chat oculto da tela inicial",
+  "hideChatFailed": "Não foi possível ocultar o chat da tela inicial",
+  "hiddenFromHome": {
+    "title": "Ocultos da tela inicial",
+    "description": "Restaure personagens ou chats individuais sem alterar seu Navegador de Personagens.",
+    "characters": "Personagens ({{count}})",
+    "chats": "Chats ({{count}})",
+    "search": "Buscar itens ocultos",
+    "restore": "Restaurar",
+    "restoreAll": "Restaurar todos",
+    "noCharacters": "Nenhum personagem está oculto da tela inicial.",
+    "noChats": "Nenhum chat está oculto da tela inicial.",
+    "characterHint": "Oculto da tela inicial",
+    "missingCharacter": "Personagem indisponível",
+    "unnamedChat": "Chat sem nome",
+    "loadFailed": "Não foi possível carregar os chats ocultos",
+    "restoreFailed": "Não foi possível restaurar o chat oculto"
+  },
+  "branchLatest": "Ramificar da última mensagem",
+  "branchEmptyChat": "Este chat não tem mensagens para ramificar",
+  "branchFailed": "Falha ao ramificar o chat",
+  "tagline": "Continue sua história",
+  "tempChat": "Chat temporário",
+  "tempChatWithProfile": "Chat temporário · {{name}}",
+  "tempChatTitle": "Inicie um chat descartável — excluído ao voltar à tela inicial",
+  "tempChatTitleWithProfile": "Experimente {{name}} em um chat descartável — excluído ao voltar à tela inicial",
+  "tempChatMenu": {
+    "withPreset": "Com o preset atual",
+    "withPresetHint": "Usa seu preset ativo",
+    "noPreset": "Sem preset",
+    "noPresetHint": "Teste do modelo puro — sem blocos nem parâmetros de preset"
+  },
+  "logOutTitle": "Sair deste dispositivo",
+  "loadFailed": "Falha ao carregar os chats",
+  "tryAgain": "Tentar novamente",
+  "loadingMore": "Carregando mais chats...",
+  "footer": "Selecione um personagem para continuar sua jornada",
+  "deleteChat": "Excluir chat",
+  "deleteChatTitle": "Excluir chat",
+  "deleteChatConfirm": "Isso vai excluir permanentemente seu {{label}}. Esta ação não pode ser desfeita.",
+  "deleteLabelGroup": "chat em grupo \"{{name}}\"",
+  "deleteLabelChat": "chat com {{name}}",
+  "deleteAllChats": "Excluir todos os chats",
+  "deleteAllChatsTitle": "Excluir todos os chats",
+  "deleteAllChatsConfirm": "Isso vai excluir permanentemente todos os {{count}} chats com {{name}}. Esta ação não pode ser desfeita.",
+  "removeFromRecent": "Remover dos chats recentes",
+  "untitled": "Sem título",
+  "logOut": {
+    "title": "Sair",
+    "message": "Você sairá da conta neste dispositivo. Os outros dispositivos continuam conectados.",
+    "confirm": "Sair"
+  }
+}
