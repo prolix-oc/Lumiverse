@@ -117,6 +117,7 @@ export function initI18n(): Promise<typeof i18n> {
             zh: ['en'],
             ja: ['en'],
             fr: ['en'],
+            es: ['en'],
             it: ['en'],
             de: ['en'],
             ko: ['en'],

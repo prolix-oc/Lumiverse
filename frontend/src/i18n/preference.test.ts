@@ -77,9 +77,16 @@ test('an explicit login language survives device changes and does not edit the a
 
 test('unsupported device languages fall through to a supported preference', () => {
   Object.defineProperty(globalThis, 'navigator', {
-    configurable: true, value: { language: 'es-ES', languages: ['es-ES', 'zh-Hant-TW'] },
+    configurable: true, value: { language: 'th-TH', languages: ['th-TH', 'zh-Hant-TW'] },
   })
   expect(readLoginLanguage()).toBe('zh-TW')
+})
+
+test('a Spanish device falls through to the Spanish locale', () => {
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true, value: { language: 'es-419', languages: ['es-419'] },
+  })
+  expect(readLoginLanguage()).toBe('es')
 })
 
 test('a login request that becomes stale cannot change the active account interface', async () => {

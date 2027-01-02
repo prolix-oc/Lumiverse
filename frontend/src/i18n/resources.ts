@@ -10,6 +10,7 @@ type LocaleJsonLoader = () => Promise<{ default: Record<string, unknown> }>
 
 const languageGlobs = {
   en: import.meta.glob('./locales/en/*.json') as Record<string, LocaleJsonLoader>,
+  es: import.meta.glob('./locales/es/*.json') as Record<string, LocaleJsonLoader>,
   zh: import.meta.glob('./locales/zh/*.json') as Record<string, LocaleJsonLoader>,
   'zh-TW': import.meta.glob('./locales/zh-TW/*.json') as Record<string, LocaleJsonLoader>,
   ja: import.meta.glob('./locales/ja/*.json') as Record<string, LocaleJsonLoader>,

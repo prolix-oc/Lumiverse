@@ -1,0 +1,91 @@
+{
+  "groupChat": "Chat grupal",
+  "active": "Activo",
+  "galleryWidth": {
+    "compact": "Usar ancho de galería compacto",
+    "expanded": "Expandir la galería a todo el ancho"
+  },
+  "account": "Cuenta",
+  "subtitle": {
+    "chooseGroupThreads": "Elige entre hilos grupales",
+    "resumeGroupThread": "Retoma el último hilo grupal",
+    "chooseConversations": "Elige entre conversaciones recientes",
+    "resumeConversation": "Retoma la conversación"
+  },
+  "empty": {
+    "title": "No hay chats recientes",
+    "description": "Inicia una conversación con un personaje para empezar",
+    "noMatchesTitle": "No hay chats que coincidan",
+    "noMatchesDescription": "Prueba con otro personaje o nombre de chat"
+  },
+  "searchPlaceholder": "Buscar en chats recientes",
+  "sort": {
+    "title": "Ordenar chats recientes",
+    "name": "Nombre",
+    "recent": "Actividad reciente",
+    "created": "Fecha de creación",
+    "ascending": "Ascendente",
+    "descending": "Descendente"
+  },
+  "addFavorite": "Añadir a favoritos",
+  "removeFavorite": "Quitar de favoritos",
+  "editCharacter": "Editar personaje",
+  "editFailed": "No se pudo cargar el editor de personajes",
+  "duplicateCharacter": "Duplicar personaje",
+  "duplicateSuccess": "Se creó {{name}}",
+  "duplicateFailed": "No se pudo duplicar el personaje",
+  "hideCharacter": "Ocultar personaje del inicio",
+  "hiddenCharacter": "{{name}} está oculto en el inicio",
+  "hiddenChat": "El chat está oculto en el inicio",
+  "hideChatFailed": "No se pudo ocultar el chat del inicio",
+  "hiddenFromHome": {
+    "title": "Ocultos del inicio",
+    "description": "Restaura personajes o chats individuales sin cambiar tu Navegador de personajes.",
+    "characters": "Personajes ({{count}})",
+    "chats": "Chats ({{count}})",
+    "search": "Buscar elementos ocultos",
+    "restore": "Restaurar",
+    "restoreAll": "Restaurar todo",
+    "noCharacters": "No hay personajes ocultos en el inicio.",
+    "noChats": "No hay chats ocultos en el inicio.",
+    "characterHint": "Oculto en la página de inicio",
+    "missingCharacter": "Personaje no disponible",
+    "unnamedChat": "Chat sin nombre",
+    "loadFailed": "No se pudieron cargar los chats ocultos",
+    "restoreFailed": "No se pudo restaurar el chat oculto"
+  },
+  "branchLatest": "Ramificar desde el último mensaje",
+  "branchEmptyChat": "Este chat no tiene mensajes desde los que ramificar",
+  "branchFailed": "No se pudo ramificar el chat",
+  "tagline": "Continúa tu historia",
+  "tempChat": "Chat temporal",
+  "tempChatWithProfile": "Chat temporal · {{name}}",
+  "tempChatTitle": "Inicia un chat desechable — se elimina cuando vuelves al inicio",
+  "tempChatTitleWithProfile": "Prueba a {{name}} en un chat desechable — se elimina cuando vuelves al inicio",
+  "tempChatMenu": {
+    "withPreset": "Con el preset actual",
+    "withPresetHint": "Usa tu preset activo",
+    "noPreset": "Sin preset",
+    "noPresetHint": "Prueba del modelo en bruto — sin bloques ni parámetros del preset"
+  },
+  "logOutTitle": "Cerrar sesión en este dispositivo",
+  "loadFailed": "No se pudieron cargar los chats",
+  "tryAgain": "Reintentar",
+  "loadingMore": "Cargando más chats...",
+  "footer": "Selecciona un personaje para continuar tu travesía",
+  "deleteChat": "Eliminar chat",
+  "deleteChatTitle": "Eliminar chat",
+  "deleteChatConfirm": "Esto eliminará permanentemente tu {{label}}. Esta acción no se puede deshacer.",
+  "deleteLabelGroup": "chat grupal \"{{name}}\"",
+  "deleteLabelChat": "chat con {{name}}",
+  "deleteAllChats": "Eliminar todos los chats",
+  "deleteAllChatsTitle": "Eliminar todos los chats",
+  "deleteAllChatsConfirm": "Esto eliminará permanentemente los {{count}} chats con {{name}}. Esta acción no se puede deshacer.",
+  "removeFromRecent": "Quitar de chats recientes",
+  "untitled": "Sin título",
+  "logOut": {
+    "title": "Cerrar sesión",
+    "message": "Se cerrará tu sesión en este dispositivo. Los demás dispositivos seguirán con la sesión iniciada.",
+    "confirm": "Cerrar sesión"
+  }
+}
